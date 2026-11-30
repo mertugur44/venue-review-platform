@@ -1,13 +1,14 @@
 import json
 from collections.abc import AsyncIterator, Sequence
+from datetime import timedelta
 from decimal import Decimal, InvalidOperation, localcontext
-from typing import Annotated
+from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Path, Query, Request, Response
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
-from pydantic import TypeAdapter, ValidationError
+from pydantic import AwareDatetime, TypeAdapter, ValidationError
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, selectinload
 from starlette.datastructures import UploadFile
@@ -70,6 +71,8 @@ admin_router = APIRouter(
 Database = Annotated[Session, Depends(get_db)]
 PlaceId = Annotated[int, Path(gt=0, le=2_147_483_647)]
 Filters = Annotated[PlaceFilters, Query()]
+AdminAuth = Annotated[Literal["bearer", "session"], Depends(require_admin)]
+PlaceVersion = Annotated[AwareDatetime | None, Header(alias="X-Place-Version")]
 MAX_EDITOR_BYTES = 48 * 1024**2
 
 publication_fields = ("city", "address", "overall_rating", "last_visit_date")
@@ -88,6 +91,17 @@ def find_place(db: Session, place_id: int, *, public: bool = False, lock: bool =
     place = db.scalar(statement)
     if place is None:
         raise HTTPException(status_code=404, detail="Place not found")
+    return place
+
+
+def editable_place(
+    place_id: PlaceId, db: Database, auth: AdminAuth, version: PlaceVersion = None,
+) -> Place:
+    if version is None and auth == "session":
+        raise HTTPException(status_code=428, detail="Place version required. Reload before editing.")
+    place = find_place(db, place_id, lock=True)
+    if version is not None and place.updated_at != version:
+        raise HTTPException(status_code=409, detail="Place changed since it was opened. Reload before editing.")
     return place
 
 
@@ -226,7 +240,7 @@ def save_place(
         if place.id is None:
             db.add(place)
         elif removed is not None or db.is_modified(place, include_collections=False):
-            place.updated_at = func.clock_timestamp()
+            place.updated_at = func.greatest(func.clock_timestamp(), place.updated_at + timedelta(microseconds=1))
             db.flush()
             db.refresh(place, attribute_names=["updated_at"])
         db.commit()
@@ -286,9 +300,9 @@ def create_place(body: PlaceCreate, db: Database):
 
 
 @admin_router.patch("/{place_id}", response_model=AdminPlaceResponse)
-def update_place(place_id: PlaceId, body: PlacePatch, db: Database):
+def update_place(body: PlacePatch, db: Database, place: Annotated[Place, Depends(editable_place)]):
     photos = body.pop("photos", None)
-    return save_place(db, find_place(db, place_id, lock=True), body, photos)
+    return save_place(db, place, body, photos)
 
 
 @admin_router.post("/editor", status_code=201, response_model=AdminPlaceResponse)
@@ -299,11 +313,11 @@ def create_place_with_uploads(form: EditorForm, db: Database):
 
 
 @admin_router.patch("/{place_id}/editor", response_model=AdminPlaceResponse)
-def update_place_with_uploads(place_id: PlaceId, form: EditorForm, db: Database):
+def update_place_with_uploads(form: EditorForm, db: Database, place: Annotated[Place, Depends(editable_place)]):
     raw, files = form
     body = editor_payload(raw, patch_adapter.validate_python)
     photos = body.pop("photos", None)
-    return save_place(db, find_place(db, place_id, lock=True), body, photos, files)
+    return save_place(db, place, body, photos, files)
 
 
 @admin_router.delete("/{place_id}", status_code=204)

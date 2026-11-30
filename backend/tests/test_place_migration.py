@@ -134,3 +134,34 @@ def test_admin_migration_preserves_public_status_and_photo_order(db_api, postgre
     with pytest.raises(DBAPIError, match="Downgrade would expose unpublished places"):
         with connection.begin_nested():
             command.downgrade(config, "0003_half_step_rating")
+
+
+def test_admin_migration_rejects_downgrade_with_custom_photo_order(db_api, postgres_connection, admin_headers):
+    config = Config("alembic.ini", attributes={"connection": postgres_connection})
+    place_id = postgres_connection.scalar(text("""
+        INSERT INTO places (name, district, category)
+        VALUES ('Cafe', 'Moda', 'Kafe') RETURNING id
+    """))
+    path = f"/api/v1/admin/places/{place_id}"
+    response = db_api("PATCH", path, headers=admin_headers, json={
+        "photos": [{"url": "https://example.com/first.jpg"}, {"url": "https://example.com/second.jpg"}],
+    })
+    assert response.status_code == 200, response.text
+    original = [photo["id"] for photo in response.json()["photos"]]
+
+    def reorder(ids):
+        response = db_api("PATCH", path, headers=admin_headers, json={
+            "photos": [{"photo_id": photo_id} for photo_id in ids],
+        })
+        assert response.status_code == 200, response.text
+
+    reorder(original[::-1])
+    with pytest.raises(DBAPIError, match="Downgrade would discard custom photo order"):
+        with postgres_connection.begin_nested():
+            command.downgrade(config, "0003_half_step_rating")
+    assert [photo["id"] for photo in db_api("GET", path, headers=admin_headers).json()["photos"]] == original[::-1]
+
+    reorder(original)
+    command.downgrade(config, "0003_half_step_rating")
+    command.upgrade(config, "head")
+    assert [photo["id"] for photo in db_api("GET", path, headers=admin_headers).json()["photos"]] == original

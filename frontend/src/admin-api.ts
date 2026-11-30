@@ -38,6 +38,8 @@ const formLabels: Record<string, string> = {
 
 export function adminError(error: unknown, fallback: string) {
   if (error instanceof ApiError) {
+    if (error.status === 409) return 'Bu kayıt başka bir yerde değiştirildi. Güncel sürümü açmak için sayfayı yenileyin.'
+    if (error.status === 428) return 'Düzenlemeye devam etmek için sayfayı yenileyin.'
     if (error.status === 429) return 'Çok fazla giriş denemesi yapıldı. Birkaç dakika sonra tekrar deneyin.'
     if (error.status === 413) return 'Fotoğraf veya toplam yükleme boyutu sınırı aşıldı.'
     if (error.status === 404) return 'Mekan bulunamadı veya silinmiş.'
@@ -86,8 +88,11 @@ export const getAdminPlaces = (offset: number, signal: AbortSignal) =>
 export const deleteAdminPlace = (id: number) =>
   adminRequest<void>(`/places/${id}`, { method: 'DELETE' })
 
-export function saveAdminPlace(id: number | undefined, fields: PlaceFields, photos: PhotoSelection[], files: File[]) {
-  let path = id === undefined ? '/places' : `/places/${id}`
+export function saveAdminPlace(
+  place: Pick<AdminPlace, 'id' | 'updated_at'> | undefined,
+  fields: PlaceFields, photos: PhotoSelection[], files: File[],
+) {
+  let path = place ? `/places/${place.id}` : '/places'
   const payload = JSON.stringify({ ...fields, photos })
   let body: string | FormData = payload
   if (files.length) {
@@ -97,5 +102,9 @@ export function saveAdminPlace(id: number | undefined, fields: PlaceFields, phot
     for (const file of files) form.append('files', file)
     body = form
   }
-  return adminRequest<AdminPlace>(path, { method: id === undefined ? 'POST' : 'PATCH', body })
+  return adminRequest<AdminPlace>(path, {
+    method: place ? 'PATCH' : 'POST',
+    headers: place ? { 'X-Place-Version': place.updated_at } : undefined,
+    body,
+  })
 }

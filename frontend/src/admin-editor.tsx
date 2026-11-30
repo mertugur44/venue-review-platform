@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
 import { adminError, saveAdminPlace, type AdminPlace, type PlaceStatus } from './admin-api'
 import type { Photo } from './api'
 import { PhotoFrame, RatingStars } from './components'
@@ -28,7 +28,17 @@ export function AdminEditor({ place }: { place?: AdminPlace }) {
   const [error, setError] = useState('')
   const [photoError, setPhotoError] = useState('')
   const photoId = useRef(0)
+  const pendingFocus = useRef<{ item: HTMLLIElement; direction: -1 | 1 }>(null)
   const coverIndex = gallery.findIndex((entry) => 'file' in entry || entry.photo.url)
+
+  useLayoutEffect(() => {
+    const moved = pendingFocus.current
+    if (!moved) return
+    pendingFocus.current = null
+    const control = moved.item.querySelector<HTMLButtonElement>(`[data-photo-move="${moved.direction}"]:enabled`)
+      ?? moved.item.querySelector<HTMLButtonElement>('[data-photo-move]:enabled')
+    control?.focus()
+  }, [gallery])
 
   function addPhotos(event: ChangeEvent<HTMLInputElement>) {
     const files = Array.from(event.currentTarget.files ?? [])
@@ -56,11 +66,13 @@ export function AdminEditor({ place }: { place?: AdminPlace }) {
     setGallery((current) => [...current, ...entries])
   }
 
-  function move(index: number, direction: -1 | 1) {
+  function move(index: number, direction: -1 | 1, button: HTMLButtonElement) {
     const next = [...gallery]
     const target = index + direction
     next[index] = gallery[target]
     next[target] = gallery[index]
+    const item = button.closest('li')
+    if (item) pendingFocus.current = { item, direction }
     setGallery(next)
   }
 
@@ -78,7 +90,7 @@ export function AdminEditor({ place }: { place?: AdminPlace }) {
     setBusy(true)
     setError('')
     try {
-      await saveAdminPlace(place?.id, {
+      await saveAdminPlace(place, {
         name: value('name'), city: value('city'), district: value('district'), address: value('address'),
         category: value('category'), overall_rating: rating, last_visit_date: value('last_visit_date'),
         short_review: value('short_review') || null, status: value('status') as PlaceStatus,
@@ -153,9 +165,9 @@ export function AdminEditor({ place }: { place?: AdminPlace }) {
                     : <span className="admin-photo-label">Fotoğraf {index + 1}</span>}
                   <div className="admin-row-actions">
                     <button className="ui-button ui-button--secondary ui-button--compact" type="button" aria-label={`Fotoğraf ${index + 1} öne al`}
-                      disabled={index === 0} onClick={() => move(index, -1)}>←</button>
+                      data-photo-move={-1} disabled={index === 0} onClick={(event) => move(index, -1, event.currentTarget)}>←</button>
                     <button className="ui-button ui-button--secondary ui-button--compact" type="button" aria-label={`Fotoğraf ${index + 1} arkaya al`}
-                      disabled={index === gallery.length - 1} onClick={() => move(index, 1)}>→</button>
+                      data-photo-move={1} disabled={index === gallery.length - 1} onClick={(event) => move(index, 1, event.currentTarget)}>→</button>
                     <button className="ui-button ui-button--destructive ui-button--compact" type="button" aria-label={`Fotoğraf ${index + 1} sil`}
                       onClick={() => { setGallery(gallery.filter((_, position) => position !== index)); setPhotoError('') }}>Sil</button>
                   </div>

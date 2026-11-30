@@ -135,7 +135,7 @@ def test_editor_workflow(db_api, configure_login, tmp_path, monkeypatch):
     assert draft_image.headers["content-type"] == "image/webp"
     assert draft_image.headers["cache-control"] == "no-store"
 
-    response = db_api("PATCH", path, headers=headers, json={
+    response = db_api("PATCH", path, headers={**headers, "X-Place-Version": place["updated_at"]}, json={
         "photos": [{"photo_id": second["id"]}, {"photo_id": first["id"]}],
         "status": "published",
         "last_visit_date": "2026-11-29",
@@ -148,7 +148,8 @@ def test_editor_workflow(db_api, configure_login, tmp_path, monkeypatch):
     assert updated["last_visit_date"] == "2026-11-29"
     assert updated["overall_rating"] == 4.5
     assert updated["photos"] == [second, first]
-    same = db_api("PATCH", path, headers=headers, json={
+    updated_headers = {**headers, "X-Place-Version": updated["updated_at"]}
+    same = db_api("PATCH", path, headers=updated_headers, json={
         "photos": [{"photo_id": second["id"]}, {"photo_id": first["id"]}],
         "last_visit_date": "2026-11-29",
         "overall_rating": 4.5,
@@ -161,15 +162,53 @@ def test_editor_workflow(db_api, configure_login, tmp_path, monkeypatch):
     with Image.open(BytesIO(cover.content)) as image:
         assert image.getpixel((0, 0))[2] > 230
 
-    assert db_api("PATCH", f"{path}/editor", headers=headers, data={
+    replaced = db_api("PATCH", f"{path}/editor", headers=updated_headers, data={
         "place": json.dumps({"photos": [{"photo_id": first["id"]}, {"upload_index": 0}]})
-    }, files=[red]).status_code == 200
+    }, files=[red])
+    assert replaced.status_code == 200
     assert db_api("GET", second["url"], headers=cookie).status_code == 404
     assert len(list(tmp_path.iterdir())) == 2
 
-    assert db_api("PATCH", path, headers=headers, json={"status": "draft"}).status_code == 200
+    current_headers = {**headers, "X-Place-Version": replaced.json()["updated_at"]}
+    assert db_api("PATCH", path, headers=current_headers, json={"status": "draft"}).status_code == 200
     assert db_api("GET", public_path).status_code == 404
     assert db_api("GET", f"{public_path}/photos/{first['id']}").status_code == 404
     assert db_api("DELETE", path, headers=headers).status_code == 204
     assert db_api("GET", path, headers=cookie).status_code == 404
     assert list(tmp_path.iterdir()) == []
+
+
+def test_stale_editor_cannot_republish_a_place(db_api, configure_login, tmp_path, monkeypatch):
+    monkeypatch.setenv("PHOTO_STORAGE_DIR", str(tmp_path))
+    _, cookie = login_as_admin(db_api)
+    headers = {**cookie, **REQUEST_HEADER}
+    published = db_api("POST", MANAGE, headers=headers, json={**PLACE, "status": "published"})
+    assert published.status_code == 201, published.text
+    path = f"{MANAGE}/{published.json()['id']}"
+    public_path = f"{PUBLIC}/{published.json()['id']}"
+    snapshot = db_api("GET", path, headers=cookie).json()
+    stale_headers = {**headers, "X-Place-Version": snapshot["updated_at"]}
+    assert db_api("GET", public_path).status_code == 200
+
+    unpublished = db_api("PATCH", path, headers=stale_headers, json={"status": "draft"})
+    assert unpublished.status_code == 200, unpublished.text
+    draft = unpublished.json()
+    assert draft["updated_at"] != snapshot["updated_at"]
+
+    stale = {"status": snapshot["status"], "short_review": "Stale review"}
+    assert db_api("PATCH", path, headers=headers, json=stale).status_code == 428
+    assert db_api("PATCH", path, headers=stale_headers, json=stale).status_code == 409
+    with_photo = {**stale, "photos": [{"upload_index": 0}]}
+    files = [("files", ("red.png", png("red"), "image/png"))]
+    assert db_api("PATCH", f"{path}/editor", headers=stale_headers, data={
+        "place": json.dumps(with_photo),
+    }, files=files).status_code == 409
+    assert not list(tmp_path.iterdir())
+    assert db_api("GET", path, headers=cookie).json() == draft
+    assert db_api("GET", public_path).status_code == 404
+
+    fresh_headers = {**headers, "X-Place-Version": draft["updated_at"]}
+    fresh = db_api("PATCH", path, headers=fresh_headers, json={"short_review": "Fresh review"})
+    assert fresh.status_code == 200, fresh.text
+    assert fresh.json()["short_review"] == "Fresh review"
+    assert fresh.json()["status"] == "draft"

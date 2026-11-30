@@ -5,7 +5,7 @@ from hashlib import scrypt
 from hmac import compare_digest
 from threading import Lock
 from time import monotonic
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, Security
 from pydantic import BaseModel, Field
@@ -128,18 +128,18 @@ def logout(request: Request, response: Response) -> None:
 def require_admin(
     request: Request,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Security(admin_bearer)],
-) -> None:
+) -> Literal["bearer", "session"]:
     token = os.getenv("ADMIN_API_TOKEN", "")
     if (
         len(token) >= 32
         and credentials is not None
         and compare_digest(credentials.credentials.encode(), token.encode())
     ):
-        return
+        return "bearer"
     if authenticated_session(request) is not None:
         if request.method not in {"GET", "HEAD", "OPTIONS"}:
             require_browser_header(request)
-        return
+        return "session"
     raise HTTPException(
         status_code=401,
         detail="Admin authentication required",

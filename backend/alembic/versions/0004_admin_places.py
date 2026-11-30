@@ -25,7 +25,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    op.execute("LOCK TABLE places IN ACCESS EXCLUSIVE MODE")
+    op.execute("LOCK TABLE places, photos IN ACCESS EXCLUSIVE MODE")
     op.execute("""
         DO $$
         BEGIN
@@ -35,6 +35,16 @@ def downgrade() -> None:
                 AND overall_rating IS NOT NULL AND last_visit_date IS NOT NULL
             ) THEN
                 RAISE EXCEPTION 'Downgrade would expose unpublished places';
+            END IF;
+            IF EXISTS (
+                SELECT 1
+                FROM (
+                    SELECT id, lag(id) OVER (PARTITION BY place_id ORDER BY position, id) AS previous_id
+                    FROM photos
+                ) AS gallery
+                WHERE previous_id > id
+            ) THEN
+                RAISE EXCEPTION 'Downgrade would discard custom photo order';
             END IF;
         END
         $$;
