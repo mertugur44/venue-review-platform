@@ -1,11 +1,46 @@
-import { StrictMode } from 'react'
+import { StrictMode, useEffect, useRef } from 'react'
 import { createRoot } from 'react-dom/client'
+import { maxApiInteger } from './api'
+import { Link, useLocation } from './navigation'
+import { DetailPage, HomePage, NotFound } from './pages'
+import './styles.css'
 
 function App() {
+  const location = useLocation()
+  const queryStart = location.indexOf('?')
+  const pathname = queryStart === -1 ? location : location.slice(0, queryStart)
+  const search = queryStart === -1 ? '' : location.slice(queryStart)
+  const placeId = Number(/^\/mekanlar\/([1-9]\d*)\/?$/.exec(pathname)?.[1])
+  const isHome = pathname === '/'
+  const main = useRef<HTMLElement>(null)
+  const previousPath = useRef(pathname)
+
+  useEffect(() => {
+    if (previousPath.current !== pathname) {
+      previousPath.current = pathname
+      main.current?.focus({ preventScroll: true })
+      window.scrollTo(0, 0)
+    }
+  }, [pathname])
+
   return (
-    <main>
-      <h1>Mekan Değerlendirme Platformu</h1>
-    </main>
+    <>
+      <header className="site-header">
+        <div className="site-width">
+          <Link href="/" className="wordmark">Mekan Rehberi</Link>
+        </div>
+      </header>
+      <main ref={main} tabIndex={-1} className="site-width">
+        {isHome ? <HomePage search={search} /> : (
+          <div className="detail-shell">
+            <Link className="back-link" href={`/${search}`}>← Mekanlara dön</Link>
+            {Number.isInteger(placeId) && placeId <= maxApiInteger
+              ? <DetailPage id={placeId} key={placeId} />
+              : <NotFound />}
+          </div>
+        )}
+      </main>
+    </>
   )
 }
 
