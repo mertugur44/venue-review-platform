@@ -1,6 +1,6 @@
 # Mekan Değerlendirme Platformu
 
-Kişisel mekan değerlendirmeleri için monorepo. FastAPI herkese açık mekan listeleme, arama ve detay uç noktalarını, admin için de mekan yönetimini sunar. Alembic PostgreSQL şemasını ve pgvector uzantısını hazırlar. React ve Vite başlangıç ekranını açar.
+Kişisel mekan değerlendirmeleri için monorepo. FastAPI herkese açık mekan listeleme, arama ve detay uç noktalarını, admin için de mekan yönetimini sunar. Alembic PostgreSQL şemasını ve pgvector uzantısını hazırlar. React ve Vite, ziyaretçilere filtrelenebilir mekan listesini ve mekan detaylarını sunar.
 
 ## Docker ile yerel geliştirme
 
@@ -59,7 +59,7 @@ docker compose -p venue-mvp-check down
 
 GitHub Actions entegrasyon testlerini kendi PostgreSQL/pgvector servisi üzerinde çalıştırır ve şema uyumunu denetler.
 
-## Docker olmadan iskeleti açma
+## Docker olmadan frontend’i açma
 
 Yukarıdaki Python ortamını kurduktan sonra `backend/` dizininde API’yi başlatın.
 
@@ -75,7 +75,7 @@ npm ci
 npm run dev
 ```
 
-Bu kurulum başlangıç ekranını ve `/health` uç noktasını açar. PostgreSQL ve migration için yukarıdaki Compose kurulumunu kullanın.
+Vite, mekan API isteklerini varsayılan olarak `http://127.0.0.1:8000` adresine iletir. API farklı bir adreste çalışıyorsa frontend’i başlatmadan önce `API_PROXY_TARGET` ortam değişkenini ayarlayın. Mekanları listelemek için API’nin migration’ları uygulanmış bir PostgreSQL veritabanına bağlı olması gerekir. PostgreSQL kurulumu için yukarıdaki Compose adımlarını kullanabilirsiniz.
 
 ## Referanslar
 
