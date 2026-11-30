@@ -1,7 +1,7 @@
 import re
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Annotated, Generic, TypeVar, TypedDict
+from typing import Annotated, Generic, Literal, TypeVar, TypedDict
 
 from pydantic import (
     AfterValidator,
@@ -69,7 +69,21 @@ class PhotoInput(BaseModel):
     caption: ReviewText | None = None
 
 
-GalleryInput = Annotated[list[PhotoInput], Field(max_length=30)]
+class ExistingPhotoInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    photo_id: Annotated[int, Field(strict=True, gt=0, le=2_147_483_647)]
+
+
+class UploadedPhotoInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    upload_index: Annotated[int, Field(strict=True, ge=0, lt=30)]
+
+
+GalleryItem = PhotoInput | ExistingPhotoInput | UploadedPhotoInput
+GalleryInput = Annotated[list[GalleryItem], Field(max_length=30)]
+PlaceStatus = Literal["draft", "published"]
 
 
 class PlaceCreate(BaseModel):
@@ -85,6 +99,7 @@ class PlaceCreate(BaseModel):
     pros: ReviewText | None = None
     cons: ReviewText | None = None
     last_visit_date: VisitDate
+    status: PlaceStatus = "published"
     photos: GalleryInput = Field(default_factory=list)
 
 
@@ -100,6 +115,7 @@ class PlacePatch(TypedDict, total=False):
     pros: ReviewText | None
     cons: ReviewText | None
     last_visit_date: VisitDate
+    status: PlaceStatus
     photos: GalleryInput
 
 
@@ -119,7 +135,7 @@ class PhotoResponse(BaseModel):
     caption: str | None
 
 
-class AdminPlaceResponse(BaseModel):
+class PlaceData(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
@@ -138,14 +154,18 @@ class AdminPlaceResponse(BaseModel):
     photos: list[PhotoResponse]
 
 
-class PlaceResponse(AdminPlaceResponse):
+class AdminPlaceResponse(PlaceData):
+    status: PlaceStatus
+
+
+class PlaceResponse(PlaceData):
     city: str
     address: str
     overall_rating: float
     last_visit_date: date
 
 
-PlaceView = TypeVar("PlaceView", bound=AdminPlaceResponse)
+PlaceView = TypeVar("PlaceView", bound=PlaceData)
 
 
 class PlacePage(BaseModel, Generic[PlaceView]):

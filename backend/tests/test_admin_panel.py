@@ -1,0 +1,175 @@
+import json
+from datetime import datetime
+from io import BytesIO
+
+import pytest
+from PIL import Image
+
+from app import auth, places
+
+
+ADMIN = "/api/v1/admin"
+MANAGE = f"{ADMIN}/places"
+PUBLIC = "/api/v1/places"
+REQUEST_HEADER = {"X-Admin-Request": "1"}
+TEST_LOGIN = {"username": "fixture-admin", "password": "pytest-only-password"}
+PLACE = {
+    "name": "Galeri Kafe",
+    "city": "İstanbul",
+    "district": "Moda",
+    "category": "Kafe",
+    "address": "Sahil Sokak 12",
+    "last_visit_date": "2026-10-01",
+    "overall_rating": 3.5,
+    "status": "draft",
+}
+
+
+@pytest.fixture
+def configure_login(monkeypatch):
+    salt = b"pytest-only-salt"
+    digest = auth.password_digest(TEST_LOGIN["password"], salt)
+    monkeypatch.setenv("ADMIN_USERNAME", TEST_LOGIN["username"])
+    monkeypatch.setenv("ADMIN_PASSWORD_HASH", f"{salt.hex()}:{digest.hex()}")
+    monkeypatch.delenv("ADMIN_COOKIE_SECURE", raising=False)
+    monkeypatch.setattr(auth, "sessions", {})
+    monkeypatch.setattr(auth, "login_failures", auth.deque())
+
+
+def login_as_admin(request_api):
+    response = request_api("POST", f"{ADMIN}/login", headers=REQUEST_HEADER, json=TEST_LOGIN)
+    assert response.status_code == 204, response.text
+    token = response.cookies[auth.COOKIE]
+    return response, {"Cookie": f"{auth.COOKIE}={token}"}
+
+
+def png(color):
+    image = BytesIO()
+    Image.new("RGB", (16, 16), color).save(image, "PNG")
+    return image.getvalue()
+
+
+def test_login_session_csrf_and_logout(request_api, configure_login):
+    assert request_api("GET", f"{ADMIN}/session").status_code == 401
+    assert request_api("POST", f"{ADMIN}/login", json=TEST_LOGIN).status_code == 403
+    bad = request_api(
+        "POST", f"{ADMIN}/login", headers=REQUEST_HEADER,
+        json={**TEST_LOGIN, "password": "incorrect-password"},
+    )
+    assert bad.status_code == 401
+    assert "incorrect-password" not in bad.text
+    invalid = request_api(
+        "POST", f"{ADMIN}/login", headers=REQUEST_HEADER, json={**TEST_LOGIN, "username": []},
+    )
+    assert invalid.status_code == 422
+    assert TEST_LOGIN["password"] not in invalid.text
+
+    response, cookie = login_as_admin(request_api)
+    set_cookie = response.headers["set-cookie"].lower()
+    for attribute in ("httponly", "samesite=strict", "secure", "path=/api/v1/admin", "max-age=28800"):
+        assert attribute in set_cookie
+    assert response.headers["cache-control"] == "no-store"
+    assert request_api("GET", f"{ADMIN}/session", headers=cookie).status_code == 204
+    assert request_api("DELETE", f"{MANAGE}/1", headers=cookie).status_code == 403
+    assert request_api("POST", f"{ADMIN}/logout", headers=cookie).status_code == 403
+
+    response = request_api("POST", f"{ADMIN}/logout", headers={**cookie, **REQUEST_HEADER})
+    assert response.status_code == 204
+    assert "Max-Age=0" in response.headers["set-cookie"]
+    assert request_api("GET", f"{ADMIN}/session", headers=cookie).status_code == 401
+    assert request_api("GET", MANAGE, headers=cookie).status_code == 401
+
+
+def test_login_throttle(request_api, configure_login, monkeypatch):
+    monkeypatch.setattr(auth, "MAX_LOGIN_FAILURES", 2)
+    for _ in range(2):
+        result = request_api(
+            "POST", f"{ADMIN}/login", headers=REQUEST_HEADER,
+            json={**TEST_LOGIN, "username": "wrong-user"},
+        )
+        assert result.status_code == 401
+    blocked = request_api("POST", f"{ADMIN}/login", headers=REQUEST_HEADER, json=TEST_LOGIN)
+    assert blocked.status_code == 429
+    assert int(blocked.headers["retry-after"]) > 0
+
+
+def test_editor_workflow(db_api, configure_login, tmp_path, monkeypatch):
+    monkeypatch.setenv("PHOTO_STORAGE_DIR", str(tmp_path))
+    _, cookie = login_as_admin(db_api)
+    headers = {**cookie, **REQUEST_HEADER}
+    selection = [{"upload_index": 0}, {"upload_index": 1}]
+    data = {"place": json.dumps({**PLACE, "photos": selection})}
+    red = ("files", ("red.png", png("red"), "image/png"))
+    blue = ("files", ("blue.png", png("blue"), "image/png"))
+    invalid_image = ("files", ("bad.png", b"not a photo", "image/png"))
+
+    assert db_api("POST", f"{MANAGE}/editor", data=data, files=[red, blue]).status_code == 401
+    assert db_api("POST", f"{MANAGE}/editor", data=data, files=[red, blue], headers=cookie).status_code == 403
+    response = db_api("POST", f"{MANAGE}/editor", headers=headers, data=data, files=[red, invalid_image])
+    assert response.status_code == 422, response.text
+    assert list(tmp_path.iterdir()) == []
+
+    with monkeypatch.context() as patch:
+        patch.setattr(places, "MAX_EDITOR_BYTES", 128)
+        assert db_api("POST", f"{MANAGE}/editor", headers=headers, data=data, files=[red, blue]).status_code == 413
+
+    response = db_api("POST", f"{MANAGE}/editor", headers=headers, data=data, files=[red, blue])
+    assert response.status_code == 201, response.text
+    place = response.json()
+    place_id = place["id"]
+    path = f"{MANAGE}/{place_id}"
+    public_path = f"{PUBLIC}/{place_id}"
+    first, second = place["photos"]
+    assert len(list(tmp_path.iterdir())) == 2
+    assert place["status"] == "draft"
+    assert place["overall_rating"] == 3.5
+    assert place["created_at"] == place["updated_at"]
+    assert db_api("GET", public_path).status_code == 404
+    assert db_api("GET", PUBLIC).json()["items"] == []
+    assert db_api("GET", path).status_code == 401
+    assert db_api("GET", path, headers=cookie).json() == place
+    assert db_api("GET", MANAGE, headers=cookie).json()["items"] == [place]
+    assert db_api("GET", first["url"]).status_code == 401
+    assert db_api("GET", f"{public_path}/photos/{first['id']}").status_code == 404
+    draft_image = db_api("GET", first["url"], headers=cookie)
+    assert draft_image.headers["content-type"] == "image/webp"
+    assert draft_image.headers["cache-control"] == "no-store"
+
+    response = db_api("PATCH", path, headers=headers, json={
+        "photos": [{"photo_id": second["id"]}, {"photo_id": first["id"]}],
+        "status": "published",
+        "last_visit_date": "2026-11-29",
+        "overall_rating": 4.5,
+    })
+    assert response.status_code == 200, response.text
+    updated = response.json()
+    assert updated["created_at"] == place["created_at"]
+    assert datetime.fromisoformat(updated["updated_at"]) > datetime.fromisoformat(place["updated_at"])
+    assert updated["last_visit_date"] == "2026-11-29"
+    assert updated["overall_rating"] == 4.5
+    assert updated["photos"] == [second, first]
+    same = db_api("PATCH", path, headers=headers, json={
+        "photos": [{"photo_id": second["id"]}, {"photo_id": first["id"]}],
+        "last_visit_date": "2026-11-29",
+        "overall_rating": 4.5,
+    })
+    assert same.json() == updated
+    public_result = db_api("GET", PUBLIC).json()["items"][0]
+    assert db_api("GET", public_path).json() == public_result
+    assert [photo["id"] for photo in public_result["photos"]] == [second["id"], first["id"]]
+    cover = db_api("GET", public_result["photos"][0]["url"])
+    with Image.open(BytesIO(cover.content)) as image:
+        assert image.getpixel((0, 0))[2] > 230
+
+    assert db_api("PATCH", f"{path}/editor", headers=headers, data={
+        "place": json.dumps({"photos": [{"photo_id": first["id"]}, {"upload_index": 0}]})
+    }, files=[red]).status_code == 200
+    assert db_api("GET", second["url"], headers=cookie).status_code == 404
+    assert len(list(tmp_path.iterdir())) == 2
+
+    assert db_api("PATCH", path, headers=headers, json={"status": "draft"}).status_code == 200
+    assert db_api("GET", public_path).status_code == 404
+    assert db_api("GET", f"{public_path}/photos/{first['id']}").status_code == 404
+    assert db_api("DELETE", path, headers=headers).status_code == 204
+    assert db_api("GET", path, headers=cookie).status_code == 404
+    assert list(tmp_path.iterdir()) == []

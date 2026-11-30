@@ -10,6 +10,10 @@ PUBLIC = "/api/v1/places"
 ADMIN = "/api/v1/admin/places"
 
 
+def public_fields(place):
+    return {key: value for key, value in place.items() if key != "status"}
+
+
 @pytest.fixture
 def place_payload():
     return {
@@ -65,7 +69,8 @@ def test_create_update_and_delete_place(db_api, admin_headers, place_payload, po
 
     public_path = f"{PUBLIC}/{place['id']}"
     admin_path = f"{ADMIN}/{place['id']}"
-    assert db_api("GET", public_path).json() == place
+    assert place["status"] == "published"
+    assert db_api("GET", public_path).json() == public_fields(place)
     assert db_api("GET", admin_path, headers=admin_headers).json() == place
 
     response = db_api(
@@ -82,7 +87,7 @@ def test_create_update_and_delete_place(db_api, admin_headers, place_payload, po
     assert updated["short_review"] is None
     assert updated["photos"] == place["photos"]
     assert db_api("PATCH", admin_path, json={}, headers=admin_headers).json() == updated
-    assert db_api("GET", public_path).json() == updated
+    assert db_api("GET", public_path).json() == public_fields(updated)
 
     response = db_api(
         "PATCH", admin_path, headers=admin_headers, json={"photos": [{"url": "https://example.com/new.jpg"}]}
@@ -127,7 +132,7 @@ def test_list_search_filters_and_pagination(db_api, admin_headers, place_payload
     assert combined["items"][0]["overall_rating"] == 3.5
     admin_list = db_api("GET", ADMIN, headers=admin_headers, params={"q": "Coffee 100%"})
     assert admin_list.status_code == 200, admin_list.text
-    assert admin_list.json()["items"] == combined["items"]
+    assert [public_fields(place) for place in admin_list.json()["items"]] == combined["items"]
     assert [place["name"] for place in list_page(q="%")["items"]] == ["Coffee 100%"]
     page = list_page(q="coffee", limit=1, offset=1)
     assert (page["limit"], page["offset"]) == (1, 1)
@@ -169,7 +174,7 @@ def test_required_fields_and_invalid_patch(db_api, admin_headers, place_payload)
     for patch in ({"city": None}, {"photos": None}, {"created_at": None}):
         response = db_api("PATCH", f"{ADMIN}/{place['id']}", headers=admin_headers, json=patch)
         assert response.status_code == 422, response.text
-    assert db_api("GET", f"{PUBLIC}/{place['id']}").json() == place
+    assert db_api("GET", f"{PUBLIC}/{place['id']}").json() == public_fields(place)
 
 
 @pytest.mark.parametrize("rating", [1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4, 4.0, 4.5, 5.0])
@@ -200,7 +205,7 @@ def test_create_and_patch_reject_invalid_rating(db_api, admin_headers, place_pay
         response = db_api(method, path, headers=admin_headers, json=payload)
         assert response.status_code == 422, response.text
         assert response.json()["detail"][0]["loc"] == ["body", "overall_rating"]
-    assert db_api("GET", f"{PUBLIC}/{place['id']}").json() == place
+    assert db_api("GET", f"{PUBLIC}/{place['id']}").json() == public_fields(place)
 
 
 @pytest.mark.parametrize("rating", ["3.5000000000000001", "5.0000000000000001", "0.99999999999999999"])
@@ -221,7 +226,7 @@ def test_rejects_raw_json_rating_that_would_round_to_valid_value(
     assert response.status_code == 422, response.text
     assert response.json()["detail"][0]["loc"] == ["body", "overall_rating"]
     if method == "PATCH":
-        assert db_api("GET", f"{PUBLIC}/{place['id']}").json() == place
+        assert db_api("GET", f"{PUBLIC}/{place['id']}").json() == public_fields(place)
 
 
 @pytest.mark.parametrize(

@@ -57,6 +57,7 @@ def test_foundation_data_is_preserved_and_can_be_published(db_api, postgres_conn
     assert db_api("GET", "/api/v1/places").json()["items"] == []
     legacy = db_api("GET", admin, headers=admin_headers).json()
     assert legacy["city"] is None
+    assert legacy["status"] == "draft"
     assert legacy["category"] == "Kafe"
     assert legacy["overall_rating"] == 5
     assert legacy["short_review"] == "Current"
@@ -64,10 +65,11 @@ def test_foundation_data_is_preserved_and_can_be_published(db_api, postgres_conn
     assert [photo["url"] for photo in legacy["photos"]] == [None, None]
 
     response = db_api(
-        "PATCH", admin, headers=admin_headers, json={"city": "İstanbul", "address": "Sahil Sokak"}
+        "PATCH", admin, headers=admin_headers,
+        json={"city": "İstanbul", "address": "Sahil Sokak", "status": "published"},
     )
     assert response.status_code == 200, response.text
-    assert db_api("GET", public).json() == response.json()
+    assert db_api("GET", public).json() == {key: value for key, value in response.json().items() if key != "status"}
     with pytest.raises(DBAPIError, match="Downgrade would discard place MVP data"):
         with connection.begin_nested():
             command.downgrade(config, "0001_initial_schema")
@@ -106,3 +108,29 @@ def test_half_step_migration_preserves_ratings(postgres_connection):
     assert isinstance(rating, int)
     assert rating == 4
     assert connection.scalar(read_rating, {"id": unrated_id}) is None
+
+
+def test_admin_migration_preserves_public_status_and_photo_order(db_api, postgres_connection):
+    connection = postgres_connection
+    config = Config("alembic.ini", attributes={"connection": connection})
+    command.downgrade(config, "0003_half_step_rating")
+    place_id = connection.scalar(text("""
+        INSERT INTO places (name, city, district, category, address, overall_rating, last_visit_date)
+        VALUES ('Existing cafe', 'Istanbul', 'Moda', 'Kafe', 'Sahil Sokak', 3.5, '2026-11-01')
+        RETURNING id
+    """))
+    urls = ["https://example.com/first.jpg", "https://example.com/second.jpg"]
+    for url in urls:
+        connection.execute(
+            text("INSERT INTO photos (place_id, url) VALUES (:id, :url)"),
+            {"id": place_id, "url": url},
+        )
+
+    command.upgrade(config, "head")
+    response = db_api("GET", f"/api/v1/places/{place_id}")
+    assert response.status_code == 200, response.text
+    assert [photo["url"] for photo in response.json()["photos"]] == urls
+    connection.execute(text("UPDATE places SET status = 'draft' WHERE id = :id"), {"id": place_id})
+    with pytest.raises(DBAPIError, match="Downgrade would expose unpublished places"):
+        with connection.begin_nested():
+            command.downgrade(config, "0003_half_step_rating")

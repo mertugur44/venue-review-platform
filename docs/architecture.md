@@ -33,9 +33,10 @@ flowchart LR
     Migration --> DB["PostgreSQL + pgvector"]
     Migration -->|Başarılı| Backend
     Backend --> DB
+    Backend --> Photos["Yerel fotoğraf deposu"]
 ```
 
-Frontend bir iskelet ekran sunar. `GET /health` API sürecinin ayakta olduğunu bildirir. Mekan API’si PostgreSQL kullanır. Admin yazma işlemleri sunucuda yapılandırılan tek bir Bearer token ile korunur.
+React, public mekan sayfalarını ve oturum korumalı admin ekranlarını sunar. Yerelde Vite, aynı origin üzerinden gelen `/api/v1` isteklerini FastAPI’ye iletir. Mekan kayıtları PostgreSQL’de, yüklenen görseller fotoğraf deposunda tutulur. Admin oturum durumu backend sürecinin belleğindedir. `GET /health` API sürecinin ayakta olduğunu bildirir.
 
 ## Agent çalışma alanları
 

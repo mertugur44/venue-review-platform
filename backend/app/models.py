@@ -44,6 +44,7 @@ class Place(Base):
     __table_args__ = (
         CheckConstraint("overall_rating BETWEEN 1 AND 5", name="overall_rating_range"),
         CheckConstraint("mod(overall_rating, 0.5) = 0", name="overall_rating_step"),
+        CheckConstraint("status IN ('draft', 'published')", name="status_values"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -57,6 +58,7 @@ class Place(Base):
     pros: Mapped[str | None] = mapped_column(Text)
     cons: Mapped[str | None] = mapped_column(Text)
     last_visit_date: Mapped[date | None] = mapped_column(Date)
+    status: Mapped[str] = mapped_column(String(16), server_default=text("'published'"))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
@@ -64,7 +66,7 @@ class Place(Base):
         DateTime(timezone=True), server_default=func.now(), onupdate=func.clock_timestamp()
     )
     photos: Mapped[list["Photo"]] = relationship(
-        order_by="Photo.id",
+        order_by="(Photo.position, Photo.id)",
         cascade="all, delete-orphan",
         passive_deletes=True,
     )
@@ -118,6 +120,7 @@ class Photo(Base):
     storage_key: Mapped[str | None] = mapped_column(Text, unique=True)
     url: Mapped[str | None] = mapped_column(Text)
     caption: Mapped[str | None] = mapped_column(Text)
+    position: Mapped[int] = mapped_column(server_default=text("0"))
 
 
 class ReviewChunk(Base):
