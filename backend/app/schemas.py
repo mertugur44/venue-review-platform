@@ -1,5 +1,6 @@
 import re
 from datetime import date, datetime
+from decimal import Decimal
 from typing import Annotated, Generic, TypeVar, TypedDict
 
 from pydantic import (
@@ -10,6 +11,7 @@ from pydantic import (
     Field,
     HttpUrl,
     StringConstraints,
+    WithJsonSchema,
     with_config,
 )
 
@@ -21,17 +23,26 @@ Category = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1,
 ReviewText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000, pattern=r"^[^\x00]*$")]
 
 
-def validate_score_step(value: float) -> float:
-    # Pydantic's float multiple_of check allows a tolerance.
-    if value % 0.5 != 0:
-        raise ValueError("Rating must be a multiple of 0.5")
-    return value
+VALID_SCORES = tuple(Decimal(half_steps) / 2 for half_steps in range(2, 11))
+
+
+def validate_score(value: object) -> Decimal:
+    if isinstance(value, bool) or not isinstance(value, (int, float, Decimal)):
+        raise ValueError("Rating must be a number")
+    score = Decimal(value)
+    if not score.is_finite():
+        raise ValueError("Rating must be finite")
+    # Decimal equality compares all digits regardless of the arithmetic context's precision.
+    for valid_score in VALID_SCORES:
+        if score == valid_score:
+            return valid_score
+    raise ValueError("Rating must be between 1 and 5 in steps of 0.5")
 
 
 Score = Annotated[
-    float,
-    Field(strict=True, ge=1, le=5, multiple_of=0.5, allow_inf_nan=False),
-    AfterValidator(validate_score_step),
+    Decimal,
+    BeforeValidator(validate_score),
+    WithJsonSchema({"type": "number", "minimum": 1, "maximum": 5, "multipleOf": 0.5}),
 ]
 
 

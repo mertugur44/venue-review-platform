@@ -1,6 +1,11 @@
+import json
+from decimal import Decimal, InvalidOperation, localcontext
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
+from fastapi.routing import APIRoute
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, selectinload
 
@@ -18,9 +23,36 @@ from app.schemas import (
 )
 
 
+class DecimalJSONRequest(Request):
+    async def json(self):
+        body = await self.body()
+        with localcontext() as context:
+            # Exponents outside Decimal's limits become non-finite and fail validation.
+            context.traps[InvalidOperation] = False
+            return json.loads(body, parse_float=Decimal, parse_constant=Decimal)
+
+
+class DecimalJSONRoute(APIRoute):
+    def get_route_handler(self):
+        handler = super().get_route_handler()
+
+        async def handle(request: Request) -> Response:
+            try:
+                return await handler(DecimalJSONRequest(request.scope, request.receive))
+            except RequestValidationError as exc:
+                # Keep rejected decimals intact in FastAPI's JSON error response.
+                errors = jsonable_encoder(exc.errors(), custom_encoder={Decimal: str})
+                raise RequestValidationError(errors, body=exc.body) from exc
+
+        return handle
+
+
 public_router = APIRouter(prefix="/api/v1/places", tags=["places"])
 admin_router = APIRouter(
-    prefix="/api/v1/admin/places", tags=["admin places"], dependencies=[Depends(require_admin)]
+    prefix="/api/v1/admin/places",
+    tags=["admin places"],
+    dependencies=[Depends(require_admin)],
+    route_class=DecimalJSONRoute,
 )
 
 Database = Annotated[Session, Depends(get_db)]

@@ -1,3 +1,4 @@
+import json
 from datetime import datetime
 
 import pytest
@@ -172,11 +173,18 @@ def test_required_fields_and_invalid_patch(db_api, admin_headers, place_payload)
 
 
 @pytest.mark.parametrize("rating", [1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4, 4.0, 4.5, 5.0])
-def test_create_accepts_valid_rating(db_api, admin_headers, place_payload, rating):
+def test_create_and_patch_accept_valid_rating(db_api, admin_headers, place_payload, rating):
     response = db_api(
         "POST", ADMIN, headers=admin_headers, json={**place_payload, "overall_rating": rating},
     )
     assert response.status_code == 201, response.text
+    assert response.json()["overall_rating"] == rating
+
+    place = db_api("POST", ADMIN, headers=admin_headers, json=place_payload).json()
+    response = db_api(
+        "PATCH", f"{ADMIN}/{place['id']}", headers=admin_headers, json={"overall_rating": rating},
+    )
+    assert response.status_code == 200, response.text
     assert response.json()["overall_rating"] == rating
 
 
@@ -193,6 +201,27 @@ def test_create_and_patch_reject_invalid_rating(db_api, admin_headers, place_pay
         assert response.status_code == 422, response.text
         assert response.json()["detail"][0]["loc"] == ["body", "overall_rating"]
     assert db_api("GET", f"{PUBLIC}/{place['id']}").json() == place
+
+
+@pytest.mark.parametrize("rating", ["3.5000000000000001", "5.0000000000000001", "0.99999999999999999"])
+@pytest.mark.parametrize("method", ["POST", "PATCH"])
+def test_rejects_raw_json_rating_that_would_round_to_valid_value(
+    db_api, admin_headers, place_payload, rating, method,
+):
+    initial = db_api("POST", ADMIN, headers=admin_headers, json={**place_payload, "overall_rating": 2.5})
+    assert initial.status_code == 201, initial.text
+    place = initial.json()
+
+    path = ADMIN if method == "POST" else f"{ADMIN}/{place['id']}"
+    payload = place_payload if method == "POST" else {}
+    content = json.dumps({**payload, "overall_rating": "rating_token"}).replace('"rating_token"', rating)
+    response = db_api(
+        method, path, content=content, headers={**admin_headers, "Content-Type": "application/json"},
+    )
+    assert response.status_code == 422, response.text
+    assert response.json()["detail"][0]["loc"] == ["body", "overall_rating"]
+    if method == "PATCH":
+        assert db_api("GET", f"{PUBLIC}/{place['id']}").json() == place
 
 
 @pytest.mark.parametrize(
