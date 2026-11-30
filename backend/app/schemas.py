@@ -19,7 +19,20 @@ LocationName = Annotated[str, StringConstraints(strip_whitespace=True, min_lengt
 Address = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500, pattern=r"^[^\x00]*$")]
 Category = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80, pattern=r"^[^\x00]*$")]
 ReviewText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000, pattern=r"^[^\x00]*$")]
-Score = Annotated[int, Field(strict=True, ge=1, le=5)]
+
+
+def validate_score_step(value: float) -> float:
+    # Pydantic's float multiple_of check allows a tolerance.
+    if value % 0.5 != 0:
+        raise ValueError("Rating must be a multiple of 0.5")
+    return value
+
+
+Score = Annotated[
+    float,
+    Field(strict=True, ge=1, le=5, multiple_of=0.5, allow_inf_nan=False),
+    AfterValidator(validate_score_step),
+]
 
 
 def iso_date(value: object) -> object:
@@ -104,7 +117,7 @@ class AdminPlaceResponse(BaseModel):
     district: str
     address: str | None
     category: str
-    overall_rating: int | None
+    overall_rating: float | None
     short_review: str | None
     pros: str | None
     cons: str | None
@@ -117,7 +130,7 @@ class AdminPlaceResponse(BaseModel):
 class PlaceResponse(AdminPlaceResponse):
     city: str
     address: str
-    overall_rating: int
+    overall_rating: float
     last_visit_date: date
 
 
