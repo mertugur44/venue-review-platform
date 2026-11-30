@@ -10,7 +10,7 @@ export function Rating({ value, detail = false }: { value: number; detail?: bool
       <span className="rating-stars" aria-hidden="true">
         {Array.from({ length: 5 }, (_, index) => {
           const fill = value - index
-          if (detail && fill > 0 && fill < 1) {
+          if (fill > 0 && fill < 1) {
             return (
               <span key={index} className="rating-star-partial">
                 <span>☆</span>
