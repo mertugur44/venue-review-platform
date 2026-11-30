@@ -1,65 +1,68 @@
 # API sözleşmesi
 
-## Çalışan uç nokta
+FastAPI OpenAPI şemasını `GET /openapi.json` ve Swagger arayüzünü `GET /docs` üzerinden sunar. `GET /health` veritabanı bağlantısından bağımsız olarak HTTP 200 ve `{"status":"ok"}` döner.
 
-`GET /health` kimlik bilgisi ve istek gövdesi gerektirmez. FastAPI çalışıyorsa HTTP 200 ve `application/json` döner.
+## Mekan uç noktaları
 
-```json
-{"status":"ok"}
-```
+| Yöntem | Yol | Yetki | Başarı yanıtı |
+| --- | --- | --- | --- |
+| GET | `/api/v1/places` | Herkese açık | 200, `{items: Place[], limit: number, offset: number}` |
+| GET | `/api/v1/places/{place_id}` | Herkese açık | 200, `Place` |
+| GET | `/api/v1/admin/places` | Admin | 200, `{items: AdminPlace[], limit: number, offset: number}` |
+| GET | `/api/v1/admin/places/{place_id}` | Admin | 200, `AdminPlace` |
+| POST | `/api/v1/admin/places` | Admin | 201, `Place` |
+| PATCH | `/api/v1/admin/places/{place_id}` | Admin | 200, `AdminPlace` |
+| DELETE | `/api/v1/admin/places/{place_id}` | Admin | 204, boş gövde |
 
-Bu uç nokta süreç canlılığını ölçer. OpenAPI şeması `/openapi.json`, etkileşimli dokümantasyon `/docs` adresindedir.
+Admin uç noktalarına `Authorization: Bearer <token>` gönderilir. Sunucu tek admin için `ADMIN_API_TOKEN` kullanır. Token ayarsızsa, 32 karakterden kısaysa veya eşleşmiyorsa 401 ve `WWW-Authenticate: Bearer` döner. Yerel kullanımda Swagger’daki **Authorize** alanına token değeri girilebilir. Frontend yönetim ekranı eklenirken token derlemeye veya `VITE_*` değişkenlerine konmamalı.
 
-## Planlanan içerik sözleşmesi
+## Liste parametreleri
 
-Bu bölüm sonraki aşama için taslaktır. Uç noktalar uygulandıkça örnekler ve OpenAPI birlikte güncellenir. JSON alanları `snake_case`, kimlikler pozitif tamsayı ve ziyaret tarihi `YYYY-MM-DD` biçimindedir.
+Her iki liste aynı parametreleri alır.
 
-| Yöntem | Yol | Başarı yanıtı |
-| --- | --- | --- |
-| GET | `/api/v1/places` | 200, `{items: Place[], limit: number, offset: number}` |
-| GET | `/api/v1/places/{place_id}` | 200, `PlaceDetail` |
-| POST | `/api/v1/admin/places` | 201, `Place` |
-| POST | `/api/v1/admin/places/{place_id}/visits` | 201, `Visit` |
-| PUT | `/api/v1/admin/visits/{visit_id}/review` | İlk kayıtta 201, güncellemede 200, `Review` |
-| PUT | `/api/v1/admin/visits/{visit_id}/rating` | İlk kayıtta 201, güncellemede 200, `Rating` |
-
-**Listeleme.** `district` ve `place_type` isteğe bağlı ve tam eşleşmeli filtrelerdir. Birlikte gönderildiklerinde ikisi de uygulanır. Sıra `id` artandır. `limit` varsayılanı 20, aralığı 1–100. `offset` varsayılanı 0 ve negatif olamaz. Sonuç yoksa `items` boş dizidir.
-
-**Yanıt tipleri**
-
-| Tip | Alanlar |
+| Parametre | Anlamı |
 | --- | --- |
-| `Place` | `id`, `name`, `district`, `place_type` |
-| `PlaceDetail` | `Place` alanlarına ek olarak `photos: Photo[]` ve `visits: Visit[]`. Bu seviyedeki fotoğraflar doğrudan mekana ait. Ziyaretler `visited_on` ve ardından `id` azalan sırada. |
-| `Visit` | `id`, `place_id`, `visited_on`, `review: Review \| null`, `rating: Rating \| null`, `photos: Photo[]` |
-| `Review` | `id`, `body` |
-| `Rating` | `id`, `score` |
-| `Photo` | `id`, `url` (istemcinin yükleyebildiği HTTP(S) adresi), `caption` (metin veya `null`) |
+| `q` | İsteğe bağlı, 1–200 karakter. İsim, şehir, ilçe, adres, kategori ve kısa yorumda büyük-küçük harf duyarsız alt dize araması. `%` ve `_` normal karakterlerdir. |
+| `district` | İsteğe bağlı, 1–120 karakter. Büyük-küçük harf duyarsız tam eşleşme. |
+| `category` | İsteğe bağlı, 1–80 karakter. Büyük-küçük harf duyarsız tam eşleşme. |
+| `limit` | 1–100 arası, varsayılan 20. |
+| `offset` | 0–2.147.483.647 arası, varsayılan 0. |
+
+Sorgu metinlerinin çevresindeki boşluklar temizlenir. Arama ve filtreler birlikte gönderildiğinde tüm filtreler uygulanır. Sıralama `id` artandır. Eşleşme yoksa `items` boş dizidir.
+
+## Yanıt biçimi
+
+Liste elemanları ve detay yanıtı aynı `Place` biçimini kullanır.
 
 ```json
 {
-  "id": 1,
-  "name": "Örnek Kafe",
+  "id": 12,
+  "name": "Kıyı Kahve",
+  "city": "İstanbul",
   "district": "Kadıköy",
-  "place_type": "kafe",
-  "photos": [],
-  "visits": [
-    {
-      "id": 12,
-      "place_id": 1,
-      "visited_on": "2026-09-20",
-      "review": {"id": 8, "body": "Sabah sakin, filtre kahvesi dengeli."},
-      "rating": {"id": 7, "score": 4},
-      "photos": []
-    }
+  "address": "Sahil Sokak 12",
+  "category": "Kafe",
+  "overall_rating": 4,
+  "short_review": "Sabah sakin.",
+  "pros": "Filtre kahve",
+  "cons": null,
+  "last_visit_date": "2026-11-01",
+  "created_at": "2026-11-02T08:00:00Z",
+  "updated_at": "2026-11-02T08:00:00Z",
+  "photos": [
+    {"id": 51, "url": "https://example.com/cafe.jpg", "caption": "Salon"}
   ]
 }
 ```
 
-**Yönetim istekleri.** Mekan oluşturma isteği için `name`, `district` ve `place_type` zorunlu, baştaki ve sondaki boşluklar temizlendikten sonra dolu metinlerdir. Üst sınırlar sırasıyla 200, 120 ve 80 karakterdir. Ziyaret oluşturma isteği `visited_on` alanını alır. Yeni ziyaretin `review` ve `rating` alanları `null`, `photos` alanı boş dizidir. Yazma uç noktaları admin yetkilendirmesiyle birlikte açılır.
+`AdminPlace` aynı alanlara sahiptir. Foundation’dan gelen eski kayıtlarda `city`, `address`, `overall_rating` ve `last_visit_date` boş olabilir. Admin bu alanları tamamladığında kayıt genel listede ve detayda görünür. Eski fotoğrafın yalnızca depolama anahtarı varsa `url` değeri `null` gelir. Galeride görsel gösterirken URL’si olan öğeleri kullanın.
 
-Değerlendirme isteği boş olmayan bir `body`, puan isteği 1–5 arası tam sayı `score` alır. Sunucu yeni değerlendirmenin yazarını oturumdan belirler. Sonraki PUT isteği aynı ziyaretin ilgili kaydını mevcut kimliğiyle günceller.
+## Yazma istekleri
 
-**Hatalar.** Kaynak bulunamazsa 404 ve `{"detail":"Place not found"}` gibi bir yanıt döner. Geçersiz girdi FastAPI biçiminde 422 döner ve `detail` bir hata dizisidir. Yönetim uç noktalarında kimlik bilgisi yoksa veya geçersizse 401, kimlik geçerli ama yetki yetersizse 403 döner.
+- **POST** — `name` (200), `city` (120), `district` (120), `address` (500) ve `category` (80) boş olmayan metinlerdir. Baş ve son boşlukları temizlenir. `overall_rating` 1–5 arası JSON tamsayısıdır. `last_visit_date` geçerli bir `YYYY-MM-DD` tarihidir.
+- **İsteğe bağlı alanlar** — `short_review`, `pros` ve `cons` boş olmayan en fazla 2.000 karakterlik metin veya `null` alır. `photos` atlanırsa boş galeri oluşturulur.
+- **Fotoğraf** — İstek, en fazla 30 adet `{url, caption?}` nesnesi alır. URL kimlik bilgisi içermeyen HTTP(S) adresidir. `caption` isteğe bağlı, en fazla 2.000 karakter veya `null` olabilir. Yanıtta fotoğraf kimlikleri ve galeri sırası döner. Sunucu fotoğraf dosyasını indirmez veya yüklemez.
+- **PATCH** — Gönderilmeyen alan korunur. `null` yalnızca `short_review`, `pros` ve `cons` alanlarını temizler. `photos` gönderilirse galeri dizi sırasıyla bütünüyle değiştirilir ve yeni fotoğraf kimlikleri atanır. `photos: []` galeriyi temizler.
+- **Tekrar ziyaret** — Mevcut mekan kimliğine `PATCH` ile yeni `last_visit_date` ve değişen değerlendirme alanları gönderilir. `created_at` korunur, boş olmayan PATCH isteğinde `updated_at` yenilenir. Kimlikler ve zaman damgaları sunucu tarafından yönetilir. Bilinmeyen JSON alanları 422 döner.
 
-**İç sınır.** Fotoğraf depolama anahtarı, yazarın dahili kimliği, değerlendirme parçaları, vektörler ve iş durumları genel yanıtlara dahil edilmez. İleride kaynaklı öneriler için `place_id`, `visit_id`, `review_id` ve kısa değerlendirme alıntısı temel alınabilir.
+Bulunamayan veya genel erişime hazır olmayan kayıtta 404 ve `{"detail":"Place not found"}` döner. Geçersiz istek 422 döner ve FastAPI’nin `detail` hata dizisini içerir.

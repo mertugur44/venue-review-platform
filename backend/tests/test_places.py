@@ -1,0 +1,175 @@
+from datetime import datetime
+
+import pytest
+from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
+
+
+PUBLIC = "/api/v1/places"
+ADMIN = "/api/v1/admin/places"
+
+
+@pytest.fixture
+def place_payload():
+    return {
+        "name": "  Kıyı Kahve  ",
+        "city": "İstanbul",
+        "district": "Moda",
+        "address": "Sahil Sokak 12",
+        "category": "Kafe",
+        "overall_rating": 4,
+        "short_review": "Sakin bir akşam.",
+        "pros": "Kahve ve servis",
+        "last_visit_date": "2026-11-01",
+        "photos": [
+            {"url": "https://example.com/cafe.jpg", "caption": "Salon"},
+            {"url": "https://example.com/coffee.jpg"},
+        ],
+    }
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [{}, {"Authorization": "Bearer wrong-token"}, {"Authorization": "Basic dGVzdA=="}],
+)
+def test_admin_routes_require_authentication(request_api, admin_headers, headers):
+    for method, path in (
+        ("GET", ADMIN),
+        ("GET", f"{ADMIN}/1"),
+        ("POST", ADMIN),
+        ("PATCH", f"{ADMIN}/1"),
+        ("DELETE", f"{ADMIN}/1"),
+    ):
+        response = request_api(method, path, headers=headers, json={})
+        assert response.status_code == 401
+        assert response.headers["WWW-Authenticate"] == "Bearer"
+
+
+def test_unconfigured_admin_token_fails_closed(request_api, monkeypatch):
+    monkeypatch.delenv("ADMIN_API_TOKEN", raising=False)
+    response = request_api("GET", ADMIN, headers={"Authorization": "Bearer " + "x" * 32})
+    assert response.status_code == 401
+
+
+def test_create_update_and_delete_place(db_api, admin_headers, place_payload, postgres_connection):
+    response = db_api("POST", ADMIN, json=place_payload, headers=admin_headers)
+    assert response.status_code == 201, response.text
+    place = response.json()
+    assert place["name"] == "Kıyı Kahve"
+    assert place["cons"] is None
+    assert place["updated_at"] == place["created_at"]
+    assert [photo["caption"] for photo in place["photos"]] == ["Salon", None]
+    assert set(place["photos"][0]) == {"id", "url", "caption"}
+
+    public_path = f"{PUBLIC}/{place['id']}"
+    admin_path = f"{ADMIN}/{place['id']}"
+    assert db_api("GET", public_path).json() == place
+    assert db_api("GET", admin_path, headers=admin_headers).json() == place
+
+    response = db_api(
+        "PATCH", admin_path, headers=admin_headers,
+        json={"last_visit_date": "2026-11-29", "overall_rating": 5, "short_review": None},
+    )
+    assert response.status_code == 200, response.text
+    updated = response.json()
+    assert updated["id"] == place["id"]
+    assert updated["created_at"] == place["created_at"]
+    assert datetime.fromisoformat(updated["updated_at"]) > datetime.fromisoformat(place["updated_at"])
+    assert updated["last_visit_date"] == "2026-11-29"
+    assert updated["overall_rating"] == 5
+    assert updated["short_review"] is None
+    assert updated["photos"] == place["photos"]
+    assert db_api("PATCH", admin_path, json={}, headers=admin_headers).json() == updated
+
+    response = db_api(
+        "PATCH", admin_path, headers=admin_headers, json={"photos": [{"url": "https://example.com/new.jpg"}]}
+    )
+    assert response.status_code == 200, response.text
+    gallery_update = response.json()
+    assert datetime.fromisoformat(gallery_update["updated_at"]) > datetime.fromisoformat(updated["updated_at"])
+    assert [photo["url"] for photo in gallery_update["photos"]] == ["https://example.com/new.jpg"]
+    assert db_api("PATCH", admin_path, json={"photos": []}, headers=admin_headers).json()["photos"] == []
+
+    db_api("PATCH", admin_path, json={"photos": place_payload["photos"]}, headers=admin_headers)
+    response = db_api("DELETE", admin_path, headers=admin_headers)
+    assert response.status_code == 204
+    assert response.content == b""
+    assert db_api("GET", public_path).status_code == 404
+    assert db_api("PATCH", admin_path, json={}, headers=admin_headers).status_code == 404
+    assert db_api("DELETE", admin_path, headers=admin_headers).status_code == 404
+    assert not postgres_connection.scalar(
+        text("SELECT count(*) FROM photos WHERE place_id = :id"), {"id": place["id"]}
+    )
+
+
+def test_list_search_filters_and_pagination(db_api, admin_headers, place_payload):
+    for name, district, category in (
+        ("Coffee 100%", "Moda", "Kafe"),
+        ("Coffee Corner", "Moda", "Restoran"),
+        ("Coffee Garden", "Kadıköy", "Kafe"),
+    ):
+        response = db_api(
+            "POST", ADMIN, headers=admin_headers,
+            json={**place_payload, "name": name, "district": district, "category": category},
+        )
+        assert response.status_code == 201, response.text
+
+    def list_page(**params):
+        response = db_api("GET", PUBLIC, params=params)
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    combined = list_page(q="  COFFEE ", district="moda", category="KAFE")
+    assert [place["name"] for place in combined["items"]] == ["Coffee 100%"]
+    assert [place["name"] for place in list_page(q="%")["items"]] == ["Coffee 100%"]
+    page = list_page(q="coffee", limit=1, offset=1)
+    assert (page["limit"], page["offset"]) == (1, 1)
+    assert [place["name"] for place in page["items"]] == ["Coffee Corner"]
+    assert not list_page(q="missing")["items"]
+    for params in ({"limit": 0}, {"offset": -1}, {"q": "  "}):
+        assert db_api("GET", PUBLIC, params=params).status_code == 422
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("overall_rating", 0), ("overall_rating", 6), ("overall_rating", True),
+        ("overall_rating", "4"), ("overall_rating", 4.5), ("overall_rating", None),
+        ("name", " "), ("city", None), ("district", 12), ("address", ""),
+        ("category", "x" * 81), ("short_review", "bad\x00text"),
+        ("last_visit_date", "2026-02-30"), ("last_visit_date", 0),
+        ("photos", None), ("photos", [{"url": "file:///tmp/photo.jpg"}]),
+        ("photos", [{"url": "https://user:pass@example.com/photo.jpg"}]),
+        ("photos", [{"url": "https://example.com/photo.jpg"}] * 31),
+        ("updated_at", "2026-11-01T00:00:00Z"),
+    ],
+)
+def test_create_validation(db_api, admin_headers, place_payload, field, value):
+    response = db_api(
+        "POST", ADMIN, headers=admin_headers, json={**place_payload, field: value},
+    )
+    assert response.status_code == 422, response.text
+    assert any(field in error["loc"] for error in response.json()["detail"])
+
+
+def test_required_fields_and_invalid_patch(db_api, admin_headers, place_payload):
+    for field in ("city", "address", "last_visit_date", "overall_rating"):
+        response = db_api(
+            "POST", ADMIN, headers=admin_headers,
+            json={key: value for key, value in place_payload.items() if key != field},
+        )
+        assert response.status_code == 422
+    response = db_api("POST", ADMIN, json=place_payload, headers=admin_headers)
+    place = response.json()
+    for patch in ({"overall_rating": 6}, {"city": None}, {"photos": None}, {"created_at": None}):
+        response = db_api("PATCH", f"{ADMIN}/{place['id']}", headers=admin_headers, json=patch)
+        assert response.status_code == 422, response.text
+    assert db_api("GET", f"{PUBLIC}/{place['id']}").json() == place
+
+
+def test_database_rejects_invalid_rating(postgres_connection):
+    with pytest.raises(IntegrityError, match="ck_places_overall_rating_range"):
+        postgres_connection.execute(text("""
+            INSERT INTO places (name, district, category, overall_rating)
+            VALUES ('Invalid score', 'Moda', 'Kafe', 6)
+        """))

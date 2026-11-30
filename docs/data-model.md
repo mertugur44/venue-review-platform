@@ -1,36 +1,25 @@
 # Veri modeli
 
-Aşağıdaki sekiz tablo SQLAlchemy modelinde ve ilk Alembic migration’ında tanımlıdır. Kimlikler veritabanının ürettiği tam sayılardır.
+MVP’nin güncel içeriği `places` ve `photos` tablolarında tutulur. Kimlikleri PostgreSQL üretir.
 
 ```mermaid
 erDiagram
-    USERS ||--o{ REVIEWS : yazar
-    PLACES ||--o{ VISITS : icerir
-    VISITS ||--o| REVIEWS : degerlendirme
-    VISITS ||--o| RATINGS : puan
-    PLACES o|--o{ PHOTOS : mekan_fotografi
-    VISITS o|--o{ PHOTOS : ziyaret_fotografi
-    REVIEWS ||--o{ REVIEW_CHUNKS : parcalar
-    REVIEW_CHUNKS ||--o| EMBEDDING_JOBS : is
+    PLACES ||--o{ PHOTOS : galeri
 ```
 
-| Kavram | Tablo | Alanlar ve kurallar |
-| --- | --- | --- |
-| Admin/User | `users` | `id`, `display_name` (en fazla 120 karakter). İçerik yazarının kaydı. Kimlik doğrulaması ve yetkilendirme ayrı bir aşamadır. |
-| Place | `places` | `id`, `name` (200), `district` (120), `place_type` (80). Aynı isimli mekanlar bulunabileceği için isim benzersizliği uygulanmaz. Mekan türü metin olarak tutulur. |
-| Visit | `visits` | `id`, `place_id`, `visited_on` (takvim günü). Mekana birden çok ziyaret kaydedilebilir. |
-| Review | `reviews` | `id`, `visit_id` (benzersiz), `author_id`, `body`. Ziyaret başına en fazla bir yazılı değerlendirme. |
-| Rating | `ratings` | `id`, `visit_id` (benzersiz), `score` (1–5 arası tam sayı). Puan ve metin birbirinden bağımsız kaydedilebilir. |
-| Photo | `photos` | `id`, `place_id` veya `visit_id`, `storage_key` (benzersiz), `caption` (isteğe bağlı). Veritabanı tam bir sahip zorunlu kılar. Ziyaret fotoğrafının mekanı ziyaret üzerinden bulunur. |
-| ReviewChunk | `review_chunks` | `id`, `review_id`, `position` (sıfır tabanlı), `content`, `embedding`, `embedding_model`. Konum değerlendirme içinde benzersizdir. Vektör ve model bilgisi birlikte boş veya birlikte doludur. |
-| EmbeddingJob | `embedding_jobs` | `id`, `review_chunk_id` (benzersiz), `status`, `attempt_count`, `last_error` (isteğe bağlı), `created_at` (saat dilimli). Başlangıç durumu `pending`, deneme sayısı `0`. |
+| Tablo | Alanlar ve kurallar |
+| --- | --- |
+| `places` | `id`, `name`, `city`, `district`, `address`, `category`, `overall_rating`, `short_review`, `pros`, `cons`, `last_visit_date`, `created_at`, `updated_at`. Puan tamsayıdır ve veritabanı 1–5 aralığını korur. Yorum, artılar ve eksiler isteğe bağlı metinlerdir. |
+| `photos` | `id`, zorunlu ve indeksli `place_id`, `url`, isteğe bağlı `caption`, eski satırları koruyan `storage_key` ve `visit_id`. En az bir fotoğraf referansı gerekir. Yeni fotoğraflar URL ile kaydedilir. Mekan silindiğinde galeri satırları zincirleme silinir. |
 
-## İlişkiler ve silme
+Mekan satırı güncel değerlendirmedir. Tekrar ziyaret, aynı satırın tarihini ve değişen alanlarını günceller. Zaman damgaları saat dilimli, ziyaret tarihi takvim günüdür. API bir mekan ve galeri değişikliğini tek işlemde yazar.
 
-Mekan veya ziyaret silindiğinde bağımlı içerik kayıtları veritabanında zincirleme silinir. Bir değerlendirme silindiğinde parçaları ve onların işleri de silinir. Yazılı değerlendirmesi olan bir yazarın silinmesini yabancı anahtar engeller. Fotoğraf satırı silindiğinde dosya yaşam döngüsü, ileride eklenecek depolama katmanının sorumluluğundadır.
+## Foundation’dan geçiş
 
-## RAG için ayrılan alanlar
+`0002_place_mvp`, `place_type` alanını `category` olarak yeniden adlandırır ve güncel değerlendirme alanlarını ekler. Mevcut bir mekan için en yeni ziyaret, tarih ve ardından ziyaret kimliğinin azalan sırasıyla seçilir. Son ziyaretin tarihi, varsa puanı ve yorumu mekan satırına taşınır. Aynı mekan için eski ziyaret ve değerlendirme satırları korunur.
 
-Parçanın `review_id` alanı kaynak değerlendirmeye, oradan da ziyaret ve mekana ulaşmayı sağlar. Vektör sütunu boyutsuz ve isteğe bağlıdır. Model seçilince boyut, uzaklık ölçüsü, indeks ve değerlendirme değiştiğinde parçaların yenilenmesi birlikte ele alınır.
+Önceden şehir veya adres tutulmadığı için eski kayıtlarda bu alanlar boş bırakılır. Eski bir mekanın genel erişime açılması için admin şehir, adres, puan ve ziyaret tarihi alanlarını tamamlar. Yeni mekan oluştururken API bu dört alanı zorunlu kılar.
 
-İş tablosu `pending`, `processing`, `completed` ve `failed` değerlerini kabul eder. İleride bir iş `pending → processing → completed/failed` akışını izleyebilir. Yeniden deneme aynı satır üzerinden yürütülebilir. Şema izin verilen durumları ve negatif olmayan deneme sayısını korur. Geçişler ve eşzamanlı iş sahiplenme kuralları işleyiciyle birlikte belirlenecek.
+Ziyaret fotoğraflarına ilgili mekanın kimliği eklenir. Önceki depolama anahtarı ve ziyaret bağlantısı korunur. Eski medya adresi otomatik türetilmez. API yanıtı galeri öğelerini kimlik sırasıyla döndürür.
+
+`users`, `visits`, `reviews`, `ratings`, `review_chunks` ve `embedding_jobs` Foundation’dan korunur. MVP bu tablolara içerik yazmaz. pgvector uzantısı korunur. Önceki şemaya dönüş sırasında yeni alanlarda veri kaybı algılanırsa migration geri dönüşü durdurur.

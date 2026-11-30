@@ -1,13 +1,13 @@
 # Mekan Değerlendirme Platformu
 
-Kişisel mekan değerlendirmeleri için monorepo temeli. FastAPI bir sağlık uç noktası ve OpenAPI arayüzü sunar. React ve Vite başlangıç ekranını açar. İlk Alembic migration’ı PostgreSQL’de platform tablolarını ve pgvector uzantısını hazırlar.
+Kişisel mekan değerlendirmeleri için monorepo. FastAPI herkese açık mekan listeleme, arama ve detay uç noktalarını, admin için de mekan yönetimini sunar. Alembic PostgreSQL şemasını ve pgvector uzantısını hazırlar. React ve Vite başlangıç ekranını açar.
 
 ## Docker ile yerel geliştirme
 
 Docker Engine ve Docker Compose v2 gerekir. Depo kökünde PowerShell ile çalıştırın.
 
 ```powershell
-Copy-Item .env.example .env
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 docker compose up --build
 ```
 
@@ -21,6 +21,16 @@ macOS veya Linux’ta kopyalama komutu `cp .env.example .env`. Örnek parola yer
 
 Backend kodu ve `frontend/src/` konteynerlere bağlanır. Frontend bağımlılıklarını veya Vite yapılandırmasını değiştirdiğinizde `docker compose up --build frontend` çalıştırın. Ortamı durdurmak için `docker compose down` kullanın. PostgreSQL verileri Compose volume’unda saklanır.
 
+## Yerel admin erişimi
+
+Backend imajı hazırken depo kökünde bir token üretin.
+
+```powershell
+docker compose run --rm --no-deps backend python -c "import secrets; print(secrets.token_urlsafe(32))"
+```
+
+Çıktıyı yerel `.env` dosyasında `ADMIN_API_TOKEN` alanına yazın ve `docker compose up -d backend` ile uygulayın. Swagger’da **Authorize** alanına token’ı girin. `.env` Git tarafından yok sayılır.
+
 ## Kontroller
 
 Çalışan Compose ortamında backend testi ve şema kontrolü için depo kökünde çalıştırın.
@@ -30,7 +40,7 @@ docker compose exec backend python -m pytest
 docker compose exec backend python -m alembic check
 ```
 
-Sadece backend testini çalıştırmak için Docker veya veritabanı gerekmez. Python 3.13 ile PowerShell’de depo kökünden çalıştırın.
+Sağlık ve admin kimlik kontrolü testleri veritabanı olmadan çalışır. Python 3.13 ile PowerShell’de depo kökünden çalıştırın.
 
 ```powershell
 python -m venv .venv
@@ -39,7 +49,15 @@ cd backend
 ..\.venv\Scripts\python.exe -m pytest
 ```
 
-GitHub Actions iş akışı pytest’i çalıştırır ve bir PostgreSQL/pgvector servisi üzerinde migration ile ORM şemasının uyumunu denetler.
+API ve migration entegrasyon testleri için boş bir PostgreSQL veritabanı kullanın. Aşağıdaki Compose proje adı ayrı bir test veritabanı oluşturur.
+
+```powershell
+docker compose -p venue-mvp-check up -d --wait db
+docker compose -p venue-mvp-check run --rm --no-deps --build -e RUN_POSTGRES_TESTS=1 backend sh -ec 'python -m alembic upgrade head && python -m pytest'
+docker compose -p venue-mvp-check down
+```
+
+GitHub Actions entegrasyon testlerini kendi PostgreSQL/pgvector servisi üzerinde çalıştırır ve şema uyumunu denetler.
 
 ## Docker olmadan iskeleti açma
 

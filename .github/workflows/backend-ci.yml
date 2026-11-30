@@ -38,10 +38,12 @@ jobs:
           cache: pip
           cache-dependency-path: backend/requirements*.txt
       - run: python -m pip install -r requirements-dev.txt
+      - run: python -m alembic upgrade head
       - run: python -m pytest
+        env:
+          RUN_POSTGRES_TESTS: "1"
       - name: Verify migrations and ORM metadata
         run: |
-          python -m alembic upgrade head
           python -m alembic check
           python -m alembic downgrade base
           python -m alembic upgrade head

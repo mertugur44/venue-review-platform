@@ -15,7 +15,7 @@ from sqlalchemy import (
     func,
     text,
 )
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 
 class Base(DeclarativeBase):
@@ -39,11 +39,32 @@ class User(Base):
 
 class Place(Base):
     __tablename__ = "places"
+    __table_args__ = (
+        CheckConstraint("overall_rating BETWEEN 1 AND 5", name="overall_rating_range"),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(200))
+    city: Mapped[str | None] = mapped_column(String(120))
     district: Mapped[str] = mapped_column(String(120))
-    place_type: Mapped[str] = mapped_column(String(80))
+    address: Mapped[str | None] = mapped_column(String(500))
+    category: Mapped[str] = mapped_column(String(80))
+    overall_rating: Mapped[int | None] = mapped_column(SmallInteger)
+    short_review: Mapped[str | None] = mapped_column(Text)
+    pros: Mapped[str | None] = mapped_column(Text)
+    cons: Mapped[str | None] = mapped_column(Text)
+    last_visit_date: Mapped[date | None] = mapped_column(Date)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.clock_timestamp()
+    )
+    photos: Mapped[list["Photo"]] = relationship(
+        order_by="Photo.id",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
 
 
 class Visit(Base):
@@ -81,17 +102,18 @@ class Rating(Base):
 class Photo(Base):
     __tablename__ = "photos"
     __table_args__ = (
-        CheckConstraint("(place_id IS NULL) <> (visit_id IS NULL)", name="one_owner"),
+        CheckConstraint("url IS NOT NULL OR storage_key IS NOT NULL", name="has_reference"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    place_id: Mapped[int | None] = mapped_column(
+    place_id: Mapped[int] = mapped_column(
         ForeignKey("places.id", ondelete="CASCADE"), index=True
     )
     visit_id: Mapped[int | None] = mapped_column(
         ForeignKey("visits.id", ondelete="CASCADE"), index=True
     )
-    storage_key: Mapped[str] = mapped_column(Text, unique=True)
+    storage_key: Mapped[str | None] = mapped_column(Text, unique=True)
+    url: Mapped[str | None] = mapped_column(Text)
     caption: Mapped[str | None] = mapped_column(Text)
 
 

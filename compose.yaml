@@ -32,6 +32,7 @@ services:
       <<: *postgres_environment
       POSTGRES_HOST: db
       POSTGRES_PORT: "5432"
+      ADMIN_API_TOKEN: ${ADMIN_API_TOKEN:-}
     command: ["python", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
     volumes:
       - ./backend:/app

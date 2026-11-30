@@ -28,13 +28,14 @@
 ```mermaid
 flowchart LR
     Browser["Tarayıcı"] --> Frontend["React / Vite"]
-    Browser --> Backend["FastAPI /health ve OpenAPI"]
-    Compose["Docker Compose"] --> Migration["Alembic başlangıç migration’ı"]
+    Browser --> Backend["FastAPI mekan API’si ve OpenAPI"]
+    Compose["Docker Compose"] --> Migration["Alembic migration’ları"]
     Migration --> DB["PostgreSQL + pgvector"]
     Migration -->|Başarılı| Backend
+    Backend --> DB
 ```
 
-Frontend bir iskelet ekran sunar. `GET /health` API sürecinin ayakta olduğunu bildirir. Veritabanı bağlantısı ve şema kontrolü migration adımında yapılır.
+Frontend bir iskelet ekran sunar. `GET /health` API sürecinin ayakta olduğunu bildirir. Mekan API’si PostgreSQL kullanır. Admin yazma işlemleri sunucuda yapılandırılan tek bir Bearer token ile korunur.
 
 ## Agent çalışma alanları
 
