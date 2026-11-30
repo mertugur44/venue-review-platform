@@ -1,3 +1,5 @@
+from decimal import Decimal
+
 import pytest
 from alembic import command
 from alembic.config import Config
@@ -69,3 +71,38 @@ def test_foundation_data_is_preserved_and_can_be_published(db_api, postgres_conn
     with pytest.raises(DBAPIError, match="Downgrade would discard place MVP data"):
         with connection.begin_nested():
             command.downgrade(config, "0001_initial_schema")
+
+
+def test_half_step_migration_preserves_ratings(postgres_connection):
+    connection = postgres_connection
+    config = Config("alembic.ini", attributes={"connection": connection})
+    command.downgrade(config, "0002_place_mvp")
+
+    rated_id = connection.scalar(text("""
+        INSERT INTO places (name, district, category, overall_rating)
+        VALUES ('Rated cafe', 'Moda', 'Kafe', 4) RETURNING id
+    """))
+    unrated_id = connection.scalar(text("""
+        INSERT INTO places (name, district, category)
+        VALUES ('Unrated cafe', 'Moda', 'Kafe') RETURNING id
+    """))
+    read_rating = text("SELECT overall_rating FROM places WHERE id = :id")
+    command.upgrade(config, "head")
+    rating = connection.scalar(read_rating, {"id": rated_id})
+    assert isinstance(rating, Decimal)
+    assert rating == Decimal("4")
+    assert connection.scalar(read_rating, {"id": unrated_id}) is None
+
+    update_rating = text("UPDATE places SET overall_rating = :rating WHERE id = :id")
+    connection.execute(update_rating, {"rating": Decimal("3.5"), "id": rated_id})
+    with pytest.raises(DBAPIError, match="Downgrade would discard fractional overall ratings"):
+        with connection.begin_nested():
+            command.downgrade(config, "0002_place_mvp")
+    assert connection.scalar(read_rating, {"id": rated_id}) == Decimal("3.5")
+
+    connection.execute(update_rating, {"rating": Decimal("4"), "id": rated_id})
+    command.downgrade(config, "0002_place_mvp")
+    rating = connection.scalar(read_rating, {"id": rated_id})
+    assert isinstance(rating, int)
+    assert rating == 4
+    assert connection.scalar(read_rating, {"id": unrated_id}) is None

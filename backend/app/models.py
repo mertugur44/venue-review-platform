@@ -1,4 +1,5 @@
 from datetime import date, datetime
+from decimal import Decimal
 from typing import Any
 
 from pgvector.sqlalchemy import VECTOR
@@ -8,6 +9,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     MetaData,
+    Numeric,
     SmallInteger,
     String,
     Text,
@@ -41,6 +43,7 @@ class Place(Base):
     __tablename__ = "places"
     __table_args__ = (
         CheckConstraint("overall_rating BETWEEN 1 AND 5", name="overall_rating_range"),
+        CheckConstraint("mod(overall_rating, 0.5) = 0", name="overall_rating_step"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -49,7 +52,7 @@ class Place(Base):
     district: Mapped[str] = mapped_column(String(120))
     address: Mapped[str | None] = mapped_column(String(500))
     category: Mapped[str] = mapped_column(String(80))
-    overall_rating: Mapped[int | None] = mapped_column(SmallInteger)
+    overall_rating: Mapped[Decimal | None] = mapped_column(Numeric())
     short_review: Mapped[str | None] = mapped_column(Text)
     pros: Mapped[str | None] = mapped_column(Text)
     cons: Mapped[str | None] = mapped_column(Text)

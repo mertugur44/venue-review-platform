@@ -1,5 +1,6 @@
 import re
 from datetime import date, datetime
+from decimal import Decimal
 from typing import Annotated, Generic, TypeVar, TypedDict
 
 from pydantic import (
@@ -10,6 +11,7 @@ from pydantic import (
     Field,
     HttpUrl,
     StringConstraints,
+    WithJsonSchema,
     with_config,
 )
 
@@ -19,7 +21,29 @@ LocationName = Annotated[str, StringConstraints(strip_whitespace=True, min_lengt
 Address = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500, pattern=r"^[^\x00]*$")]
 Category = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80, pattern=r"^[^\x00]*$")]
 ReviewText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000, pattern=r"^[^\x00]*$")]
-Score = Annotated[int, Field(strict=True, ge=1, le=5)]
+
+
+VALID_SCORES = tuple(Decimal(half_steps) / 2 for half_steps in range(2, 11))
+
+
+def validate_score(value: object) -> Decimal:
+    if isinstance(value, bool) or not isinstance(value, (int, float, Decimal)):
+        raise ValueError("Rating must be a number")
+    score = Decimal(value)
+    if not score.is_finite():
+        raise ValueError("Rating must be finite")
+    # Decimal equality compares all digits regardless of the arithmetic context's precision.
+    for valid_score in VALID_SCORES:
+        if score == valid_score:
+            return valid_score
+    raise ValueError("Rating must be between 1 and 5 in steps of 0.5")
+
+
+Score = Annotated[
+    Decimal,
+    BeforeValidator(validate_score),
+    WithJsonSchema({"type": "number", "minimum": 1, "maximum": 5, "multipleOf": 0.5}),
+]
 
 
 def iso_date(value: object) -> object:
@@ -104,7 +128,7 @@ class AdminPlaceResponse(BaseModel):
     district: str
     address: str | None
     category: str
-    overall_rating: int | None
+    overall_rating: float | None
     short_review: str | None
     pros: str | None
     cons: str | None
@@ -117,7 +141,7 @@ class AdminPlaceResponse(BaseModel):
 class PlaceResponse(AdminPlaceResponse):
     city: str
     address: str
-    overall_rating: int
+    overall_rating: float
     last_visit_date: date
 
 

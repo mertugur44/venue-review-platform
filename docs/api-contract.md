@@ -42,7 +42,7 @@ Liste elemanları ve detay yanıtı aynı `Place` biçimini kullanır.
   "district": "Kadıköy",
   "address": "Sahil Sokak 12",
   "category": "Kafe",
-  "overall_rating": 4,
+  "overall_rating": 3.5,
   "short_review": "Sabah sakin.",
   "pros": "Filtre kahve",
   "cons": null,
@@ -57,9 +57,12 @@ Liste elemanları ve detay yanıtı aynı `Place` biçimini kullanır.
 
 `AdminPlace` aynı alanlara sahiptir. Foundation’dan gelen eski kayıtlarda `city`, `address`, `overall_rating` ve `last_visit_date` boş olabilir. Admin bu alanları tamamladığında kayıt genel listede ve detayda görünür. Eski fotoğrafın yalnızca depolama anahtarı varsa `url` değeri `null` gelir. Galeride görsel gösterirken URL’si olan öğeleri kullanın.
 
+API, `overall_rating` değerini JSON sayısı olarak döndürür. `3.5` gibi değerler yanıtta aynen korunur.
+
 ## Yazma istekleri
 
-- **POST** — `name` (200), `city` (120), `district` (120), `address` (500) ve `category` (80) boş olmayan metinlerdir. Baş ve son boşlukları temizlenir. `overall_rating` 1–5 arası JSON tamsayısıdır. `last_visit_date` geçerli bir `YYYY-MM-DD` tarihidir.
+- **POST** — `name` (200), `city` (120), `district` (120), `address` (500) ve `category` (80) boş olmayan metinlerdir. Baş ve son boşlukları temizlenir. `last_visit_date` geçerli bir `YYYY-MM-DD` tarihidir.
+- **Puan** — `overall_rating` POST isteğinde zorunludur. POST ve PATCH isteklerinde 1.0 ile 5.0 arasında, uç değerler dahil, 0.5 adımlı bir JSON sayısı kabul edilir. `4` ve `4.5` geçerlidir. `0.5`, `3.2`, `5.5`, `"4"`, `true` ve `null` için API 422 döner.
 - **İsteğe bağlı alanlar** — `short_review`, `pros` ve `cons` boş olmayan en fazla 2.000 karakterlik metin veya `null` alır. `photos` atlanırsa boş galeri oluşturulur.
 - **Fotoğraf** — İstek, en fazla 30 adet `{url, caption?}` nesnesi alır. URL kimlik bilgisi içermeyen HTTP(S) adresidir. `caption` isteğe bağlı, en fazla 2.000 karakter veya `null` olabilir. Yanıtta fotoğraf kimlikleri ve galeri sırası döner. Sunucu fotoğraf dosyasını indirmez veya yüklemez.
 - **PATCH** — Gönderilmeyen alan korunur. `null` yalnızca `short_review`, `pros` ve `cons` alanlarını temizler. `photos` gönderilirse galeri dizi sırasıyla bütünüyle değiştirilir ve yeni fotoğraf kimlikleri atanır. `photos: []` galeriyi temizler.

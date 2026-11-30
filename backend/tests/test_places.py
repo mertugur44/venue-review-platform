@@ -1,3 +1,4 @@
+import json
 from datetime import datetime
 
 import pytest
@@ -17,7 +18,7 @@ def place_payload():
         "district": "Moda",
         "address": "Sahil Sokak 12",
         "category": "Kafe",
-        "overall_rating": 4,
+        "overall_rating": 3.5,
         "short_review": "Sakin bir akşam.",
         "pros": "Kahve ve servis",
         "last_visit_date": "2026-11-01",
@@ -56,6 +57,7 @@ def test_create_update_and_delete_place(db_api, admin_headers, place_payload, po
     assert response.status_code == 201, response.text
     place = response.json()
     assert place["name"] == "Kıyı Kahve"
+    assert place["overall_rating"] == 3.5
     assert place["cons"] is None
     assert place["updated_at"] == place["created_at"]
     assert [photo["caption"] for photo in place["photos"]] == ["Salon", None]
@@ -68,7 +70,7 @@ def test_create_update_and_delete_place(db_api, admin_headers, place_payload, po
 
     response = db_api(
         "PATCH", admin_path, headers=admin_headers,
-        json={"last_visit_date": "2026-11-29", "overall_rating": 5, "short_review": None},
+        json={"last_visit_date": "2026-11-29", "overall_rating": 4.5, "short_review": None},
     )
     assert response.status_code == 200, response.text
     updated = response.json()
@@ -76,10 +78,11 @@ def test_create_update_and_delete_place(db_api, admin_headers, place_payload, po
     assert updated["created_at"] == place["created_at"]
     assert datetime.fromisoformat(updated["updated_at"]) > datetime.fromisoformat(place["updated_at"])
     assert updated["last_visit_date"] == "2026-11-29"
-    assert updated["overall_rating"] == 5
+    assert updated["overall_rating"] == 4.5
     assert updated["short_review"] is None
     assert updated["photos"] == place["photos"]
     assert db_api("PATCH", admin_path, json={}, headers=admin_headers).json() == updated
+    assert db_api("GET", public_path).json() == updated
 
     response = db_api(
         "PATCH", admin_path, headers=admin_headers, json={"photos": [{"url": "https://example.com/new.jpg"}]}
@@ -121,6 +124,10 @@ def test_list_search_filters_and_pagination(db_api, admin_headers, place_payload
 
     combined = list_page(q="  COFFEE ", district="moda", category="KAFE")
     assert [place["name"] for place in combined["items"]] == ["Coffee 100%"]
+    assert combined["items"][0]["overall_rating"] == 3.5
+    admin_list = db_api("GET", ADMIN, headers=admin_headers, params={"q": "Coffee 100%"})
+    assert admin_list.status_code == 200, admin_list.text
+    assert admin_list.json()["items"] == combined["items"]
     assert [place["name"] for place in list_page(q="%")["items"]] == ["Coffee 100%"]
     page = list_page(q="coffee", limit=1, offset=1)
     assert (page["limit"], page["offset"]) == (1, 1)
@@ -133,8 +140,6 @@ def test_list_search_filters_and_pagination(db_api, admin_headers, place_payload
 @pytest.mark.parametrize(
     ("field", "value"),
     [
-        ("overall_rating", 0), ("overall_rating", 6), ("overall_rating", True),
-        ("overall_rating", "4"), ("overall_rating", 4.5), ("overall_rating", None),
         ("name", " "), ("city", None), ("district", 12), ("address", ""),
         ("category", "x" * 81), ("short_review", "bad\x00text"),
         ("last_visit_date", "2026-02-30"), ("last_visit_date", 0),
@@ -161,15 +166,71 @@ def test_required_fields_and_invalid_patch(db_api, admin_headers, place_payload)
         assert response.status_code == 422
     response = db_api("POST", ADMIN, json=place_payload, headers=admin_headers)
     place = response.json()
-    for patch in ({"overall_rating": 6}, {"city": None}, {"photos": None}, {"created_at": None}):
+    for patch in ({"city": None}, {"photos": None}, {"created_at": None}):
         response = db_api("PATCH", f"{ADMIN}/{place['id']}", headers=admin_headers, json=patch)
         assert response.status_code == 422, response.text
     assert db_api("GET", f"{PUBLIC}/{place['id']}").json() == place
 
 
-def test_database_rejects_invalid_rating(postgres_connection):
-    with pytest.raises(IntegrityError, match="ck_places_overall_rating_range"):
+@pytest.mark.parametrize("rating", [1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4, 4.0, 4.5, 5.0])
+def test_create_and_patch_accept_valid_rating(db_api, admin_headers, place_payload, rating):
+    response = db_api(
+        "POST", ADMIN, headers=admin_headers, json={**place_payload, "overall_rating": rating},
+    )
+    assert response.status_code == 201, response.text
+    assert response.json()["overall_rating"] == rating
+
+    place = db_api("POST", ADMIN, headers=admin_headers, json=place_payload).json()
+    response = db_api(
+        "PATCH", f"{ADMIN}/{place['id']}", headers=admin_headers, json={"overall_rating": rating},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["overall_rating"] == rating
+
+
+@pytest.mark.parametrize("rating", [0.5, 3.2, 3.5000000001, 5.5, True, "4", None])
+def test_create_and_patch_reject_invalid_rating(db_api, admin_headers, place_payload, rating):
+    result = db_api("POST", ADMIN, headers=admin_headers, json=place_payload)
+    assert result.status_code == 201, result.text
+    place = result.json()
+    for method, path, payload in (
+        ("POST", ADMIN, {**place_payload, "overall_rating": rating}),
+        ("PATCH", f"{ADMIN}/{place['id']}", {"overall_rating": rating}),
+    ):
+        response = db_api(method, path, headers=admin_headers, json=payload)
+        assert response.status_code == 422, response.text
+        assert response.json()["detail"][0]["loc"] == ["body", "overall_rating"]
+    assert db_api("GET", f"{PUBLIC}/{place['id']}").json() == place
+
+
+@pytest.mark.parametrize("rating", ["3.5000000000000001", "5.0000000000000001", "0.99999999999999999"])
+@pytest.mark.parametrize("method", ["POST", "PATCH"])
+def test_rejects_raw_json_rating_that_would_round_to_valid_value(
+    db_api, admin_headers, place_payload, rating, method,
+):
+    initial = db_api("POST", ADMIN, headers=admin_headers, json={**place_payload, "overall_rating": 2.5})
+    assert initial.status_code == 201, initial.text
+    place = initial.json()
+
+    path = ADMIN if method == "POST" else f"{ADMIN}/{place['id']}"
+    payload = place_payload if method == "POST" else {}
+    content = json.dumps({**payload, "overall_rating": "rating_token"}).replace('"rating_token"', rating)
+    response = db_api(
+        method, path, content=content, headers={**admin_headers, "Content-Type": "application/json"},
+    )
+    assert response.status_code == 422, response.text
+    assert response.json()["detail"][0]["loc"] == ["body", "overall_rating"]
+    if method == "PATCH":
+        assert db_api("GET", f"{PUBLIC}/{place['id']}").json() == place
+
+
+@pytest.mark.parametrize(
+    ("rating", "constraint"),
+    [("0.5", "range"), ("3.2", "step"), ("3.50001", "step"), ("5.5", "range")],
+)
+def test_database_rejects_invalid_rating(postgres_connection, rating, constraint):
+    with pytest.raises(IntegrityError, match=f"ck_places_overall_rating_{constraint}"):
         postgres_connection.execute(text("""
             INSERT INTO places (name, district, category, overall_rating)
-            VALUES ('Invalid score', 'Moda', 'Kafe', 6)
-        """))
+            VALUES ('Invalid score', 'Moda', 'Kafe', CAST(:rating AS numeric))
+        """), {"rating": rating})
