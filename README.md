@@ -19,17 +19,23 @@ macOS veya Linux’ta kopyalama komutu `cp .env.example .env`. Örnek parola yer
 | API canlılık kontrolü | http://localhost:8000/health |
 | OpenAPI arayüzü | http://localhost:8000/docs |
 
-Backend kodu ve `frontend/src/` konteynerlere bağlanır. Frontend bağımlılıklarını veya Vite yapılandırmasını değiştirdiğinizde `docker compose up --build frontend` çalıştırın. Ortamı durdurmak için `docker compose down` kullanın. PostgreSQL verileri Compose volume’unda saklanır.
+Backend kodu ve `frontend/src/` konteynerlere bağlanır. Frontend bağımlılıklarını veya Vite yapılandırmasını değiştirdiğinizde `docker compose up --build frontend` çalıştırın. Ortamı durdurmak için `docker compose down` kullanın. PostgreSQL verileri ve yüklenen fotoğraflar ayrı Compose volume’larında saklanır.
 
 ## Yerel admin erişimi
 
-Backend imajı hazırken depo kökünde bir token üretin.
+Depo kökünde yerel ortamı hazırlayın ve admin şifresinin scrypt özetini oluşturun. Komut şifreyi terminalde gizli olarak sorar ve `ADMIN_PASSWORD_HASH=…` satırını üretir.
 
 ```powershell
-docker compose run --rm --no-deps backend python -c "import secrets; print(secrets.token_urlsafe(32))"
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
+docker compose build backend
+docker compose run --rm --no-deps backend python -m app.admin_password
 ```
 
-Çıktıyı yerel `.env` dosyasında `ADMIN_API_TOKEN` alanına yazın ve `docker compose up -d backend` ile uygulayın. Swagger’da **Authorize** alanına token’ı girin. `.env` Git tarafından yok sayılır.
+Git tarafından yok sayılan `.env` dosyasında `ADMIN_USERNAME` alanına seçtiğiniz kullanıcı adını girin ve boş `ADMIN_PASSWORD_HASH` satırını komutun çıktısıyla değiştirin. Yerel HTTP için `ADMIN_COOKIE_SECURE=false` kullanılır. `docker compose up --build` ile servisleri başlatın, ardından [admin girişini](http://localhost:5173/admin/login) açın. Şifre olarak komutta girdiğiniz değeri kullanın.
+
+Oturum en çok sekiz saat sürer ve backend yeniden başladığında kapanır. `ADMIN_API_TOKEN` mevcut yerel API istemcilerinde isteğe bağlı kullanılabilir. Admin paneli kullanıcı adı ve şifreyle çalışır.
+
+Yeni mekan formu **Taslak** seçili açılır. Zorunlu mekan alanları doldurulduktan sonra taslak kaydedilebilir ve admin önizlemesinde incelenebilir. Fotoğraflar JPEG, PNG veya WebP olabilir. Galeri sınırı 30 fotoğraf, dosya sınırı 8 MiB, tek tarayıcı kaydındaki yeni dosyaların toplam sınırı 47 MiB’dir. Görseller WebP olarak saklanır. Galeri değişiklikleri **Kaydet** ile uygulanır.
 
 ## Kontroller
 
@@ -76,6 +82,8 @@ npm run dev
 ```
 
 Vite, mekan API isteklerini varsayılan olarak `http://127.0.0.1:8000` adresine iletir. API farklı bir adreste çalışıyorsa frontend’i başlatmadan önce `API_PROXY_TARGET` ortam değişkenini ayarlayın. Mekanları listelemek için API’nin migration’ları uygulanmış bir PostgreSQL veritabanına bağlı olması gerekir. PostgreSQL kurulumu için yukarıdaki Compose adımlarını kullanabilirsiniz.
+
+Docker dışında admin kullanımı için backend terminalinde `python -m app.admin_password` ile özeti üretip `ADMIN_USERNAME`, `ADMIN_PASSWORD_HASH` ve yerel HTTP için `ADMIN_COOKIE_SECURE=false` ortam değişkenlerini ayarlayın. Fotoğraflar varsayılan olarak backend’in çalışma dizinindeki `.local-photos/` içine yazılır. Farklı bir dizin için `PHOTO_STORAGE_DIR` kullanılabilir.
 
 ## Referanslar
 

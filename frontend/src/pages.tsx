@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { ApiError, filterLimits, getFilterOptions, getPlace, getPlaces, maxApiInteger, type Filters } from './api'
+import { ApiError, filterLimits, getFilterOptions, getPlace, getPlaces, maxApiInteger, type Filters, type Place } from './api'
 import { PhotoGallery, PlaceCard, Rating, StatusPanel } from './components'
 import { Link, navigate } from './navigation'
 
@@ -13,7 +13,7 @@ type RequestState<T> =
   | { status: 'success'; data: T }
   | { status: 'error'; error: unknown }
 
-function useRequest<T>(load: (signal: AbortSignal) => Promise<T>) {
+export function useRequest<T>(load: (signal: AbortSignal) => Promise<T>) {
   const [state, setState] = useState<RequestState<T>>({ status: 'loading' })
   const [attempt, setAttempt] = useState(0)
 
@@ -201,22 +201,27 @@ export function DetailPage({ id }: { id: number }) {
     )
   }
 
-  const place = state.data
+  return <PlaceDetail place={state.data} />
+}
 
+type DetailFields = 'city' | 'address' | 'overall_rating' | 'last_visit_date'
+type DetailData = Omit<Place, DetailFields> & { [Key in DetailFields]: Place[Key] | null }
+
+export function PlaceDetail({ place }: { place: DetailData }) {
   return (
     <article className="detail">
       <header className="detail-header">
         <p className="category">{place.category}</p>
         <div className="detail-title">
           <h1 id="page-title">{place.name}</h1>
-          <Rating value={place.overall_rating} detail />
+          {place.overall_rating !== null && <Rating value={place.overall_rating} detail />}
         </div>
-        <p className="location">{place.district} / {place.city}</p>
+        <p className="location">{place.city === null ? place.district : `${place.district} / ${place.city}`}</p>
         <dl className="dates">
-          <div>
+          {place.last_visit_date && <div>
             <dt>Son ziyaret</dt>
             <dd><time dateTime={place.last_visit_date}>{visitDateFormat.format(new Date(place.last_visit_date))}</time></dd>
-          </div>
+          </div>}
           {place.updated_at !== place.created_at && (
             <div>
               <dt>Son güncelleme</dt>

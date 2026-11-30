@@ -1,9 +1,11 @@
-import { StrictMode, useEffect, useRef } from 'react'
+import { lazy, StrictMode, Suspense, useEffect, useRef } from 'react'
 import { createRoot } from 'react-dom/client'
 import { maxApiInteger } from './api'
 import { Link, useLocation } from './navigation'
 import { DetailPage, HomePage, NotFound } from './pages'
 import './styles.css'
+
+const AdminApp = lazy(() => import('./admin'))
 
 function App() {
   const location = useLocation()
@@ -22,6 +24,14 @@ function App() {
       window.scrollTo(0, 0)
     }
   }, [pathname])
+
+  if (pathname === '/admin' || pathname.startsWith('/admin/')) {
+    return (
+      <Suspense fallback={<main className="site-width">Yükleniyor…</main>}>
+        <AdminApp pathname={pathname.replace(/\/$/, '')} search={search} />
+      </Suspense>
+    )
+  }
 
   return (
     <>

@@ -5,3 +5,5 @@ SQLAlchemy>=2.0,<2.1
 alembic>=1.16,<2
 psycopg[binary]>=3.2,<4
 pgvector>=0.4,<1
+Pillow>=12.2,<13
+python-multipart>=0.0.22,<1

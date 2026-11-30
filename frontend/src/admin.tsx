@@ -1,0 +1,270 @@
+import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
+import {
+  adminError, adminPageSize, checkAdminSession, deleteAdminPlace, getAdminPlace,
+  getAdminPlaces, loginAdmin, logoutAdmin, sessionExpiredEvent, type AdminPlace,
+} from './admin-api'
+import { AdminEditor } from './admin-editor'
+import { ApiError, maxApiInteger } from './api'
+import { PhotoFrame, Rating, RatingStars, StatusPanel } from './components'
+import { Link, navigate } from './navigation'
+import { PlaceDetail, useRequest } from './pages'
+import './design-system.css'
+import './admin.css'
+
+const placesPath = '/admin/places'
+const loginPath = '/admin/login'
+const placeRoute = /^\/admin\/places\/([1-9]\d*)\/(edit|preview)$/
+const dateFormat = new Intl.DateTimeFormat('tr-TR', { dateStyle: 'medium', timeZone: 'UTC' })
+
+function loginUrl(pathname: string, search: string) {
+  return `${loginPath}?${new URLSearchParams({ next: pathname + search })}`
+}
+
+function afterLogin(search: string) {
+  const next = new URLSearchParams(search).get('next') ?? ''
+  const path = next.split('?')[0]
+  return path === placesPath || path === `${placesPath}/new` || placeRoute.test(path) ? next : placesPath
+}
+
+function LoginPage({ search }: { search: string }) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const fields = new FormData(event.currentTarget)
+    setBusy(true)
+    setError('')
+    try {
+      await loginAdmin(String(fields.get('username')).trim(), String(fields.get('password')))
+      navigate(afterLogin(search), true)
+    } catch (failure) {
+      const fallback = failure instanceof ApiError && failure.status === 401
+        ? 'Kullanıcı adı veya şifre hatalı.'
+        : 'Giriş yapılamadı. Yerel admin ayarlarını ve bağlantıyı kontrol edin.'
+      setError(adminError(failure, fallback))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <main className="admin-login-screen">
+      <form className="admin-width admin-login admin-panel ui-fields" method="post" onSubmit={submit} aria-labelledby="admin-login-title">
+        <h1 id="admin-login-title">Admin girişi</h1>
+        <fieldset className="admin-stack" disabled={busy}>
+          <label>Kullanıcı adı<input name="username" autoComplete="username" maxLength={120} required /></label>
+          <label>Şifre<input name="password" type="password" autoComplete="current-password" maxLength={512} required /></label>
+          {error && <p className="admin-error" role="alert">{error}</p>}
+          <button className="ui-button ui-button--primary" type="submit">{busy ? 'Giriş yapılıyor…' : 'Giriş yap'}</button>
+        </fieldset>
+      </form>
+    </main>
+  )
+}
+
+function AdminHeader() {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  async function signOut() {
+    setBusy(true)
+    setError('')
+    try {
+      await logoutAdmin()
+      navigate(loginPath, true)
+    } catch {
+      setError('Çıkış yapılamadı. Tekrar deneyin.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <header className="admin-header">
+      <div className="admin-width admin-header-inner">
+        <Link href={placesPath} className="wordmark">Mekan Yönetimi</Link>
+        <button className="ui-button ui-button--secondary" type="button" disabled={busy} onClick={signOut}>Çıkış yap</button>
+      </div>
+      {error && <p className="admin-width admin-error" role="alert">{error}</p>}
+    </header>
+  )
+}
+
+function AdminFrame({ children }: { children: ReactNode }) {
+  return <><AdminHeader /><main className="admin-width admin-main">{children}</main></>
+}
+
+function RequestProblem({ error, retry, fallback }: { error: unknown; retry: () => void; fallback: string }) {
+  return (
+    <StatusPanel error>
+      <p>{adminError(error, fallback)}</p>
+      <button className="ui-button ui-button--secondary" type="button" onClick={retry}>Tekrar dene</button>
+    </StatusPanel>
+  )
+}
+
+function StatusLabel({ status }: { status: AdminPlace['status'] }) {
+  return <span className={`admin-status admin-status-${status}`}>{status === 'published' ? 'Yayında' : 'Taslak'}</span>
+}
+
+function listPath(offset: number) {
+  return offset > 0 ? `${placesPath}?offset=${offset}` : placesPath
+}
+
+function AdminPlaceCard({ place, deleting, onDelete }: {
+  place: AdminPlace
+  deleting?: number
+  onDelete: (place: AdminPlace) => void
+}) {
+  const titleId = `admin-place-${place.id}`
+  const placePath = `${placesPath}/${place.id}`
+  return (
+    <article className="admin-place-card" aria-labelledby={titleId}>
+      <PhotoFrame photo={place.photos[0]} />
+      <div className="admin-place-info">
+        <div className="admin-place-meta">
+          <p className="category">{place.category}</p>
+          <StatusLabel status={place.status} />
+        </div>
+        <h2 id={titleId}>{place.name}</h2>
+        <p className="location">{[place.district, place.city].filter(Boolean).join(' / ')}</p>
+        {place.overall_rating === null ? (
+          <span className="rating"><RatingStars value={0} /><span className="rating-value">Puan girilmemiş</span></span>
+        ) : <Rating value={place.overall_rating} detail />}
+        <dl className="admin-place-visit">
+          <dt>Son ziyaret</dt>
+          <dd>{place.last_visit_date ? (
+            <time dateTime={place.last_visit_date}>{dateFormat.format(new Date(place.last_visit_date))}</time>
+          ) : '—'}</dd>
+        </dl>
+      </div>
+      <div className="admin-place-actions">
+        <Link className="ui-button ui-button--secondary ui-button--compact" href={`${placePath}/edit`}>Düzenle</Link>
+        <Link className="ui-button ui-button--compact" href={`${placePath}/preview`}>Önizle</Link>
+        <button className="ui-button ui-button--destructive ui-button--compact" type="button" disabled={deleting !== undefined} onClick={() => onDelete(place)}>
+          {deleting === place.id ? 'Siliniyor…' : 'Sil'}
+        </button>
+      </div>
+    </article>
+  )
+}
+
+function PlacesList({ offset }: { offset: number }) {
+  const [load] = useState(() => (signal: AbortSignal) => getAdminPlaces(offset, signal))
+  const { state, retry } = useRequest(load)
+  const [deleting, setDeleting] = useState<number>()
+  const [error, setError] = useState('')
+  const places = state.status === 'success' ? state.data.items.slice(0, adminPageSize) : []
+
+  async function remove(place: AdminPlace) {
+    if (!window.confirm(`“${place.name}” adlı mekanı ve fotoğraflarını kalıcı olarak silmek istiyor musunuz?`)) return
+    setDeleting(place.id)
+    setError('')
+    try {
+      await deleteAdminPlace(place.id)
+      if (places.length === 1 && offset > 0) navigate(listPath(offset - adminPageSize), true)
+      else retry()
+    } catch (failure) {
+      setError(adminError(failure, 'Mekan silinemedi. Tekrar deneyin.'))
+    } finally {
+      setDeleting(undefined)
+    }
+  }
+
+  return (
+    <>
+      <div className="admin-heading">
+        <h1>Mekanlar</h1>
+        <Link className="ui-button ui-button--primary" href={`${placesPath}/new`}>Yeni Mekan Ekle</Link>
+      </div>
+      {error && <p className="admin-error" role="alert">{error}</p>}
+      {state.status === 'loading' && <StatusPanel>Mekanlar yükleniyor…</StatusPanel>}
+      {state.status === 'error' && <RequestProblem error={state.error} retry={retry} fallback="Mekanlar yüklenemedi." />}
+      {state.status === 'success' && (places.length ? (
+        <div className="admin-place-grid">
+          {places.map((place) => (
+            <AdminPlaceCard key={place.id} place={place} deleting={deleting} onDelete={remove} />
+          ))}
+        </div>
+      ) : <StatusPanel>{offset ? 'Bu sayfada mekan yok.' : 'Henüz mekan eklenmedi.'}</StatusPanel>)}
+      {state.status === 'success' && <nav className="pagination" aria-label="Admin liste sayfaları">
+        {offset > 0 && <Link href={listPath(offset - adminPageSize)}>← Önceki</Link>}
+        {state.data.items.length > adminPageSize && offset + adminPageSize <= maxApiInteger &&
+          <Link href={listPath(offset + adminPageSize)}>Sonraki →</Link>}
+      </nav>}
+    </>
+  )
+}
+
+function ExistingPlace({ id, preview }: { id: number; preview: boolean }) {
+  const [load] = useState(() => (signal: AbortSignal) => getAdminPlace(id, signal))
+  const { state, retry } = useRequest(load)
+  if (state.status === 'loading') return <StatusPanel>Mekan yükleniyor…</StatusPanel>
+  if (state.status === 'error') return <RequestProblem error={state.error} retry={retry} fallback="Mekan yüklenemedi." />
+  const place = state.data
+  if (!preview) return <AdminEditor place={place} />
+  return (
+    <div className="admin-preview">
+      <div className="admin-preview-tools">
+        <Link className="ui-button ui-button--compact" href={placesPath}>← Mekanlara dön</Link>
+        <div className="admin-preview-actions">
+          <StatusLabel status={place.status} />
+          <Link className="ui-button ui-button--secondary" href={`${placesPath}/${id}/edit`}>Düzenle</Link>
+          {place.status === 'published' && <Link className="ui-button" href={`/mekanlar/${id}`} target="_blank" rel="noreferrer">
+            Yayındaki sayfayı aç
+          </Link>}
+        </div>
+      </div>
+      <PlaceDetail place={place} />
+    </div>
+  )
+}
+
+function ProtectedPage({ pathname, search }: { pathname: string; search: string }) {
+  const { state, retry } = useRequest(checkAdminSession)
+  const expired = state.status === 'error' && state.error instanceof ApiError && state.error.status === 401
+
+  useEffect(() => {
+    const redirect = () => navigate(loginUrl(pathname, window.location.search), true)
+    if (expired) redirect()
+    window.addEventListener(sessionExpiredEvent, redirect)
+    return () => window.removeEventListener(sessionExpiredEvent, redirect)
+  }, [expired, pathname])
+
+  useEffect(() => {
+    if (state.status === 'success' && pathname === '/admin') navigate(placesPath, true)
+  }, [state.status, pathname])
+
+  if (expired || state.status === 'loading' || (pathname === '/admin' && state.status === 'success')) {
+    return <main className="admin-width admin-main"><StatusPanel>Oturum kontrol ediliyor…</StatusPanel></main>
+  }
+  if (state.status === 'error') {
+    return <main className="admin-width admin-main">
+      <RequestProblem error={state.error} retry={retry} fallback="Oturum kontrol edilemedi." />
+    </main>
+  }
+  if (pathname === placesPath) {
+    const raw = new URLSearchParams(search).get('offset') ?? ''
+    const offset = /^\d+$/.test(raw) && Number(raw) <= maxApiInteger
+      ? Math.floor(Number(raw) / adminPageSize) * adminPageSize : 0
+    return <AdminFrame><PlacesList key={offset} offset={offset} /></AdminFrame>
+  }
+  if (pathname === `${placesPath}/new`) return <AdminFrame><AdminEditor /></AdminFrame>
+  const match = placeRoute.exec(pathname)
+  if (match && Number(match[1]) <= maxApiInteger) {
+    return <AdminFrame><ExistingPlace id={Number(match[1])} preview={match[2] === 'preview'} /></AdminFrame>
+  }
+  return <AdminFrame><StatusPanel><h1>Sayfa bulunamadı</h1><Link href={placesPath}>Mekanlara dön</Link></StatusPanel></AdminFrame>
+}
+
+export default function AdminApp({ pathname, search }: { pathname: string; search: string }) {
+  useEffect(() => {
+    document.title = pathname === loginPath ? 'Admin girişi · Mekan Rehberi' : 'Mekan Yönetimi'
+  }, [pathname])
+  return (
+    <div className="admin-shell">
+      {pathname === loginPath ? <LoginPage search={search} /> : <ProtectedPage key={pathname} pathname={pathname} search={search} />}
+    </div>
+  )
+}

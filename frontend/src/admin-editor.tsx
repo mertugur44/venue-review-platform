@@ -1,0 +1,187 @@
+import { useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
+import { adminError, saveAdminPlace, type AdminPlace, type PlaceStatus } from './admin-api'
+import type { Photo } from './api'
+import { PhotoFrame, RatingStars } from './components'
+import { Link, navigate } from './navigation'
+
+type GalleryEntry = { photo: Photo } | { file: File; id: number }
+const scores = Array.from({ length: 9 }, (_, index) => 1 + index * 0.5)
+const maxPhotos = 30
+const megabyte = 1024 ** 2
+const supportedTypes = ['image/jpeg', 'image/png', 'image/webp']
+const scoreLabel = (score: number) => `${score.toFixed(1).replace('.', ',')} / 5`
+
+function LocalPhoto({ file }: { file: File }) {
+  const [url, setUrl] = useState<string>()
+  useEffect(() => {
+    const objectUrl = URL.createObjectURL(file)
+    setUrl(objectUrl)
+    return () => URL.revokeObjectURL(objectUrl)
+  }, [file])
+  return <PhotoFrame photo={{ id: 0, url: url ?? null, caption: null }} />
+}
+
+export function AdminEditor({ place }: { place?: AdminPlace }) {
+  const [gallery, setGallery] = useState<GalleryEntry[]>(() => place?.photos.map((photo) => ({ photo })) ?? [])
+  const [rating, setRating] = useState(place?.overall_rating ?? 0)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [photoError, setPhotoError] = useState('')
+  const photoId = useRef(0)
+  const pendingFocus = useRef<{ item: HTMLLIElement; direction: -1 | 1 }>(null)
+  const coverIndex = gallery.findIndex((entry) => 'file' in entry || entry.photo.url)
+
+  useLayoutEffect(() => {
+    const moved = pendingFocus.current
+    if (!moved) return
+    pendingFocus.current = null
+    const control = moved.item.querySelector<HTMLButtonElement>(`[data-photo-move="${moved.direction}"]:enabled`)
+      ?? moved.item.querySelector<HTMLButtonElement>('[data-photo-move]:enabled')
+    control?.focus()
+  }, [gallery])
+
+  function addPhotos(event: ChangeEvent<HTMLInputElement>) {
+    const files = Array.from(event.currentTarget.files ?? [])
+    event.currentTarget.value = ''
+    if (!files.length) return
+    if (gallery.length + files.length > maxPhotos) {
+      setPhotoError('Galeriye en fazla 30 fotoğraf ekleyebilirsiniz.')
+      return
+    }
+    if (files.some((file) => file.type && !supportedTypes.includes(file.type))) {
+      setPhotoError('JPEG, PNG veya WebP dosyası seçin.')
+      return
+    }
+    if (files.some((file) => file.size > 8 * megabyte)) {
+      setPhotoError('Her fotoğraf en fazla 8 MB olabilir.')
+      return
+    }
+    const queuedBytes = gallery.reduce((sum, item) => sum + ('file' in item ? item.file.size : 0), 0)
+    if (files.reduce((sum, file) => sum + file.size, queuedBytes) > 47 * megabyte) {
+      setPhotoError('Tek kayıtta en fazla 47 MB yeni fotoğraf ekleyebilirsiniz.')
+      return
+    }
+    setPhotoError('')
+    const entries = files.map((file) => ({ file, id: photoId.current++ }))
+    setGallery((current) => [...current, ...entries])
+  }
+
+  function move(index: number, direction: -1 | 1, button: HTMLButtonElement) {
+    const next = [...gallery]
+    const target = index + direction
+    next[index] = gallery[target]
+    next[target] = gallery[index]
+    const item = button.closest('li')
+    if (item) pendingFocus.current = { item, direction }
+    setGallery(next)
+  }
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const fields = new FormData(event.currentTarget)
+    const value = (name: string) => String(fields.get(name) ?? '').trim()
+    const files: File[] = []
+    const photos = gallery.map((entry) => {
+      if ('photo' in entry) return { photo_id: entry.photo.id }
+      const upload_index = files.length
+      files.push(entry.file)
+      return { upload_index }
+    })
+    setBusy(true)
+    setError('')
+    try {
+      await saveAdminPlace(place, {
+        name: value('name'), city: value('city'), district: value('district'), address: value('address'),
+        category: value('category'), overall_rating: rating, last_visit_date: value('last_visit_date'),
+        short_review: value('short_review') || null, status: value('status') as PlaceStatus,
+      }, photos, files)
+      navigate('/admin/places')
+    } catch (failure) {
+      setError(adminError(failure, 'Kaydedilemedi. Bilgileri kontrol edip tekrar deneyin.'))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="admin-editor">
+      <Link className="ui-button ui-button--compact admin-editor-back" href="/admin/places">← Mekanlara dön</Link>
+      <div className="admin-heading">
+        <h1>{place ? 'Mekanı düzenle' : 'Yeni mekan ekle'}</h1>
+        {place && <Link className="ui-button ui-button--secondary" href={`/admin/places/${place.id}/preview`}>Önizle</Link>}
+      </div>
+      <form className="admin-stack ui-fields" onSubmit={submit}>
+        <fieldset className="admin-panel admin-fields" aria-labelledby="admin-place-fields" disabled={busy}>
+          <h2 className="admin-full" id="admin-place-fields">Mekan bilgileri</h2>
+          <label className="admin-full">Mekan adı<input name="name" maxLength={200} defaultValue={place?.name} required /></label>
+          <label>Şehir<input name="city" maxLength={120} defaultValue={place?.city ?? ''} required /></label>
+          <label>İlçe<input name="district" maxLength={120} defaultValue={place?.district} required /></label>
+          <label className="admin-full">Açık adres<input name="address" maxLength={500} defaultValue={place?.address ?? ''} required /></label>
+          <label>Kategori<input name="category" maxLength={80} defaultValue={place?.category} required /></label>
+          <label>Son ziyaret tarihi<input name="last_visit_date" type="date" defaultValue={place?.last_visit_date ?? ''} required /></label>
+          <div className="admin-field">
+            <label htmlFor="admin-rating">Genel puan</label>
+            <div className="admin-rating-field">
+              <select id="admin-rating" name="overall_rating" required value={rating || ''} onChange={(event) => setRating(Number(event.currentTarget.value))}>
+                <option value="" disabled>Puan seçin</option>
+                {scores.map((score) => <option key={score} value={score}>{scoreLabel(score)}</option>)}
+              </select>
+              <div className="admin-star-picker" aria-hidden="true">
+                <RatingStars value={rating} />
+                <div className="admin-star-targets">
+                  {scores.map((score) => (
+                    <span key={score} title={scoreLabel(score)} onClick={() => { if (!busy) setRating(score) }} />
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+          <div className="admin-field">
+            <label htmlFor="admin-publication">Yayın durumu</label>
+            <select id="admin-publication" name="status" defaultValue={place?.status ?? 'draft'}>
+              <option value="draft">Taslak</option>
+              <option value="published">Yayında</option>
+            </select>
+          </div>
+          <div className="admin-full admin-field">
+            <label htmlFor="admin-review">Kısa yorum</label>
+            <textarea id="admin-review" name="short_review" rows={4} maxLength={2000} defaultValue={place?.short_review ?? ''} />
+          </div>
+        </fieldset>
+        <fieldset className="admin-panel admin-stack" aria-labelledby="admin-photo-fields" disabled={busy}>
+          <h2 id="admin-photo-fields">Fotoğraflar</h2>
+          <p className="admin-help" id="gallery-help">Kapak fotoğrafı mekan kartında görünür. JPEG, PNG veya WebP. Dosya başına en fazla 8 MB.</p>
+          <label className="admin-file">Fotoğraf seç
+            <input type="file" multiple accept="image/jpeg,image/png,image/webp" aria-describedby="gallery-help" onChange={addPhotos} />
+          </label>
+          {photoError && <p className="admin-error" role="alert">{photoError}</p>}
+          {gallery.length > 0 && <ol className="admin-gallery">
+            {gallery.map((entry, index) => (
+              <li key={'photo' in entry ? `photo-${entry.photo.id}` : `file-${entry.id}`} data-cover={index === coverIndex || undefined}>
+                {'photo' in entry ? <PhotoFrame photo={entry.photo} /> : <LocalPhoto file={entry.file} />}
+                <div className="admin-photo-controls">
+                  {index === coverIndex
+                    ? <span className="admin-photo-cover-label">Kapak fotoğrafı</span>
+                    : <span className="admin-photo-label">Fotoğraf {index + 1}</span>}
+                  <div className="admin-row-actions">
+                    <button className="ui-button ui-button--secondary ui-button--compact" type="button" aria-label={`Fotoğraf ${index + 1} öne al`}
+                      data-photo-move={-1} disabled={index === 0} onClick={(event) => move(index, -1, event.currentTarget)}>←</button>
+                    <button className="ui-button ui-button--secondary ui-button--compact" type="button" aria-label={`Fotoğraf ${index + 1} arkaya al`}
+                      data-photo-move={1} disabled={index === gallery.length - 1} onClick={(event) => move(index, 1, event.currentTarget)}>→</button>
+                    <button className="ui-button ui-button--destructive ui-button--compact" type="button" aria-label={`Fotoğraf ${index + 1} sil`}
+                      onClick={() => { setGallery(gallery.filter((_, position) => position !== index)); setPhotoError('') }}>Sil</button>
+                  </div>
+                </div>
+              </li>
+            ))}
+          </ol>}
+        </fieldset>
+        {error && <p className="admin-error" role="alert">{error}</p>}
+        <div className="admin-save">
+          <button className="ui-button ui-button--primary" type="submit" disabled={busy}>{busy ? 'Kaydediliyor…' : 'Kaydet'}</button>
+          <Link className="ui-button" href="/admin/places">Vazgeç</Link>
+        </div>
+      </form>
+    </div>
+  )
+}
