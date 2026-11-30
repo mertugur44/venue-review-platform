@@ -9,10 +9,11 @@ export function useLocation() {
   return useSyncExternalStore(subscribe, () => window.location.pathname + window.location.search)
 }
 
-export function navigate(href: string) {
+export function navigate(href: string, replace = false) {
   if (href === window.location.pathname + window.location.search) return
 
-  window.history.pushState(null, '', href)
+  if (replace) window.history.replaceState(null, '', href)
+  else window.history.pushState(null, '', href)
   window.dispatchEvent(new PopStateEvent('popstate'))
 }
 

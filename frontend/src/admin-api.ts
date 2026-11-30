@@ -1,0 +1,101 @@
+import { ApiError, type Place } from './api'
+
+export type PlaceStatus = 'draft' | 'published'
+type LegacyFields = 'city' | 'address' | 'overall_rating' | 'last_visit_date'
+
+export type AdminPlace = Omit<Place, LegacyFields> & {
+  [Key in LegacyFields]: Place[Key] | null
+} & { status: PlaceStatus }
+
+export interface PlaceFields {
+  name: string
+  city: string
+  district: string
+  address: string
+  category: string
+  overall_rating: number
+  last_visit_date: string
+  short_review: string | null
+  status: PlaceStatus
+}
+
+type PhotoSelection = { photo_id: number } | { upload_index: number }
+const adminUrl = '/api/v1/admin'
+export const sessionExpiredEvent = 'admin-session-expired'
+export const adminPageSize = 20
+
+class AdminApiError extends ApiError {
+  constructor(status: number, public readonly detail: unknown) {
+    super(status)
+  }
+}
+
+const formLabels: Record<string, string> = {
+  name: 'Mekan adı', city: 'Şehir', district: 'İlçe', address: 'Açık adres',
+  category: 'Kategori', overall_rating: 'Genel puan', last_visit_date: 'Son ziyaret tarihi',
+  short_review: 'Kısa yorum', status: 'Yayın durumu', photos: 'Fotoğraflar',
+}
+
+export function adminError(error: unknown, fallback: string) {
+  if (error instanceof ApiError) {
+    if (error.status === 429) return 'Çok fazla giriş denemesi yapıldı. Birkaç dakika sonra tekrar deneyin.'
+    if (error.status === 413) return 'Fotoğraf veya toplam yükleme boyutu sınırı aşıldı.'
+    if (error.status === 404) return 'Mekan bulunamadı veya silinmiş.'
+  }
+  if (error instanceof AdminApiError && error.status === 422) {
+    if (Array.isArray(error.detail)) {
+      const fields = new Set(error.detail.flatMap((item) =>
+        Array.isArray(item.loc) ? item.loc.map((key: string) => formLabels[key]).filter(Boolean) : [],
+      ))
+      if (fields.size) return `Şu alanları kontrol edin: ${[...fields].join(', ')}.`
+    }
+    if (error.detail === 'Use a valid JPEG, PNG or WebP photo' || error.detail === 'Animated photos are unsupported') {
+      return 'Geçerli, hareketsiz bir JPEG, PNG veya WebP dosyası seçin.'
+    }
+    if (error.detail === 'Invalid existing photo selection') {
+      return 'Galeri değişmiş. Sayfayı yenileyip fotoğrafları tekrar düzenleyin.'
+    }
+  }
+  return fallback
+}
+
+async function adminRequest<T>(path: string, options: RequestInit = {}): Promise<T> {
+  const headers = new Headers(options.headers)
+  headers.set('Accept', 'application/json')
+  if (options.method && options.method !== 'GET') headers.set('X-Admin-Request', '1')
+  if (typeof options.body === 'string') headers.set('Content-Type', 'application/json')
+  const response = await fetch(adminUrl + path, { ...options, headers, cache: 'no-store' })
+  if (!response.ok) {
+    if (response.status === 401 && path !== '/login' && path !== '/session') {
+      window.dispatchEvent(new Event(sessionExpiredEvent))
+    }
+    const body = await response.json().catch(() => null)
+    throw new AdminApiError(response.status, body?.detail)
+  }
+  return response.status === 204 ? undefined as T : response.json()
+}
+
+export const checkAdminSession = (signal: AbortSignal) => adminRequest<void>('/session', { signal })
+export const loginAdmin = (username: string, password: string) =>
+  adminRequest<void>('/login', { method: 'POST', body: JSON.stringify({ username, password }) })
+export const logoutAdmin = () => adminRequest<void>('/logout', { method: 'POST' })
+export const getAdminPlace = (id: number, signal: AbortSignal) =>
+  adminRequest<AdminPlace>(`/places/${id}`, { signal })
+export const getAdminPlaces = (offset: number, signal: AbortSignal) =>
+  adminRequest<{ items: AdminPlace[] }>(`/places?limit=${adminPageSize + 1}&offset=${offset}`, { signal })
+export const deleteAdminPlace = (id: number) =>
+  adminRequest<void>(`/places/${id}`, { method: 'DELETE' })
+
+export function saveAdminPlace(id: number | undefined, fields: PlaceFields, photos: PhotoSelection[], files: File[]) {
+  let path = id === undefined ? '/places' : `/places/${id}`
+  const payload = JSON.stringify({ ...fields, photos })
+  let body: string | FormData = payload
+  if (files.length) {
+    path += '/editor'
+    const form = new FormData()
+    form.append('place', payload)
+    for (const file of files) form.append('files', file)
+    body = form
+  }
+  return adminRequest<AdminPlace>(path, { method: id === undefined ? 'POST' : 'PATCH', body })
+}

@@ -7,21 +7,27 @@ export function Rating({ value, detail = false }: { value: number; detail?: bool
 
   return (
     <span className="rating" role="img" aria-label={`5 üzerinden ${label} yıldız`}>
-      <span className="rating-stars" aria-hidden="true">
-        {Array.from({ length: 5 }, (_, index) => {
-          const fill = value - index
-          if (fill > 0 && fill < 1) {
-            return (
-              <span key={index} className="rating-star-partial">
-                <span>☆</span>
-                <span className="rating-star-fill" style={{ clipPath: `inset(0 ${(1 - fill) * 100}% 0 0)` }}>★</span>
-              </span>
-            )
-          }
-          return <span key={index}>{fill > 0 ? '★' : '☆'}</span>
-        })}
-      </span>
+      <RatingStars value={value} />
       <span className="rating-value" aria-hidden="true">{label}/5</span>
+    </span>
+  )
+}
+
+export function RatingStars({ value }: { value: number }) {
+  return (
+    <span className="rating-stars" aria-hidden="true">
+      {Array.from({ length: 5 }, (_, index) => {
+        const fill = value - index
+        if (fill > 0 && fill < 1) {
+          return (
+            <span key={index} className="rating-star-partial">
+              <span>☆</span>
+              <span className="rating-star-fill" style={{ clipPath: `inset(0 ${(1 - fill) * 100}% 0 0)` }}>★</span>
+            </span>
+          )
+        }
+        return <span key={index}>{fill > 0 ? '★' : '☆'}</span>
+      })}
     </span>
   )
 }
