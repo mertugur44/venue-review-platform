@@ -24,6 +24,7 @@
   --space-16: 4rem;
 
   --width-admin: 74rem;
+  --width-public: 72rem;
   --width-content: 58rem;
   --width-sign-in: 22rem;
   --grid-gap: var(--space-6);

@@ -71,7 +71,7 @@ function FilterForm({ filters }: { filters: Filters }) {
 
   return (
     <form key={listUrl(filters)} className="filters" role="search" aria-label="Mekan filtreleri" onSubmit={applyFilters}>
-      <div className="filter-fields">
+      <div className="filter-fields ui-fields">
         <label>
           Mekan ara
           <input name="q" type="search" maxLength={filterLimits.q} defaultValue={filters.q} placeholder="Mekan adı veya anahtar kelime" />
@@ -94,7 +94,7 @@ function FilterForm({ filters }: { filters: Filters }) {
             ))}
           </select>
         </label>
-        <button className="button" type="submit">Ara</button>
+        <button className="ui-button ui-button--primary" type="submit">Ara</button>
       </div>
       {state.status === 'error' && (
         <p className="filter-feedback" role="status">
