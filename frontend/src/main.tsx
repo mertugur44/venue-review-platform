@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client'
 import { maxApiInteger } from './api'
 import { Link, useLocation } from './navigation'
 import { DetailPage, HomePage, NotFound } from './pages'
+import './design-system.css'
 import './styles.css'
 
 const AdminApp = lazy(() => import('./admin'))
