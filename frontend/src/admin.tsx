@@ -5,8 +5,7 @@ import {
 } from './admin-api'
 import { AdminEditor } from './admin-editor'
 import { ApiError, maxApiInteger } from './api'
-import { AdminRating, RatingStars } from './admin-rating'
-import { PhotoFrame, StatusPanel } from './components'
+import { PhotoFrame, StatusPanel, TadimetreScore, TadimetreWordmark } from './components'
 import { Link, navigate } from './navigation'
 import { PlaceDetail, useRequest } from './pages'
 import './admin.css'
@@ -51,6 +50,7 @@ function LoginPage({ search }: { search: string }) {
   return (
     <main className="admin-login-screen">
       <form className="admin-width admin-login admin-panel ui-fields" method="post" onSubmit={submit} aria-labelledby="admin-login-title">
+        <TadimetreWordmark />
         <h1 id="admin-login-title">Admin girişi</h1>
         <fieldset className="admin-stack" disabled={busy}>
           <label>Kullanıcı adı<input name="username" autoComplete="username" maxLength={120} required /></label>
@@ -83,7 +83,7 @@ function AdminHeader() {
   return (
     <header className="admin-header">
       <div className="admin-width admin-header-inner">
-        <Link href={placesPath} className="wordmark">Mekan Yönetimi</Link>
+        <TadimetreWordmark href={placesPath} />
         <button className="ui-button ui-button--secondary" type="button" disabled={busy} onClick={signOut}>Çıkış yap</button>
       </div>
       {error && <p className="admin-width admin-error" role="alert">{error}</p>}
@@ -130,8 +130,8 @@ function AdminPlaceCard({ place, deleting, onDelete }: {
         <h2 id={titleId}>{place.name}</h2>
         <p className="location">{[place.district, place.city].filter(Boolean).join(' / ')}</p>
         {place.overall_rating === null ? (
-          <span className="rating"><RatingStars value={0} /><span className="rating-value">Puan girilmemiş</span></span>
-        ) : <AdminRating value={place.overall_rating} />}
+          <p className="admin-score-empty">Puan girilmemiş</p>
+        ) : <TadimetreScore value={place.overall_rating} />}
         <dl className="admin-place-visit">
           <dt>Son ziyaret</dt>
           <dd>{place.last_visit_date ? (
@@ -216,10 +216,7 @@ function ExistingPlace({ id, preview }: { id: number; preview: boolean }) {
           </Link>}
         </div>
       </div>
-      <PlaceDetail
-        place={place}
-        titleAside={place.overall_rating === null ? null : <AdminRating value={place.overall_rating} />}
-      />
+      <PlaceDetail place={place} titleAside={place.overall_rating === null ? null : <TadimetreScore value={place.overall_rating} />} />
     </div>
   )
 }
@@ -263,7 +260,7 @@ function ProtectedPage({ pathname, search }: { pathname: string; search: string 
 
 export default function AdminApp({ pathname, search }: { pathname: string; search: string }) {
   useEffect(() => {
-    document.title = pathname === loginPath ? 'Admin girişi · Mekan Rehberi' : 'Mekan Yönetimi'
+    document.title = pathname === loginPath ? 'Admin girişi · Tadimetre' : 'Mekan Yönetimi · Tadimetre'
   }, [pathname])
   return (
     <div className="admin-shell">

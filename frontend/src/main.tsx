@@ -1,6 +1,7 @@
 import { lazy, StrictMode, Suspense, useEffect, useRef } from 'react'
 import { createRoot } from 'react-dom/client'
 import { maxApiInteger } from './api'
+import { TadimetreWordmark } from './components'
 import { Link, useLocation } from './navigation'
 import { DetailPage, HomePage, NotFound } from './pages'
 import './design-system.css'
@@ -38,10 +39,7 @@ function App() {
     <div className={isHome ? 'public-site public-home' : 'public-site'}>
       <header className="site-header">
         <div className="site-width">
-          <Link href="/" className="wordmark" aria-label="Tadimetre">
-            <span aria-hidden="true">tadi</span>
-            <span aria-hidden="true">metre</span>
-          </Link>
+          <TadimetreWordmark href="/" />
         </div>
       </header>
       <main ref={main} tabIndex={-1} className="site-width">

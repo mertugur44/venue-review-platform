@@ -37,31 +37,35 @@
   --ratio-cover: 4 / 3;
   --ratio-photo: 3 / 2;
 
-  --color-canvas: #faf4eb;
-  --color-surface: #fffdf8;
-  --color-text: #282326;
-  --color-muted: #62575a;
-  --color-primary: #d63249;
-  --color-primary-hover: #bd233c;
-  --color-on-primary: #ffffff;
-  --color-accent-text: #b8293f;
-  --color-secondary: #ffebe8;
-  --color-secondary-hover: #ffddd9;
+  --tadimetre-yellow-soft: #fff5d0;
+  --tadimetre-checker: repeating-conic-gradient(var(--color-primary) 0% 25%, var(--color-text) 0% 50%);
+  --color-canvas: #f5f5f5;
+  --color-surface: #fff;
+  --color-text: #171717;
+  --color-muted: #6b6b6b;
+  --color-primary: #ffc107;
+  --color-primary-hover: #d9a000;
+  --color-on-primary: var(--color-text);
+  --color-accent-text: var(--color-text);
   --color-danger: #9e233a;
+  --color-divider: #ddd;
+  --color-control-border: #858585;
+  --color-photo: #f0f0f0;
+  --color-focus: #8f6600;
+}
+
+.admin-shell {
+  --color-secondary: #efefef;
+  --color-secondary-hover: #e3e3e3;
   --color-danger-soft: #fbe9ed;
   --color-danger-line: #edc0bd;
-  --color-divider: #e7d8c8;
-  --color-control-border: #927f7e;
-  --color-photo: #f0e5d7;
-  --color-stars: #b74a27;
-  --color-focus: #d63d55;
-  --color-focus-surface: #fff6f3;
+  --color-primary-soft: #fff9e5;
   --color-published: #3b5131;
   --color-published-bg: #e9eddb;
   --color-draft: #714309;
   --color-draft-bg: #f9ebce;
-  --shadow-panel: 0 1px 2px rgb(48 34 24 / .06), 0 8px 22px rgb(48 34 24 / .055);
-  --shadow-login: 0 12px 48px rgb(39 22 14 / .30);
+  --shadow-panel: 0 1px 2px rgb(23 23 23 / .06), 0 8px 22px rgb(23 23 23 / .055);
+  --shadow-login: 0 12px 48px rgb(23 23 23 / .30);
 }
 
 .ui-button {
@@ -74,14 +78,14 @@
   border: 1px solid transparent;
   border-radius: var(--radius-control);
   background: transparent;
-  color: var(--color-accent-text);
+  color: var(--color-text);
   font: 650 var(--text-label) / var(--leading-label) var(--font-ui);
   text-align: center;
   text-decoration: none;
   cursor: pointer;
 }
 
-.ui-button--primary { background: var(--color-primary); color: var(--color-on-primary); }
+.ui-button--primary { background: var(--color-primary); }
 .ui-button--secondary { background: var(--color-secondary); }
 .ui-button--destructive { color: var(--color-danger); }
 .ui-button--compact { padding-inline: var(--space-2); }
@@ -121,9 +125,8 @@
   .ui-fields input:not(:disabled):hover::file-selector-button { background: var(--color-secondary-hover); }
 }
 
-.ui-fields :is(input, select, textarea):focus-visible {
+.ui-fields :is(input, select, textarea):focus {
   border-color: var(--color-focus);
-  background: var(--color-focus-surface);
 }
 
 .ui-fields :is(input, select, textarea):disabled {
@@ -141,7 +144,7 @@
   border: 0;
   border-radius: calc(var(--radius-control) - var(--space-1));
   background: var(--color-secondary);
-  color: var(--color-accent-text);
+  color: var(--color-text);
   font: 650 var(--text-label) / var(--leading-label) var(--font-ui);
 }
 
