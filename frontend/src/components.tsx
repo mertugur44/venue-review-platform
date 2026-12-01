@@ -1,6 +1,14 @@
 import { useState, type ReactNode } from 'react'
 import type { Photo, Place } from './api'
 import { Link } from './navigation'
+import './tadimetre.css'
+
+export function TadimetreWordmark({ href }: { href?: string }) {
+  const text = <><span aria-hidden="true">tadi</span><span aria-hidden="true">metre</span></>
+  return href
+    ? <Link href={href} className="tadimetre-wordmark" aria-label="Tadimetre">{text}</Link>
+    : <span className="tadimetre-wordmark" role="img" aria-label="Tadimetre">{text}</span>
+}
 
 const digitSegments = [
   'M4 1H14L16 3L14 5H4L2 3Z',

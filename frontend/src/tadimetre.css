@@ -1,0 +1,98 @@
+.tadimetre-wordmark {
+  display: inline-flex;
+  color: var(--color-text);
+  font: 750 2rem / 1 var(--font-ui);
+  letter-spacing: -.045em;
+  text-decoration: none;
+}
+
+.tadimetre-wordmark > span:first-child { color: var(--color-primary-hover); }
+
+:is(.place-card, .detail-header, .admin-place-card, .admin-rating-field):has(.tadimetre-score) {
+  --rank-accent: #d0d0d0;
+  --meter-case: #e4e4e4;
+  --meter-screen: #f7f7f7;
+  --meter-ink: var(--color-text);
+}
+
+:is(.place-card, .detail-header, .admin-place-card, .admin-rating-field):has(.tadimetre-score[data-level="2"]) {
+  --rank-accent: #e5d6a5;
+  --detail-surface: #fff9e9;
+  --meter-case: var(--tadimetre-yellow-soft);
+  --meter-screen: #fffbed;
+}
+
+:is(.place-card, .detail-header, .admin-place-card, .admin-rating-field):has(.tadimetre-score[data-level="3"]) {
+  --rank-accent: #e6bd49;
+  --detail-surface: #fff0b8;
+  --meter-case: #ffeaa1;
+  --meter-screen: #ffdf72;
+}
+
+:is(.place-card, .detail-header, .admin-place-card, .admin-rating-field):has(.tadimetre-score[data-level="4"], .tadimetre-score[data-level="5"]) {
+  --meter-screen: var(--color-text);
+  --meter-ink: var(--color-primary);
+}
+
+:is(.place-card, .detail-header, .admin-place-card, .admin-rating-field):has(.tadimetre-score[data-level="4"]) {
+  --rank-accent: var(--color-primary);
+  --detail-surface: #ffda55;
+  --meter-case: var(--color-primary);
+}
+
+:is(.place-card, .detail-header, .admin-place-card, .admin-rating-field):has(.tadimetre-score[data-level="5"]) {
+  --rank-accent: #343434;
+  --meter-case: var(--color-text);
+  --meter-case-ink: var(--color-primary);
+}
+
+.tadimetre-score {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  max-width: 100%;
+  padding: 4px 4px 4px var(--space-2);
+  border: 1px solid var(--rank-accent);
+  border-radius: 5px;
+  background: var(--meter-case);
+  color: var(--meter-case-ink, var(--color-text));
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.tadimetre-score-label {
+  font-size: .625rem;
+  font-weight: 750;
+  letter-spacing: .07em;
+}
+
+.tadimetre-score-screen {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  padding: 5px 7px;
+  border: 1px solid color-mix(in srgb, currentColor 35%, transparent);
+  border-radius: 3px;
+  background: var(--meter-screen);
+  box-shadow: inset 0 2px 4px rgb(0 0 0 / .24);
+  color: var(--meter-ink);
+}
+
+.tadimetre-score-screen svg {
+  display: block;
+  width: auto;
+  height: var(--digit-height, 1.125rem);
+}
+
+.tadimetre-score-scale {
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: .6875rem;
+}
+
+.tadimetre-score[data-level="5"] {
+  border: 4px solid transparent;
+  background:
+    linear-gradient(var(--meter-case), var(--meter-case)) padding-box,
+    var(--tadimetre-checker) 0 0 / 8px 8px border-box;
+}

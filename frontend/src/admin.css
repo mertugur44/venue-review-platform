@@ -10,7 +10,6 @@
   outline-offset: 3px;
 }
 
-.admin-shell .rating-stars { color: var(--color-stars); }
 .admin-shell .photo-frame { aspect-ratio: var(--ratio-photo); }
 
 .admin-width {
@@ -35,11 +34,6 @@
 .admin-header-inner, .admin-heading, .admin-preview-tools { justify-content: space-between; }
 .admin-header-inner { min-height: var(--space-16); padding-block: var(--space-2); }
 
-.admin-header .wordmark {
-  color: var(--color-accent-text);
-  font: 700 var(--text-body) / var(--leading-label) var(--font-ui);
-}
-
 .admin-main {
   padding-block: clamp(var(--space-6), 5vw, var(--space-16)) var(--space-16);
 }
@@ -51,7 +45,7 @@
   line-height: var(--leading-tight);
 }
 
-.admin-width h1 { font: 700 var(--text-page) / var(--leading-tight) var(--font-editorial); letter-spacing: -.035em; }
+.admin-width h1 { font-size: var(--text-page); letter-spacing: -.035em; }
 .admin-width h2 { font-size: var(--text-section); letter-spacing: -.025em; }
 
 .admin-login-screen {
@@ -63,7 +57,7 @@
   min-height: 100svh;
   min-height: 100dvh;
   padding-block: var(--space-5);
-  background: linear-gradient(rgb(24 15 17 / .05), rgb(24 15 17 / .09)),
+  background: linear-gradient(rgb(23 23 23 / .05), rgb(23 23 23 / .09)),
     url('./assets/admin-login-bg-wide.webp') var(--admin-login-focus) / var(--admin-login-size) no-repeat;
 }
 
@@ -73,7 +67,8 @@
   box-shadow: var(--shadow-login);
 }
 
-.admin-login h1 { margin-bottom: var(--space-4); font-size: clamp(1.75rem, 3vw, 2.25rem); }
+.admin-login .tadimetre-wordmark { margin-bottom: var(--space-2); }
+.admin-login h1 { margin-bottom: var(--space-3); font-size: clamp(1.75rem, 3vw, 2.25rem); }
 .admin-login fieldset { min-width: 0; margin: 0; padding: 0; border: 0; gap: var(--space-3); }
 .admin-login label { gap: var(--space-1); }
 
@@ -108,12 +103,6 @@
 
 .admin-rating-field { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2) var(--space-3); }
 .admin-rating-field select { flex: 1 1 8rem; }
-.admin-star-picker { position: relative; display: flex; align-items: center; min-height: var(--control-height); }
-.admin-star-picker .rating-stars { font-size: var(--text-section); }
-.admin-star-targets { position: absolute; inset: 0; display: grid; grid-template-columns: repeat(10, 1fr); }
-.admin-star-targets span { cursor: pointer; }
-.admin-star-targets span:first-child { grid-column: span 2; }
-.admin-panel:disabled .admin-star-picker { opacity: .55; pointer-events: none; }
 
 .admin-file { max-width: 28rem; }
 .admin-help, .admin-error { font-size: var(--text-label); }
@@ -160,12 +149,22 @@
 }
 
 .admin-place-meta, .admin-photo-controls { justify-content: space-between; }
-.admin-width .category, .admin-width .rating-value { font-size: var(--text-caption); }
+.admin-width .category {
+  width: fit-content;
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-control);
+  background: var(--color-primary-soft);
+  color: var(--color-text);
+  font-size: var(--text-caption);
+}
 .admin-width .location { font-size: var(--text-body); line-height: var(--leading-body); }
 .admin-place-visit { color: var(--color-muted); font-size: var(--text-caption); }
 .admin-place-visit dd { color: var(--color-text); }
 .admin-place-actions { padding: var(--space-2) var(--panel-padding); border-top: 1px solid var(--color-divider); }
 .admin-place-actions .ui-button--destructive { margin-inline-start: auto; }
+
+.admin-place-info > .tadimetre-score { justify-self: start; }
+.admin-score-empty { color: var(--color-muted); font-size: var(--text-caption); }
 
 .admin-status, .admin-photo-cover-label {
   display: inline-block;
@@ -179,7 +178,7 @@
 
 .admin-status-draft { background: var(--color-draft-bg); color: var(--color-draft); }
 .admin-status-published { background: var(--color-published-bg); color: var(--color-published); }
-.admin-photo-cover-label { background: var(--color-secondary); color: var(--color-accent-text); }
+.admin-photo-cover-label { background: var(--color-primary-soft); color: var(--color-text); }
 .admin-photo-label { color: var(--color-muted); }
 
 .admin-gallery {
@@ -211,14 +210,6 @@
 .admin-photo-controls { padding: var(--space-2) var(--space-3); border-top: 1px solid var(--color-divider); font-size: var(--text-caption); }
 
 .admin-preview .detail-title { gap: var(--space-2) var(--space-4); margin-block: var(--space-2); }
-.admin-preview .detail-title .rating {
-  padding: var(--space-2) var(--space-3);
-  border: 0;
-  border-radius: var(--radius-control);
-  background: var(--color-canvas);
-}
-
-.admin-preview .rating-stars { font-size: var(--text-card); }
 .admin-preview .dates { gap: var(--space-3) var(--space-6); margin-top: var(--space-4); }
 .admin-preview .dates dt { font-size: var(--text-caption); }
 .admin-preview .dates dd, .admin-preview .review p { font-size: var(--text-body); line-height: var(--leading-body); }
