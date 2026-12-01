@@ -8,6 +8,7 @@ from sqlalchemy import (
     Date,
     DateTime,
     ForeignKey,
+    LargeBinary,
     MetaData,
     Numeric,
     SmallInteger,
@@ -127,18 +128,29 @@ class ReviewChunk(Base):
     __tablename__ = "review_chunks"
     __table_args__ = (
         UniqueConstraint("review_id", "position"),
+        UniqueConstraint("place_id", "source_field", "position"),
         CheckConstraint("position >= 0", name="non_negative_position"),
+        CheckConstraint(
+            "(review_id IS NOT NULL AND place_id IS NULL AND source_field IS NULL) OR "
+            "(review_id IS NULL AND place_id IS NOT NULL AND source_field IS NOT NULL "
+            "AND source_field = 'short_review')",
+            name="one_source",
+        ),
         CheckConstraint(
             "(embedding IS NULL) = (embedding_model IS NULL)", name="embedding_with_model"
         ),
+        CheckConstraint("octet_length(source_fingerprint) = 32", name="source_fingerprint_length"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    review_id: Mapped[int] = mapped_column(ForeignKey("reviews.id", ondelete="CASCADE"))
+    review_id: Mapped[int | None] = mapped_column(ForeignKey("reviews.id", ondelete="CASCADE"))
+    place_id: Mapped[int | None] = mapped_column(ForeignKey("places.id", ondelete="CASCADE"))
+    source_field: Mapped[str | None] = mapped_column(String(16))
     position: Mapped[int]
     content: Mapped[str] = mapped_column(Text)
     embedding: Mapped[Any | None] = mapped_column(VECTOR())
-    embedding_model: Mapped[str | None] = mapped_column(Text)
+    embedding_model: Mapped[str | None] = mapped_column(Text, index=True)
+    source_fingerprint: Mapped[bytes | None] = mapped_column(LargeBinary)
 
 
 class EmbeddingJob(Base):

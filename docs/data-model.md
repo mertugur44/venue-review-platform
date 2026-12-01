@@ -31,3 +31,26 @@ Ziyaret fotoğraflarına ilgili mekanın kimliği eklenir. Önceki depolama anah
 ## Yayın durumu ve galeri sırası
 
 `0004_admin_places`, daha önce public erişime uygun olan mekanları `published`, eksik mekanları `draft` olarak işaretler. Önceki şema gerekli alanları tamamlanmış taslakları public erişime açacağı için bu kayıtlar varken migration geri dönüşü durdurur. Galeri `position` ve ardından `id` ile sıralanır. Var olan fotoğraflar aynı başlangıç pozisyonuyla eski kimlik sırasını korur. Yerel depolama kodu dosyaları ayrı bir klasörde tutar. Galeri satırları veya mekan silindiğinde ilgili yerel dosyalar veritabanı işlemi başarıyla tamamlandıktan sonra kaldırılır.
+
+## RAG parçaları ve kaynakları
+
+```mermaid
+erDiagram
+    PLACES ||--o{ VISITS : ziyaret
+    VISITS ||--o| REVIEWS : tarihsel_degerlendirme
+    REVIEWS o|--o{ REVIEW_CHUNKS : tarihsel_kaynak
+    PLACES o|--o{ REVIEW_CHUNKS : guncel_kaynak
+```
+
+`0005_rag_foundation`, `review_chunks` satırlarına tam olarak bir kaynak bağlar.
+
+| Kaynak | Referans | Parça sırası |
+| --- | --- | --- |
+| Tarihsel değerlendirme | `review_id` → `reviews.body`. Mekan `visits.place_id` üzerinden bulunur. | `review_id, position` benzersizdir. |
+| Güncel değerlendirme | `place_id` ve `source_field = 'short_review'` → `places.short_review`. | `place_id, source_field, position` benzersizdir. |
+
+`content`, kaynak alanındaki birebir metin parçasıdır. `position` sıfır tabanlıdır. Kaynak silinirse parçaları zincirleme silinir. `source_fingerprint`, embedding’in üretildiği tam kaynak metnin UTF-8 baytlarının 32 baytlık SHA-256 özetidir. Aramada parmak izi canlı kaynakla eşleşmeli ve `content` aynı kaynakta birebir bulunmalıdır. Kaynak değiştiğinde eski parçalar yeniden indekslenene kadar arama dışı kalır. Eski satırların kaynak sürümü doğrulanamadığı için migration bunları parmak izi olmadan korur. Bu satırlar yeniden indekslendikten sonra aramaya katılır.
+
+Embedding modeli henüz seçilmediği için pgvector `embedding` sütununun boyutu bu aşamada bilinçli olarak sabitlenmedi. `embedding_model` model yapılandırmasının sürümlü kimliğidir ve B-tree ile indekslenir. İki alan birlikte doldurulur ya da boş bırakılır. Repository yazarken vektörü normalize eder. Arama yalnızca sorguyla hem model kimliği hem vektör boyutu eşleşen geçerli vektörleri karşılaştırır ve saklı vektörleri karşılaştırma sırasında normalize eder. Üretim vektör indeksi stratejisi model seçildikten sonra belirlenecek. Gerekirse bir sonraki migration sütunu sabit boyutlu `vector(n)` türüne geçirip modele uygun indeksi ekleyebilir.
+
+Migration eski yorum parçalarını ve `embedding_jobs` kayıtlarını korur. Güncel mekan parçaları bulunduğunda geri dönüş bu satırları korumak için durur. `0005 → 0004 → 0005` geçişi tarihsel parçaları ve vektörlerini korur, ancak parmak izlerini kaldırır. Parmak izini kaybeden satırlar yeniden indekslenene kadar semantik arama dışında kalır. `vector` uzantısı `0001_initial_schema` tarafından etkinleştirilir. Compose PostgreSQL 17 ve pgvector 0.8.7 içeren imajı kullanır.
