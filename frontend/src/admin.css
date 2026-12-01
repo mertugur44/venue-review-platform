@@ -1,10 +1,4 @@
 .admin-shell {
-  --ink: var(--color-text);
-  --muted: var(--color-muted);
-  --accent: var(--color-accent-text);
-  --paper: var(--color-surface);
-  --line: var(--color-divider);
-  --photo: var(--color-photo);
   min-height: 100vh;
   color: var(--color-text);
   background: var(--color-canvas);
