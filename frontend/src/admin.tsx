@@ -5,10 +5,10 @@ import {
 } from './admin-api'
 import { AdminEditor } from './admin-editor'
 import { ApiError, maxApiInteger } from './api'
-import { PhotoFrame, Rating, RatingStars, StatusPanel } from './components'
+import { AdminRating, RatingStars } from './admin-rating'
+import { PhotoFrame, StatusPanel } from './components'
 import { Link, navigate } from './navigation'
 import { PlaceDetail, useRequest } from './pages'
-import './design-system.css'
 import './admin.css'
 
 const placesPath = '/admin/places'
@@ -131,7 +131,7 @@ function AdminPlaceCard({ place, deleting, onDelete }: {
         <p className="location">{[place.district, place.city].filter(Boolean).join(' / ')}</p>
         {place.overall_rating === null ? (
           <span className="rating"><RatingStars value={0} /><span className="rating-value">Puan girilmemiş</span></span>
-        ) : <Rating value={place.overall_rating} detail />}
+        ) : <AdminRating value={place.overall_rating} />}
         <dl className="admin-place-visit">
           <dt>Son ziyaret</dt>
           <dd>{place.last_visit_date ? (
@@ -216,7 +216,10 @@ function ExistingPlace({ id, preview }: { id: number; preview: boolean }) {
           </Link>}
         </div>
       </div>
-      <PlaceDetail place={place} />
+      <PlaceDetail
+        place={place}
+        titleAside={place.overall_rating === null ? null : <AdminRating value={place.overall_rating} />}
+      />
     </div>
   )
 }

@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
 import { adminError, saveAdminPlace, type AdminPlace, type PlaceStatus } from './admin-api'
 import type { Photo } from './api'
-import { PhotoFrame, RatingStars } from './components'
+import { RatingStars } from './admin-rating'
+import { PhotoFrame } from './components'
 import { Link, navigate } from './navigation'
 
 type GalleryEntry = { photo: Photo } | { file: File; id: number }

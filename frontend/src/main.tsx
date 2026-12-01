@@ -35,23 +35,29 @@ function App() {
   }
 
   return (
-    <>
+    <div className={isHome ? 'public-site public-home' : 'public-site'}>
       <header className="site-header">
         <div className="site-width">
-          <Link href="/" className="wordmark">Mekan Rehberi</Link>
+          <Link href="/" className="wordmark" aria-label="Tadimetre">
+            <span aria-hidden="true">tadi</span>
+            <span aria-hidden="true">metre</span>
+          </Link>
         </div>
       </header>
       <main ref={main} tabIndex={-1} className="site-width">
         {isHome ? <HomePage search={search} /> : (
           <div className="detail-shell">
-            <Link className="back-link" href={`/${search}`}>← Mekanlara dön</Link>
+            <Link className="back-link" href={`/${search}`}>
+              <span className="back-link-icon" aria-hidden="true">←</span>
+              Mekanlara dön
+            </Link>
             {Number.isInteger(placeId) && placeId <= maxApiInteger
               ? <DetailPage id={placeId} key={placeId} />
               : <NotFound />}
           </div>
         )}
       </main>
-    </>
+    </div>
   )
 }
 
