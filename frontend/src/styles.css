@@ -68,7 +68,7 @@ h2 {
 
 .filters,
 .place-card,
-.status-panel {
+.site-width .status-panel {
   border: 1px solid var(--color-divider);
   border-radius: var(--radius-panel);
   background: var(--color-surface);
@@ -171,16 +171,20 @@ button.text-link {
 .card-content { padding: var(--panel-padding); }
 
 .category {
+  color: var(--color-accent-text);
+  font-size: .8rem;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.site-width .category {
   display: inline-block;
   max-width: 100%;
   padding: var(--space-1) var(--space-2);
   border-radius: var(--radius-pill);
   background: var(--color-secondary);
-  color: var(--color-accent-text);
   font-size: var(--text-caption);
-  font-weight: 700;
   line-height: var(--leading-label);
-  overflow-wrap: anywhere;
 }
 
 .card-content h3 {
@@ -213,14 +217,19 @@ button.text-link {
 .rating-star-partial > span { grid-area: 1 / 1; }
 
 .status-panel {
-  padding: var(--panel-padding);
+  padding: clamp(1.35rem, 4vw, 2.5rem);
+  border: 1px solid var(--color-divider);
+  border-radius: .75rem;
+  background: var(--color-surface);
   color: var(--color-muted);
   line-height: var(--leading-body);
 }
 
-.status-panel[role="alert"] { color: var(--color-danger); }
+.site-width .status-panel { padding: var(--panel-padding); }
+.site-width .status-panel[role="alert"] { color: var(--color-danger); }
 .status-panel h1 { color: var(--color-text); font-size: clamp(2rem, 5vw, 3rem); }
-.status-panel > * + * { margin-top: var(--space-2); }
+.status-panel > * + * { margin-top: .55rem; }
+.site-width .status-panel > * + * { margin-top: var(--space-2); }
 
 .pagination {
   display: flex;
