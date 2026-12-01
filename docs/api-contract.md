@@ -75,3 +75,7 @@ API, `overall_rating` değerini JSON sayısı olarak döndürür. `3.5` gibi de�
 Bulunamayan veya genel erişime hazır olmayan kayıtta 404 ve `{"detail":"Place not found"}` döner. Geçersiz istek 422 döner ve FastAPI’nin `detail` hata dizisini içerir.
 
 Multipart isteklerde `place` alanı JSON metni, tekrarlanan `files` alanı ise dosyalardır. `upload_index` değerleri `files` listesindeki sıfır tabanlı sıralardır. Backend JPEG, PNG ve WebP dosyalarını doğrulayıp WebP olarak yazar. Dosya başına 8 MiB, 24 megapiksel ve 12.000 piksel kenar sınırı vardır. Multipart isteğinin toplam sınırı 48 MiB’dir.
+
+## Semantik arama temeli
+
+Semantik arama bu aşamada backend içi `semantic_search` hizmetidir. Mekan kaynak bağlantıları frontend’deki `/mekanlar/{place_id}` detay yolunu kullanır. [RAG veri akışı](architecture.md#rag-veri-akışı)

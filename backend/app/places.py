@@ -19,6 +19,7 @@ from app.auth import require_admin
 from app.db import get_db
 from app.models import Photo, Place
 from app.photo_storage import LocalPhotoStorage, is_managed
+from app.place_queries import place_filter_conditions, public_fields, publication_fields
 from app.schemas import (
     AdminPlaceResponse,
     ExistingPhotoInput,
@@ -75,13 +76,6 @@ AdminAuth = Annotated[Literal["bearer", "session"], Depends(require_admin)]
 PlaceVersion = Annotated[AwareDatetime | None, Header(alias="X-Place-Version")]
 MAX_EDITOR_BYTES = 48 * 1024**2
 
-publication_fields = ("city", "address", "overall_rating", "last_visit_date")
-public_fields = (
-    Place.status == "published",
-    *(getattr(Place, field).is_not(None) for field in publication_fields),
-)
-
-
 def find_place(db: Session, place_id: int, *, public: bool = False, lock: bool = False) -> Place:
     statement = select(Place).options(selectinload(Place.photos)).where(Place.id == place_id)
     if public:
@@ -126,10 +120,9 @@ def list_places(db: Session, filters: PlaceFilters, *, public: bool):
         statement = statement.where(
             or_(*(column.icontains(filters.q, autoescape=True) for column in searchable))
         )
-    if filters.district is not None:
-        statement = statement.where(func.lower(Place.district) == func.lower(filters.district))
-    if filters.category is not None:
-        statement = statement.where(func.lower(Place.category) == func.lower(filters.category))
+    statement = statement.where(
+        *place_filter_conditions(district=filters.district, category=filters.category)
+    )
     statement = statement.order_by(Place.id).limit(filters.limit).offset(filters.offset)
     return {
         "items": [place_view(place, public=public) for place in db.scalars(statement)],
