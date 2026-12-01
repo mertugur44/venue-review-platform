@@ -1,41 +1,65 @@
 import { useState, type ReactNode } from 'react'
 import type { Photo, Place } from './api'
 import { Link } from './navigation'
+import './tadimetre.css'
 
-export function Rating({ value, detail = false }: { value: number; detail?: boolean }) {
-  const label = detail ? String(value).replace('.', ',') : String(value)
+export function TadimetreWordmark({ href }: { href?: string }) {
+  const text = <><span aria-hidden="true">tadi</span><span aria-hidden="true">metre</span></>
+  return href
+    ? <Link href={href} className="tadimetre-wordmark" aria-label="Tadimetre">{text}</Link>
+    : <span className="tadimetre-wordmark" role="img" aria-label="Tadimetre">{text}</span>
+}
+
+const digitSegments = [
+  'M4 1H14L16 3L14 5H4L2 3Z',
+  'M15 6L17 4L18 5V13L16 15L14 13V7Z',
+  'M15 19L17 17L18 18V26L16 28L14 26V20Z',
+  'M4 27H14L16 29L14 31H4L2 29Z',
+  'M1 18L2 17L4 19V26L2 28L0 26V19Z',
+  'M1 5L2 4L4 6V13L2 15L0 13V6Z',
+  'M4 14H14L16 16L14 18H4L2 16Z',
+]
+
+const activeSegments = ['012345', '12', '01346', '01236', '1256', '02356']
+
+function SegmentedDigit({ digit, x }: { digit: number; x: number }) {
+  return (
+    <g transform={`translate(${x} 0)`}>
+      {[...activeSegments[digit]].map((segment) => (
+        <path key={segment} d={digitSegments[Number(segment)]} />
+      ))}
+    </g>
+  )
+}
+
+function getTadimetreLevel(rating: number) {
+  return Math.floor(rating)
+}
+
+export function TadimetreScore({ value }: { value: number }) {
+  const score = value.toFixed(1)
+  const [whole, fraction] = score.split('.')
 
   return (
-    <span className="rating" role="img" aria-label={`5 üzerinden ${label} yıldız`}>
-      <RatingStars value={value} />
-      <span className="rating-value" aria-hidden="true">{label}/5</span>
+    <span className="tadimetre-score" data-level={getTadimetreLevel(value)} role="img" aria-label={`Tadimetre, 5 üzerinden ${score.replace('.', ',')}`}>
+      <span className="tadimetre-score-label" aria-hidden="true">TADİMETRE</span>
+      <span className="tadimetre-score-screen" aria-hidden="true">
+        <svg viewBox="0 0 46 32" fill="currentColor" focusable="false">
+          <SegmentedDigit digit={Number(whole)} x={0} />
+          <rect x="21" y="27" width="4" height="4" rx=".5" />
+          <SegmentedDigit digit={Number(fraction)} x={28} />
+        </svg>
+        <span className="tadimetre-score-scale">/5</span>
+      </span>
     </span>
   )
 }
 
-export function RatingStars({ value }: { value: number }) {
-  return (
-    <span className="rating-stars" aria-hidden="true">
-      {Array.from({ length: 5 }, (_, index) => {
-        const fill = value - index
-        if (fill > 0 && fill < 1) {
-          return (
-            <span key={index} className="rating-star-partial">
-              <span>☆</span>
-              <span className="rating-star-fill" style={{ clipPath: `inset(0 ${(1 - fill) * 100}% 0 0)` }}>★</span>
-            </span>
-          )
-        }
-        return <span key={index}>{fill > 0 ? '★' : '☆'}</span>
-      })}
-    </span>
-  )
-}
-
-export function PhotoFrame({ photo, eager = false, fullSizeLabel }: {
+export function PhotoFrame({ photo, eager = false, fullSizeLabel, fillBackdrop = false }: {
   photo?: Photo
   eager?: boolean
   fullSizeLabel?: string
+  fillBackdrop?: boolean
 }) {
   const [failedUrl, setFailedUrl] = useState<string>()
   const url = photo?.url
@@ -43,7 +67,7 @@ export function PhotoFrame({ photo, eager = false, fullSizeLabel }: {
 
   if (url && !unavailable) {
     const picture = (
-      <div className="photo-frame">
+      <div className={fillBackdrop ? 'photo-frame photo-frame--fill' : 'photo-frame'}>
         <img
           src={url}
           alt=""
@@ -51,6 +75,7 @@ export function PhotoFrame({ photo, eager = false, fullSizeLabel }: {
           decoding="async"
           onError={() => setFailedUrl(url)}
         />
+        {fillBackdrop && <img className="photo-frame-backdrop" src={url} alt="" aria-hidden="true" loading={eager ? 'eager' : 'lazy'} decoding="async" />}
       </div>
     )
 
@@ -73,16 +98,18 @@ export function PhotoFrame({ photo, eager = false, fullSizeLabel }: {
 export function PlaceCard({ place, from }: { place: Place; from: string }) {
   const detail = `/mekanlar/${place.id}${from}`
   const cover = place.photos.find((photo) => photo.url)
+  const review = place.short_review?.trim()
 
   return (
     <article className="place-card">
       <Link href={detail} className="card-link" aria-labelledby={`place-${place.id}`}>
-        <PhotoFrame photo={cover} />
+        <PhotoFrame photo={cover} fillBackdrop />
         <div className="card-content">
           <p className="category">{place.category}</p>
           <h3 id={`place-${place.id}`}>{place.name}</h3>
           <p className="location">{place.district} / {place.city}</p>
-          <Rating value={place.overall_rating} />
+          <TadimetreScore value={place.overall_rating} />
+          {review && <p className="card-review">{review}</p>}
         </div>
       </Link>
     </article>

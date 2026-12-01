@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { ApiError, filterLimits, getFilterOptions, getPlace, getPlaces, maxApiInteger, type Filters, type Place } from './api'
-import { PhotoGallery, PlaceCard, Rating, StatusPanel } from './components'
+import { PhotoGallery, PlaceCard, StatusPanel, TadimetreScore } from './components'
+import { PublicPhotoGallery } from './public-photo-gallery'
 import { Link, navigate } from './navigation'
 
 const pageSize = 12
@@ -157,7 +158,7 @@ export function HomePage({ search }: { search: string }) {
   const heading = useRef<HTMLHeadingElement>(null)
   const previousResultsUrl = useRef(resultsUrl)
 
-  useEffect(() => { document.title = 'Mekan Rehberi' }, [])
+  useEffect(() => { document.title = 'Tadimetre' }, [])
   useEffect(() => {
     if (previousResultsUrl.current === resultsUrl) return
 
@@ -188,7 +189,7 @@ export function DetailPage({ id }: { id: number }) {
   const { state, retry } = useRequest(load)
   const name = state.status === 'success' ? state.data.name : 'Mekan detayı'
 
-  useEffect(() => { document.title = `${name} · Mekan Rehberi` }, [name])
+  useEffect(() => { document.title = `${name} · Tadimetre` }, [name])
 
   if (state.status === 'loading') return <StatusPanel>Mekan yükleniyor…</StatusPanel>
   if (state.status === 'error') {
@@ -201,36 +202,53 @@ export function DetailPage({ id }: { id: number }) {
     )
   }
 
-  return <PlaceDetail place={state.data} />
+  const place = state.data
+  return (
+    <PlaceDetail
+      place={place}
+      rating={<TadimetreScore value={place.overall_rating} />}
+      gallery={<PublicPhotoGallery photos={place.photos} />}
+    />
+  )
 }
 
-type DetailFields = 'city' | 'address' | 'overall_rating' | 'last_visit_date'
-type DetailData = Omit<Place, DetailFields> & { [Key in DetailFields]: Place[Key] | null }
+type DetailData = Pick<Place, 'category' | 'name' | 'district' | 'updated_at' | 'created_at' | 'photos' | 'short_review'> & {
+  city: Place['city'] | null
+  last_visit_date: Place['last_visit_date'] | null
+}
 
-export function PlaceDetail({ place }: { place: DetailData }) {
+export function PlaceDetail({ place, gallery, rating, titleAside }: {
+  place: DetailData
+  gallery?: ReactNode
+  rating?: ReactNode
+  titleAside?: ReactNode
+}) {
   return (
     <article className="detail">
       <header className="detail-header">
-        <p className="category">{place.category}</p>
-        <div className="detail-title">
-          <h1 id="page-title">{place.name}</h1>
-          {place.overall_rating !== null && <Rating value={place.overall_rating} detail />}
+        <div className="detail-info">
+          <p className="category">{place.category}</p>
+          <div className="detail-title">
+            <h1 id="page-title">{place.name}</h1>
+            {titleAside}
+          </div>
+          <p className="location">{place.city === null ? place.district : `${place.district} / ${place.city}`}</p>
+          <dl className="dates">
+            {place.last_visit_date && <div>
+              <dt>Son ziyaret</dt>
+              <dd><time dateTime={place.last_visit_date}>{visitDateFormat.format(new Date(place.last_visit_date))}</time></dd>
+            </div>}
+            {place.updated_at !== place.created_at && (
+              <div>
+                <dt>Son güncelleme</dt>
+                <dd><time dateTime={place.updated_at}>{updateDateFormat.format(new Date(place.updated_at))}</time></dd>
+              </div>
+            )}
+          </dl>
         </div>
-        <p className="location">{place.city === null ? place.district : `${place.district} / ${place.city}`}</p>
-        <dl className="dates">
-          {place.last_visit_date && <div>
-            <dt>Son ziyaret</dt>
-            <dd><time dateTime={place.last_visit_date}>{visitDateFormat.format(new Date(place.last_visit_date))}</time></dd>
-          </div>}
-          {place.updated_at !== place.created_at && (
-            <div>
-              <dt>Son güncelleme</dt>
-              <dd><time dateTime={place.updated_at}>{updateDateFormat.format(new Date(place.updated_at))}</time></dd>
-            </div>
-          )}
-        </dl>
+        {rating}
       </header>
-      <PhotoGallery photos={place.photos} />
+      {gallery ?? <PhotoGallery photos={place.photos} />}
       {place.short_review && (
         <section className="review" aria-labelledby="review-title">
           <h2 id="review-title">Kısa yorum</h2>

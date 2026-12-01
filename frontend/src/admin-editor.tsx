@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
 import { adminError, saveAdminPlace, type AdminPlace, type PlaceStatus } from './admin-api'
 import type { Photo } from './api'
-import { PhotoFrame, RatingStars } from './components'
+import { PhotoFrame, TadimetreScore } from './components'
 import { Link, navigate } from './navigation'
 
 type GalleryEntry = { photo: Photo } | { file: File; id: number }
@@ -126,14 +126,7 @@ export function AdminEditor({ place }: { place?: AdminPlace }) {
                 <option value="" disabled>Puan seçin</option>
                 {scores.map((score) => <option key={score} value={score}>{scoreLabel(score)}</option>)}
               </select>
-              <div className="admin-star-picker" aria-hidden="true">
-                <RatingStars value={rating} />
-                <div className="admin-star-targets">
-                  {scores.map((score) => (
-                    <span key={score} title={scoreLabel(score)} onClick={() => { if (!busy) setRating(score) }} />
-                  ))}
-                </div>
-              </div>
+              {rating > 0 && <TadimetreScore value={rating} />}
             </div>
           </div>
           <div className="admin-field">
