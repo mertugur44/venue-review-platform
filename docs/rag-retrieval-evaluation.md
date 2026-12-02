@@ -153,3 +153,17 @@ Ağırlıkları sonuçları görmeden kaydet. Sonra kalite ve gecikme arasında 
 3. Mekan kimliklerini, 0/1/2 puanları, gerçek alıntıları, nedenleri, kaynak parmak izlerini ve son answerability etiketlerini doldur. Paraphrase çiftlerini ve ters niyetli A04/E03 kontrolünü birlikte gözden geçir.
 4. Final 30 sorgu ve eşik ayarı için kullanılacak bağımsız geliştirme örneklerini ayrı sabitle. Her çıktı korpus sürümü, model revision, precision ve çalışma koşuluyla ilişkilendirilsin.
 5. Aynı korpusla dört modelin koşusunu yap. Etiketli sorgu başına sonuç, grup metrikleri, kaynak ölçümleri ve karar matrisini birlikte sakla. Üretim seçimi, bu sonuçlar tamamlandığında yapılır.
+
+## Yerel benchmark komutu
+
+`backend` dizininde embedding ortamından çalıştır. Adayların ağırlıkları önceden Hugging Face önbelleğinde bulunmalı. Komut inference sırasında çevrimdışı çalışır. RSS ölçümü için benchmark ortamında `psutil` gerekir.
+
+```powershell
+python -m benchmarks.rag_embeddings --device cuda --fixture <snapshot.json> --output <results.json>
+```
+
+`POSTGRES_*` değişkenleri Alembic ile hazırlanmış ayrı bir `venue_embedding_benchmark` veritabanını göstermeli. Komut her çalıştırmada geçici bir şema oluşturur ve sonunda kaldırır. CPU referansı için aynı girdilerle `--device cpu` kullan.
+
+Snapshot JSON dosyasında `provenance`, `venues` ve `grades` alanları bulunur. Her mekanın `id`, `name`, `district` ve `category` alanları ile varsa `short_review` metni ve `reviews` metin dizisi verilir. `grades`, 30 sorgu kimliğini ilgili mekan kimliği ve 0–2 puan sözlüklerine eşler. Yazılmamış mekan puanları 0 kabul edilir. Güçlü kanıtı bulunmayan sorgunun sonuçları kanıtsız sorgu olarak raporlanır.
+
+Ölçüm her aday için bir yeni süreç, 10 ısınma sorgusu ve varsayılan 10 tur kullanır. İlk sorgu süresi indeksleme sonrasında ölçülür. Ayrı eşik geliştirme verisi olmadan ham sonuç dönme oranı ve en iyi mesafeler raporlanır. Kalibre FPR bu koşuda boş kalır. Pilot veya sentetik snapshot üretim modeli seçimi için tek başına yeterli kanıt sağlamaz.
