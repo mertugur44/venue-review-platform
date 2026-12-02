@@ -1,0 +1,121 @@
+import re
+from dataclasses import dataclass
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.assistant.schemas import AppliedFilter, ChatRequest, FilterType
+from app.models import Place
+from app.place_queries import public_fields
+
+
+FILTERS: tuple[tuple[FilterType, str], ...] = (("district", "İlçe"), ("category", "Kategori"))
+REFERENCE = re.compile(
+    r"\b(?:bunlar(?:dan|ın|ı|a)?|onlar(?:dan|ın)?|bu (?:iki |üç )?(?:mekan|yer)(?:lar|ler)?(?:dan|den|ın|in)?"
+    r"|(?:ilk|önceki|ikinci|üçüncü|son) (?:mekan|yer))\b"
+)
+CONTINUATION = re.compile(r"^(?:peki\b|ya (?:daha|bir de)\b)")
+EXPLICIT = re.compile(r"\b(ilçe|kategori)\s*[:=]\s*([^,;?!\n]*)")
+FILLER = re.compile(
+    r"\b(?:mekan(?:ları?|ı)?|yer(?:leri?|i)?|öner(?:i|ir misin)?|göster(?:ir misin)?|listele|"
+    r"arıyorum|istiyorum|var mı|bulabilir misin|hangisi|hangileri|daha iyi|peki|bir|ve|ile)\b"
+)
+
+
+def _fold(value: str) -> str:
+    return value.translate(str.maketrans("Iİ", "ıi")).lower()
+
+
+class InvalidFilter(ValueError):
+    pass
+
+
+@dataclass(frozen=True)
+class SearchContext:
+    query: str
+    district: str | None
+    category: str | None
+    place_ids: list[int] | None
+    clarification: str | None = None
+
+    @property
+    def scope(self):
+        return {"district": self.district, "category": self.category, "place_ids": self.place_ids}
+
+    @property
+    def applied_filters(self) -> list[AppliedFilter]:
+        result = []
+        for kind, label in FILTERS:
+            value = getattr(self, kind)
+            if value is not None:
+                result.append(AppliedFilter(type=kind, label=label, value=value))
+        return result
+
+
+def _catalogue(db: Session, kind: FilterType) -> dict[str, str]:
+    column = getattr(Place, kind)
+    values = db.scalars(select(column).where(*public_fields).distinct().order_by(column))
+    return {_fold(value): value for value in values if value.strip()}
+
+
+def resolve_context(db: Session, request: ChatRequest) -> SearchContext:
+    normalized = _fold(request.message)
+    reference = bool(REFERENCE.search(normalized))
+    previous = request.history[-1] if request.history and (reference or CONTINUATION.match(normalized)) else None
+    ids = previous.venue_ids if reference and previous else None
+    if reference and not ids:
+        return SearchContext("", None, None, ids, "Hangi mekanları karşılaştırmak istediğini belirtir misin?")
+
+    spans = [match.span() for match in REFERENCE.finditer(normalized)]
+    explicit = {}
+    for match in EXPLICIT.finditer(normalized):
+        kind = "district" if match[1] == "ilçe" else "category"
+        explicit.setdefault(kind, set()).add(match[2].strip())
+        spans.append(match.span())
+    # Named clauses have their own value parsing. Mask them before matching free text.
+    masked = list(normalized)
+    for start, end in spans:
+        masked[start:end] = " " * (end - start)
+    free_text = "".join(masked)
+    values = {}
+    stated_filter = False
+    for kind, label in FILTERS:
+        catalogue = _catalogue(db, kind)
+        remove = re.search(rf"\b{_fold(label)}\s+(?:fark etmez|önemli değil|filtresini kaldır)\b", free_text)
+        if remove:
+            spans.append(remove.span())
+            values[kind] = None
+            continue
+        named = explicit.get(kind, set())
+        if named - catalogue.keys():
+            raise InvalidFilter(f"{label} filtresi için geçerli bir değer belirtir misin?")
+        matches = set(named)
+        suffix = (
+            r"(?:['’]?(?:[dt][ae](?:n|ki)?|y[ae]))?"
+            if kind == "district" else r"(?:ler[i]?|lar[ı]?|[dt][ae](?:n|ki)?)?"
+        )
+        # Prefer the longest catalogue term at any given position.
+        options = "|".join(re.escape(value) for value in sorted(catalogue, key=lambda v: (-len(v), v)))
+        if options:
+            for match in re.finditer(rf"(?<!\w)({options}){suffix}(?!\w)", free_text):
+                matches.add(match[1])
+                spans.append(match.span())
+        if len(matches) > 1:
+            return SearchContext("", None, None, ids, f"Hangi {_fold(label)} için arama yapmamı istersin?")
+        stated_filter = stated_filter or bool(matches)
+        prior_value = getattr(previous.filters, kind) if previous else None
+        values[kind] = catalogue[next(iter(matches))] if matches else (
+            catalogue.get(_fold(prior_value), prior_value) if prior_value else None
+        )
+
+    message = list(request.message)
+    for start, end in spans:
+        message[start:end] = " " * (end - start)
+    query = re.sub(r"\s+", " ", "".join(message)).strip(" ,;:.?!")
+    residual = FILLER.sub("", REFERENCE.sub("", _fold(query)))
+    if not re.search(r"\w", residual):
+        if reference and not stated_filter:
+            return SearchContext("", **values, place_ids=ids, clarification="Mekanları hangi açıdan karşılaştırayım?")
+        if any(value is not None for value in values.values()):
+            query = ""
+    return SearchContext(query, **values, place_ids=ids)

@@ -1,4 +1,6 @@
-# Mekan Asistanı API sözleşmesi taslağı
+# Mekan Asistanı API sözleşmesi
+
+Backend şu anda retrieval katmanını çalıştırır. Kaynak bulunduğunda `retrieval_only` döner. `success` yerel LLM aşaması için ayrılmıştır. Bu sürüm aynı anda süreç başına bir model işi kabul eder. IP bazlı istek sınırı dağıtımda ters proxy üzerinden uygulanabilir.
 
 V1 için **`POST /api/v1/assistant/chat`** yeterli. Bir çağrı bir kullanıcı mesajını işler ve tek JSON yanıtı döndürür. Widget konuşmayı sekme oturumunda tutar. Backend her istekte gönderilen sınırlı bağlamı okur, önceki sonuçlarla ilgili referansları güncel public veriye karşı çözer ve yalnızca doğrulanmış kaynaklardan yanıt oluşturur.
 
@@ -154,6 +156,8 @@ Non-2xx hata gövdesinde yalnızca `status: error` ve `error: {code, message}` b
 | `source_type`, `snippet` | `short_review` veya `historical_review`. `snippet` canlı kaynakta birebir geçen, 1–320 karakterlik alıntıdır. Kesit, cümlenin anlamını değiştiren olumsuzluk veya koşulu düşürmemeli. |
 
 V1’de mekan başına bir kart, cevap başına en fazla **3 farklı mekan**. Aynı mekanda birden çok parça varsa o yanıtın gerekçesini en açık destekleyen kesit seçilir. Tek alıntının desteklemediği iddialar yanıta eklenmez. `sources` sırası, öneri sırasıdır. Model sayı dizilerini, teknik cosine skorunu, iç review/chunk kimliğini ve ham top-k listesini public yanıta koymaya gerek yoktur.
+
+Bu sürüm 320 karakteri aşan parçaları eler. Semantik aramada daha düşük cosine mesafesi daha yakın eşleşmedir. Varsayılan üst sınır `0.48` değeridir ve `RAG_ASSISTANT_MAX_DISTANCE` ile değiştirilebilir. En yakın iki farklı mekanın mesafesi arasında `0.04` fark yoksa sistem `insufficient_evidence` döner. Bu fark, ikinci mekan üst sınırın hemen dışında kalsa da kontrol edilir. Semantik arama en fazla bir kart döndürür. Yalnızca SQL filtresi içeren istekler en fazla üç kart döndürebilir. Model değiştiğinde eşiği etiketli geliştirme verisiyle yeniden belirlemek gerekir.
 
 Backend önce public aday kartlarını ve izinli kaynak kesitlerini hazırlar. Yerel LLM’den iç kullanım için mekan ID’leri ve bunlara bağlı kanıt seçimi alınır. Sonuç, sadece bu aday ID’leri ve doğrulanmış birebir alıntılarla sınırlıdır. Kullanıcıya görünen mekan adları, bağlantılar, puanlar ve olgusal gerekçeler backend’in doğruladığı kartlardan biçimlendirilir. Serbest LLM metni doğrudan yayınlanmaz. Her öneri adı, dönen kart listesinde bulunur. Yetersiz kanıtlı adaylar, sayı tamamlamak için eklenmez. Bu yapı, frontend’in yanıtı ayrıştırıp kaynak eşleştirmesini gerektirmez.
 

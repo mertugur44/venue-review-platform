@@ -6,6 +6,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
+from app.assistant.router import router as assistant_router
 from app.auth import session_router
 from app.places import admin_router, public_router
 
@@ -18,6 +19,7 @@ app = FastAPI(title="Mekan Değerlendirme API", version="0.1.0")
 app.include_router(public_router)
 app.include_router(admin_router)
 app.include_router(session_router)
+app.include_router(assistant_router)
 
 
 @app.exception_handler(RequestValidationError)

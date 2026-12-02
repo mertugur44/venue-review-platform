@@ -1,3 +1,5 @@
+from collections.abc import Sequence
+
 from sqlalchemy.orm import Session
 
 from app.rag.embeddings import EmbeddingProvider, validate_dimensions
@@ -13,6 +15,9 @@ def semantic_search(
     category: str | None = None,
     limit: int = 20,
     max_distance: float | None = None,
+    place_ids: Sequence[int] | None = None,
+    distinct_places: bool = False,
+    max_content_length: int | None = None,
 ) -> list[SemanticHit]:
     query = query.strip()
     if not query:
@@ -30,4 +35,7 @@ def semantic_search(
         category=category.strip() if category is not None else None,
         limit=limit,
         max_distance=max_distance,
+        place_ids=place_ids,
+        distinct_places=distinct_places,
+        max_content_length=max_content_length,
     )

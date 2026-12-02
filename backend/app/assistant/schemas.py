@@ -1,0 +1,106 @@
+from typing import Annotated, Literal
+
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints, field_validator
+from pydantic.json_schema import SkipJsonSchema
+
+
+def _message_without_nul(value: str) -> str:
+    if "\x00" in value:
+        raise ValueError("Invalid message character")
+    return value
+
+
+MessageText = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500),
+    AfterValidator(_message_without_nul),
+]
+DistrictText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
+CategoryText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+VenueId = Annotated[int, Field(ge=1, le=2_147_483_647)]
+FilterType = Literal["district", "category"]
+MAX_SOURCES = 3
+MAX_SNIPPET_LENGTH = 320
+
+
+class RequestModel(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+
+class HistoryFilters(RequestModel):
+    district: DistrictText | SkipJsonSchema[None] = None
+    category: CategoryText | SkipJsonSchema[None] = None
+
+    @field_validator("district", "category")
+    @classmethod
+    def reject_null(cls, value):
+        if value is None:
+            raise ValueError("Omit unused filters")
+        if any(ord(char) < 32 or ord(char) == 127 for char in value):
+            raise ValueError("Invalid filter characters")
+        return value
+
+
+class HistoryTurn(RequestModel):
+    user_message: MessageText
+    filters: HistoryFilters = Field(default_factory=HistoryFilters)
+    venue_ids: list[VenueId] = Field(default_factory=list, max_length=MAX_SOURCES)
+
+    @field_validator("venue_ids")
+    @classmethod
+    def unique_ids(cls, values):
+        if len(values) != len(set(values)):
+            raise ValueError("Venue IDs must be unique")
+        return values
+
+
+class ChatRequest(RequestModel):
+    message: MessageText
+    history: list[HistoryTurn] = Field(default_factory=list, max_length=3)
+
+
+class AppliedFilter(BaseModel):
+    type: FilterType
+    label: Literal["İlçe", "Kategori"]
+    value: str
+
+
+class SourceCard(BaseModel):
+    venue_id: VenueId
+    name: str
+    url: str
+    rating: float
+    category: str
+    district: str
+    cover_photo_url: str | None
+    source_type: Literal["short_review", "historical_review"]
+    snippet: Annotated[str, Field(min_length=1, max_length=MAX_SNIPPET_LENGTH)]
+
+
+class Result(BaseModel):
+    answer: Annotated[str, Field(min_length=1, max_length=1200)]
+    applied_filters: list[AppliedFilter] = Field(max_length=2)
+
+
+class Retrieved(Result):
+    status: Literal["retrieval_only"]
+    sources: list[SourceCard] = Field(min_length=1, max_length=MAX_SOURCES)
+
+
+class NoEvidence(Result):
+    status: Literal["insufficient_evidence", "no_matching_venue"]
+    sources: list[SourceCard] = Field(default_factory=list, max_length=0)
+
+
+ChatResult = Annotated[Retrieved | NoEvidence, Field(discriminator="status")]
+
+
+class ChatError(BaseModel):
+    code: Literal[
+        "validation_error", "payload_too_large", "unsupported_media_type", "assistant_unavailable", "internal_error",
+    ]
+    message: str
+
+
+class ChatErrorResponse(BaseModel):
+    status: Literal["error"] = "error"
+    error: ChatError

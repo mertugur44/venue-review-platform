@@ -1,9 +1,10 @@
 from collections.abc import Sequence
 from dataclasses import dataclass
+from decimal import Decimal
 from hashlib import sha256
 
 from pgvector import Vector
-from sqlalchemy import and_, case, func, literal_column, select
+from sqlalchemy import and_, case, func, literal, literal_column, select, union_all
 from sqlalchemy.orm import Session
 
 from app.models import Place, Review, ReviewChunk, Visit
@@ -12,18 +13,62 @@ from app.rag.embeddings import normalize_embedding, validate_dimensions
 
 
 @dataclass(frozen=True, slots=True)
-class SemanticHit:
-    chunk_id: int
-    review_id: int | None
+class PlaceEvidence:
     source_field: str
     place_id: int
     place_name: str
     content: str
-    cosine_distance: float
+    district: str
+    category: str
+    rating: Decimal
 
     @property
     def place_url(self) -> str:
         return f"/mekanlar/{self.place_id}"
+
+
+@dataclass(frozen=True, slots=True)
+class SemanticHit(PlaceEvidence):
+    chunk_id: int
+    review_id: int | None
+    cosine_distance: float
+
+
+def _place_evidence_columns():
+    return (
+        Place.id.label("place_id"),
+        Place.name.label("place_name"),
+        Place.district,
+        Place.category,
+        Place.overall_rating.label("rating"),
+    )
+
+
+def live_place_sources(
+    db: Session, *, district: str | None, category: str | None,
+    place_ids: Sequence[int] | None, limit: int, max_content_length: int,
+) -> list[PlaceEvidence]:
+    """Read complete, current excerpts for a request with only structured criteria."""
+    filters = (*public_fields, *place_filter_conditions(
+        district=district, category=category, place_ids=place_ids,
+    ))
+    current = select(
+        *_place_evidence_columns(), literal("short_review").label("source_field"),
+        Place.short_review.label("content"), literal(0).label("source_id"),
+    ).where(*filters)
+    historical = select(
+        *_place_evidence_columns(), literal("body").label("source_field"),
+        Review.body.label("content"), Review.id.label("source_id"),
+    ).select_from(Place).join(Visit).join(Review).where(*filters)
+    sources = union_all(current, historical).subquery()
+    columns = [column for column in sources.c if column.key != "source_id"]
+    statement = (
+        select(*columns).distinct(sources.c.place_id)
+        .where(sources.c.content.op("~")("[^[:space:]]"), func.char_length(sources.c.content) <= max_content_length)
+        .order_by(sources.c.place_id, sources.c.source_id.desc().nulls_last())
+        .limit(limit)
+    )
+    return [PlaceEvidence(**row) for row in db.execute(statement).mappings()]
 
 
 def source_fingerprint(source_text: str) -> bytes:
@@ -62,6 +107,9 @@ def search_chunks(
     category: str | None = None,
     limit: int = 20,
     max_distance: float | None = None,
+    place_ids: Sequence[int] | None = None,
+    distinct_places: bool = False,
+    max_content_length: int | None = None,
 ) -> list[SemanticHit]:
     if not model_id.strip():
         raise ValueError("Embedding model ID is required")
@@ -91,13 +139,15 @@ def search_chunks(
             normalized.cosine_distance(vector),
         ),
     ).label("cosine_distance")
+    content_filters = [ReviewChunk.content.op("~")("[^[:space:]]")]
+    if max_content_length is not None:
+        content_filters.append(func.char_length(ReviewChunk.content) <= max_content_length)
     candidates = (
         select(
             ReviewChunk.id.label("chunk_id"),
             ReviewChunk.review_id,
             func.coalesce(ReviewChunk.source_field, "body").label("source_field"),
-            Place.id.label("place_id"),
-            Place.name.label("place_name"),
+            *_place_evidence_columns(),
             ReviewChunk.content,
             distance,
         )
@@ -107,19 +157,22 @@ def search_chunks(
         .join(Place, Place.id == func.coalesce(ReviewChunk.place_id, Visit.place_id))
         .where(
             *public_fields,
-            *place_filter_conditions(district=district, category=category),
+            *place_filter_conditions(district=district, category=category, place_ids=place_ids),
             same_model,
-            ReviewChunk.content.op("~")("[^[:space:]]"),
+            *content_filters,
             ReviewChunk.source_fingerprint == live_fingerprint,
             func.strpos(source, ReviewChunk.content) > 0,
         )
         .subquery()
     )
     rank = candidates.c.cosine_distance
-    statement = (
-        select(candidates)
-        .where(rank.between(0, 2 if max_distance is None else max_distance))
-        .order_by(rank, candidates.c.chunk_id)
-        .limit(limit)
-    )
+    statement = select(candidates).where(rank.between(0, 2 if max_distance is None else max_distance))
+    if distinct_places:
+        best = statement.distinct(candidates.c.place_id).order_by(
+            candidates.c.place_id, rank, candidates.c.chunk_id,
+        ).subquery()
+        statement = select(best).order_by(best.c.cosine_distance, best.c.chunk_id)
+    else:
+        statement = statement.order_by(rank, candidates.c.chunk_id)
+    statement = statement.limit(limit)
     return [SemanticHit(**row) for row in db.execute(statement).mappings()]

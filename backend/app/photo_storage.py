@@ -20,6 +20,10 @@ def is_managed(key: str | None) -> bool:
     return bool(key and MANAGED_KEY.fullmatch(key))
 
 
+def managed_photo_url(prefix: str, place_id: int, photo_id: int) -> str:
+    return f"{prefix}/{place_id}/photos/{photo_id}"
+
+
 class LocalPhotoStorage:
     def __init__(self) -> None:
         self.root = Path(os.getenv("PHOTO_STORAGE_DIR", ".local-photos"))

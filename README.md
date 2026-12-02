@@ -55,6 +55,10 @@ Komutları AI ortamının Python’uyla çalıştırın. Eksik bağımlılıklar
 
 İsteğe bağlı `--place <id>` yalnızca o mekanı ve tarihsel yorumlarını tarar. CLI aynı kaynak ve model için geçerli parçaları yeniden kullanır. Yeni embedding hazırlanıp canlı kaynak tekrar doğrulandıktan sonra eski parçaları değiştirir. Kaynak boşaldığında eski parçaları temizler. Hata veya eşzamanlı değişiklik varsa komut sıfırdan farklı kod döndürür ve tekrar çalıştırılabilir. Model değişikliğinde her parça için tek vektör saklandığı için tam backfill’i semantik arama kapalıyken çalıştırın.
 
+### Mekan Asistanı
+
+Backfill’den sonra aynı AI ortamı, model ayarları ve PostgreSQL bağlantısıyla `backend` dizininden `python -m uvicorn app.main:app --port 8001` çalıştırın. `POST /api/v1/assistant/chat` ilk semantic istekte önbellekteki yerel modeli yükler. Standart backend Docker imajı embedding bağımlılıklarını içermez. Yerel model kullanılamadığında semantic istekler 503 döner. [Mekan Asistanı API sözleşmesi](docs/assistant-api-contract.md)
+
 ## Kontroller
 
 Çalışan Compose ortamında backend testi ve şema kontrolü için depo kökünde çalıştırın.

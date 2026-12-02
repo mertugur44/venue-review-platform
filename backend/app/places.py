@@ -18,7 +18,7 @@ from starlette.formparsers import MultiPartException
 from app.auth import require_admin
 from app.db import get_db
 from app.models import Photo, Place
-from app.photo_storage import LocalPhotoStorage, is_managed
+from app.photo_storage import LocalPhotoStorage, is_managed, managed_photo_url
 from app.place_queries import place_filter_conditions, public_fields, publication_fields
 from app.schemas import (
     AdminPlaceResponse,
@@ -105,7 +105,7 @@ def place_view(place: Place, *, public: bool):
     prefix = public_router.prefix if public else admin_router.prefix
     for photo, output in zip(place.photos, view.photos, strict=True):
         if is_managed(photo.storage_key):
-            output.url = f"{prefix}/{place.id}/photos/{photo.id}"
+            output.url = managed_photo_url(prefix, place.id, photo.id)
     return view
 
 
