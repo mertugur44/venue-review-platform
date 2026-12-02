@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException
 
 from app.assistant.context import InvalidFilter
+from app.assistant.generation import GenerationLoader, get_generation_loader
 from app.assistant.schemas import ChatError, ChatErrorResponse, ChatRequest, ChatResult
 from app.assistant.service import AssistantUnavailable, EmbeddingLoader, get_embedding_loader, respond
 from app.db import get_db
@@ -85,5 +86,6 @@ def chat(
     body: ChatRequest,
     db: Annotated[Session, Depends(get_db)],
     loader: Annotated[EmbeddingLoader, Depends(get_embedding_loader)],
+    generation_loader: Annotated[GenerationLoader, Depends(get_generation_loader)],
 ) -> ChatResult:
-    return respond(db, body, loader)
+    return respond(db, body, loader, generation_loader)

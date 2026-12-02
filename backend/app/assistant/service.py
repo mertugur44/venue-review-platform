@@ -10,6 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.assistant.context import SearchContext, resolve_context
+from app.assistant.generation import GenerationLoader, generate_plan, render_answer
 from app.assistant.schemas import (
     MAX_SNIPPET_LENGTH, MAX_SOURCES, ChatRequest, ChatResult, NoEvidence, Retrieved, SourceCard,
 )
@@ -19,7 +20,7 @@ from app.place_queries import place_filter_conditions, public_fields
 from app.places import public_router
 from app.rag.embeddings import EmbeddingProvider
 from app.rag.local_embeddings import LocalEmbeddingProvider
-from app.rag.repository import live_place_sources
+from app.rag.repository import live_place_sources, revalidate_place_sources
 from app.rag.service import semantic_search
 from app.schemas import PhotoUrl
 
@@ -108,7 +109,9 @@ def _no_matching(context: SearchContext) -> NoEvidence:
     )
 
 
-def respond(db: Session, request: ChatRequest, loader: EmbeddingLoader) -> ChatResult:
+def respond(
+    db: Session, request: ChatRequest, loader: EmbeddingLoader, generation_loader: GenerationLoader,
+) -> ChatResult:
     context = resolve_context(db, request)
     if context.clarification:
         return NoEvidence(status="insufficient_evidence", answer=context.clarification, applied_filters=[])
@@ -122,6 +125,18 @@ def respond(db: Session, request: ChatRequest, loader: EmbeddingLoader) -> ChatR
         evidence = live_place_sources(
             db, **context.scope, limit=MAX_SOURCES, max_content_length=MAX_SNIPPET_LENGTH,
         )
+    plan = None
+    if evidence:
+        try:
+            settings = generation_loader()
+        except Exception as exc:
+            logger.warning("Assistant generation unavailable kind=%s", type(exc).__name__)
+            settings = None
+        if settings is not None:
+            # Do not hold the retrieval transaction open during generation.
+            db.rollback()
+            plan = generate_plan(settings, request.message, evidence)
+            evidence = revalidate_place_sources(db, evidence, district=context.district, category=context.category)
     if not evidence:
         if not _has_candidates(db, context):
             return _no_matching(context)
@@ -129,9 +144,17 @@ def respond(db: Session, request: ChatRequest, loader: EmbeddingLoader) -> ChatR
             status="insufficient_evidence", answer="Sorun için yeterli değerlendirme bulamadım.",
             applied_filters=context.applied_filters,
         )
+    answer = None
+    if plan is not None:
+        selected = [item for item in evidence if item.place_id in plan.venue_ids]
+        if len(selected) == len(plan.venue_ids):
+            answer = render_answer(plan, selected)
+            if answer is not None:
+                evidence = selected
     covers = _cover_photos(db, [item.place_id for item in evidence])
     return Retrieved(
-        status="retrieval_only", answer="Soruna yakın bulduğum değerlendirmeleri aşağıda görebilirsin.",
+        status="success" if answer else "retrieval_only",
+        answer=answer or "Soruna yakın bulduğum değerlendirmeleri aşağıda görebilirsin.",
         applied_filters=context.applied_filters,
         sources=[
             SourceCard(

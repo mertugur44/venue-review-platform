@@ -20,6 +20,10 @@ FILLER = re.compile(
     r"\b(?:mekan(?:ları?|ı)?|yer(?:leri?|i)?|öner(?:i|ir misin)?|göster(?:ir misin)?|listele|"
     r"arıyorum|istiyorum|var mı|bulabilir misin|hangisi|hangileri|daha iyi|peki|bir|ve|ile)\b"
 )
+GENERIC_VENUE_TAIL = re.compile(
+    r"\s+(?:(?:olan|bulunan|sunan)\s+)?bir\s+(?:yer|mek[aâ]n)(?:\s+(?:arıyorum|istiyorum|var mı))?$",
+    re.IGNORECASE,
+)
 
 
 def _fold(value: str) -> str:
@@ -118,4 +122,6 @@ def resolve_context(db: Session, request: ChatRequest) -> SearchContext:
             return SearchContext("", **values, place_ids=ids, clarification="Mekanları hangi açıdan karşılaştırayım?")
         if any(value is not None for value in values.values()):
             query = ""
+    # Generic venue wording can dominate similarity without describing any requested feature.
+    query = GENERIC_VENUE_TAIL.sub("", query).rstrip(" ,;:.?!")
     return SearchContext(query, **values, place_ids=ids)

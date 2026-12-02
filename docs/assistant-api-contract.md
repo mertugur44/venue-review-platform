@@ -1,6 +1,6 @@
 # Mekan Asistanı API sözleşmesi
 
-Backend şu anda retrieval katmanını çalıştırır. Kaynak bulunduğunda `retrieval_only` döner. `success` yerel LLM aşaması için ayrılmıştır. Bu sürüm aynı anda süreç başına bir model işi kabul eder. IP bazlı istek sınırı dağıtımda ters proxy üzerinden uygulanabilir.
+Doğrulanmış kaynaklar ve geçerli bir yerel model planı olduğunda backend `success` döner. Üretim kapalıysa veya plan kullanılamıyorsa doğrulanmış kartlar `retrieval_only` olarak döner. Backend süreç başına bir generation işi kabul eder. IP bazlı istek sınırı dağıtımda ters proxy üzerinden uygulanabilir.
 
 V1 için **`POST /api/v1/assistant/chat`** yeterli. Bir çağrı bir kullanıcı mesajını işler ve tek JSON yanıtı döndürür. Widget konuşmayı sekme oturumunda tutar. Backend her istekte gönderilen sınırlı bağlamı okur, önceki sonuçlarla ilgili referansları güncel public veriye karşı çözer ve yalnızca doğrulanmış kaynaklardan yanıt oluşturur.
 
@@ -68,7 +68,7 @@ LLM kullanılamadığı halde onaylanmış kartlar varsa `retrieval_only` döner
 ```json
 {
   "status": "success",
-  "answer": "Çalışmak için Kıyı Kahve’yi öne çıkarırım. Değerlendirmemde “Laptopla iki saat rahatça çalıştım.” diye not etmişim.",
+  "answer": "Soruna yakın bulduğum değerlendirme aşağıda.\nKıyı Kahve — “Laptopla iki saat rahatça çalıştım.”",
   "applied_filters": [{"type": "district", "label": "İlçe", "value": "Kadıköy"}],
   "sources": [
     {
@@ -157,9 +157,9 @@ Non-2xx hata gövdesinde yalnızca `status: error` ve `error: {code, message}` b
 
 V1’de mekan başına bir kart, cevap başına en fazla **3 farklı mekan**. Aynı mekanda birden çok parça varsa o yanıtın gerekçesini en açık destekleyen kesit seçilir. Tek alıntının desteklemediği iddialar yanıta eklenmez. `sources` sırası, öneri sırasıdır. Model sayı dizilerini, teknik cosine skorunu, iç review/chunk kimliğini ve ham top-k listesini public yanıta koymaya gerek yoktur.
 
-Bu sürüm 320 karakteri aşan parçaları eler. Semantik aramada daha düşük cosine mesafesi daha yakın eşleşmedir. Varsayılan üst sınır `0.48` değeridir ve `RAG_ASSISTANT_MAX_DISTANCE` ile değiştirilebilir. En yakın iki farklı mekanın mesafesi arasında `0.04` fark yoksa sistem `insufficient_evidence` döner. Bu fark, ikinci mekan üst sınırın hemen dışında kalsa da kontrol edilir. Semantik arama en fazla bir kart döndürür. Yalnızca SQL filtresi içeren istekler en fazla üç kart döndürebilir. Model değiştiğinde eşiği etiketli geliştirme verisiyle yeniden belirlemek gerekir.
+Sorgu vektörü hazırlanırken “olan bir yer” gibi genel son ifadeler çıkarılır. Model yanıtı için kullanıcı sorusu özgün haliyle kullanılır. Bu sürüm 320 karakteri aşan parçaları eler. Semantik aramada daha düşük cosine mesafesi daha yakın eşleşmedir. Varsayılan üst sınır `0.48` değeridir ve `RAG_ASSISTANT_MAX_DISTANCE` ile değiştirilebilir. En yakın iki farklı mekanın mesafesi arasında `0.04` fark yoksa sistem `insufficient_evidence` döner. Bu fark, ikinci mekan üst sınırın hemen dışında kalsa da kontrol edilir. Semantik arama en fazla bir kart döndürür. Yalnızca SQL filtresi içeren istekler en fazla üç kart döndürebilir. Model değiştiğinde eşiği etiketli geliştirme verisiyle yeniden belirlemek gerekir.
 
-Backend önce public aday kartlarını ve izinli kaynak kesitlerini hazırlar. Yerel LLM’den iç kullanım için mekan ID’leri ve bunlara bağlı kanıt seçimi alınır. Sonuç, sadece bu aday ID’leri ve doğrulanmış birebir alıntılarla sınırlıdır. Kullanıcıya görünen mekan adları, bağlantılar, puanlar ve olgusal gerekçeler backend’in doğruladığı kartlardan biçimlendirilir. Serbest LLM metni doğrudan yayınlanmaz. Her öneri adı, dönen kart listesinde bulunur. Yetersiz kanıtlı adaylar, sayı tamamlamak için eklenmez. Bu yapı, frontend’in yanıtı ayrıştırıp kaynak eşleştirmesini gerektirmez.
+Backend, kullanıcı sorusunu ve retrieval’ın doğruladığı kimlik ile alıntıları ayrı veri alanlarında yerel modele iletir. Model bir JSON planıyla mekan kimliklerini ve iki sabit anlatım biçiminden birini seçer. Backend izinli kimlikleri ve plan şemasını doğrular. Yanıt metnini güncel mekan adları ve birebir alıntılarla oluşturur. Boş, geçersiz veya zamanında dönmeyen planlarda backend mevcut fallback metnini ve hâlâ geçerli kartları kullanır. Kaynak bulunmadığında generation çağrısı yapılmaz.
 
 Inference sırasında veri değişebileceğinden yanıtı biçimlendirmeden önce seçilen kartların public durumu ve canlı kaynak parmak izi tekrar doğrulanır. Artık geçerli olmayan kart ve ona bağlı iddialar elenir. Kalan kanıt yeterli değilse sonuç durumu güncel SQL ve kanıt kümesine göre yeniden belirlenir.
 
@@ -216,7 +216,7 @@ V1 kapsamı JSON request/response ve tek public chat uç noktasıdır. Streaming
 | `backend/app/assistant/schemas.py` | Pydantic modelleri, durum ve hata enum’ları ve kaynak kartı. |
 | `backend/app/assistant/router.py`, `backend/app/main.py` | Public route, endpoint’e özel hata eşlemesi, no-store ve uygulamaya bağlama. |
 | `backend/app/assistant/service.py` | Context çözümü, SQL adayları, mevcut RAG servis/repository kullanımı, kaynak doğrulaması ve fallback kararı. |
-| `backend/app/assistant/generation.py` | İleride yerel LLM adaptörü ve doğrulanabilir iç çıktı biçimi. |
+| `backend/app/assistant/generation.py`, `backend/app/assistant/local_generation.py` | Doğrulanabilir cevap planı, backend metin biçimlendirmesi ve loopback llama.cpp adaptörü. |
 | `backend/tests/test_assistant_contract.py` | HTTP durumları, history sınırı, sahte ID ile taslağa erişim, eski adayın elenmesi, kaynak eşlemesi ve LLM fallback. |
 | `frontend/src/assistant-api.ts` | TypeScript request/response tipleri ve same-origin JSON çağrısı. |
 | `frontend/src/assistant.tsx`, `frontend/src/assistant.css` | Widget, konuşma state’i, durum görünümleri, filtre göstergeleri, kaynak kartları ve responsive davranış. |

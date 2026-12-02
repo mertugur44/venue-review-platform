@@ -57,7 +57,20 @@ Komutları AI ortamının Python’uyla çalıştırın. Eksik bağımlılıklar
 
 ### Mekan Asistanı
 
-Backfill’den sonra aynı AI ortamı, model ayarları ve PostgreSQL bağlantısıyla `backend` dizininden `python -m uvicorn app.main:app --port 8001` çalıştırın. `POST /api/v1/assistant/chat` ilk semantic istekte önbellekteki yerel modeli yükler. Standart backend Docker imajı embedding bağımlılıklarını içermez. Yerel model kullanılamadığında semantic istekler 503 döner. [Mekan Asistanı API sözleşmesi](docs/assistant-api-contract.md)
+Backfill’den sonra aynı AI ortamı, model ayarları ve PostgreSQL bağlantısıyla `backend` dizininden `python -m uvicorn app.main:app --port 8001` çalıştırın. `POST /api/v1/assistant/chat` ilk semantic istekte önbellekteki yerel modeli yükler. Standart backend Docker imajı embedding bağımlılıklarını içermez. Embedding modeli kullanılamadığında semantic istekler 503 döner. [Mekan Asistanı API sözleşmesi](docs/assistant-api-contract.md)
+
+Grounded yanıt üretmek için aynı makinede yerel bir GGUF instruct modeli `llama-server` ile başlatın. Sunucu model dosyasını diskten yükler. [llama.cpp sunucu belgeleri](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md)
+
+```powershell
+llama-server -m 'C:\models\instruct.gguf' --host 127.0.0.1 --port 8080 --alias venue-assistant --parallel 1
+```
+
+Backend’i çalıştırdığınız terminalde aşağıdaki değişkeni ayarlayın. Sunucu alias’ı farklıysa `RAG_LLM_MODEL` ile eşleştirin. İsteğe bağlı `RAG_LLM_TIMEOUT_SECONDS` varsayılan 8 saniyedir ve en fazla 60 olabilir. Backend ve model sunucusu aynı loopback adres alanını paylaşır. `RAG_LLM_URL` boşsa veya üretim başarısız olursa endpoint doğrulanmış kaynakları `retrieval_only` olarak sunar.
+
+```powershell
+$env:RAG_LLM_URL = 'http://127.0.0.1:8080'
+python -m uvicorn app.main:app --port 8001
+```
 
 ## Kontroller
 

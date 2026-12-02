@@ -20,6 +20,7 @@ VenueId = Annotated[int, Field(ge=1, le=2_147_483_647)]
 FilterType = Literal["district", "category"]
 MAX_SOURCES = 3
 MAX_SNIPPET_LENGTH = 320
+MAX_ANSWER_LENGTH = 1200
 
 
 class RequestModel(BaseModel):
@@ -77,12 +78,12 @@ class SourceCard(BaseModel):
 
 
 class Result(BaseModel):
-    answer: Annotated[str, Field(min_length=1, max_length=1200)]
+    answer: Annotated[str, Field(min_length=1, max_length=MAX_ANSWER_LENGTH)]
     applied_filters: list[AppliedFilter] = Field(max_length=2)
 
 
 class Retrieved(Result):
-    status: Literal["retrieval_only"]
+    status: Literal["retrieval_only", "success"]
     sources: list[SourceCard] = Field(min_length=1, max_length=MAX_SOURCES)
 
 

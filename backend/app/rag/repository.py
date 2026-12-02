@@ -1,10 +1,10 @@
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
 from hashlib import sha256
 
 from pgvector import Vector
-from sqlalchemy import and_, case, func, literal, literal_column, select, union_all
+from sqlalchemy import and_, case, func, literal, literal_column, or_, select, union_all
 from sqlalchemy.orm import Session
 
 from app.models import Place, Review, ReviewChunk, Visit
@@ -14,6 +14,8 @@ from app.rag.embeddings import normalize_embedding, validate_dimensions
 
 @dataclass(frozen=True, slots=True)
 class PlaceEvidence:
+    review_id: int | None
+    source_fingerprint: bytes
     source_field: str
     place_id: int
     place_name: str
@@ -30,7 +32,6 @@ class PlaceEvidence:
 @dataclass(frozen=True, slots=True)
 class SemanticHit(PlaceEvidence):
     chunk_id: int
-    review_id: int | None
     cosine_distance: float
 
 
@@ -44,31 +45,65 @@ def _place_evidence_columns():
     )
 
 
-def live_place_sources(
-    db: Session, *, district: str | None, category: str | None,
-    place_ids: Sequence[int] | None, limit: int, max_content_length: int,
-) -> list[PlaceEvidence]:
-    """Read complete, current excerpts for a request with only structured criteria."""
+def _fingerprint_sql(source):
+    return func.sha256(func.convert_to(source, literal_column("'UTF8'")))
+
+
+def _live_sources(*, district: str | None, category: str | None, place_ids: Sequence[int] | None):
     filters = (*public_fields, *place_filter_conditions(
         district=district, category=category, place_ids=place_ids,
     ))
     current = select(
         *_place_evidence_columns(), literal("short_review").label("source_field"),
-        Place.short_review.label("content"), literal(0).label("source_id"),
+        Place.short_review.label("content"), literal(None).label("review_id"),
+        _fingerprint_sql(Place.short_review).label("source_fingerprint"),
     ).where(*filters)
     historical = select(
         *_place_evidence_columns(), literal("body").label("source_field"),
-        Review.body.label("content"), Review.id.label("source_id"),
+        Review.body.label("content"), Review.id.label("review_id"),
+        _fingerprint_sql(Review.body).label("source_fingerprint"),
     ).select_from(Place).join(Visit).join(Review).where(*filters)
-    sources = union_all(current, historical).subquery()
-    columns = [column for column in sources.c if column.key != "source_id"]
+    return union_all(current, historical).subquery()
+
+
+def live_place_sources(
+    db: Session, *, district: str | None, category: str | None,
+    place_ids: Sequence[int] | None, limit: int, max_content_length: int,
+) -> list[PlaceEvidence]:
+    """Read complete, current excerpts for a request with only structured criteria."""
+    sources = _live_sources(district=district, category=category, place_ids=place_ids)
     statement = (
-        select(*columns).distinct(sources.c.place_id)
+        select(sources).distinct(sources.c.place_id)
         .where(sources.c.content.op("~")("[^[:space:]]"), func.char_length(sources.c.content) <= max_content_length)
-        .order_by(sources.c.place_id, sources.c.source_id.desc().nulls_last())
+        .order_by(sources.c.place_id, sources.c.review_id.desc().nulls_last())
         .limit(limit)
     )
     return [PlaceEvidence(**row) for row in db.execute(statement).mappings()]
+
+
+def revalidate_place_sources(
+    db: Session, evidence: Sequence[PlaceEvidence], *, district: str | None, category: str | None,
+) -> list[PlaceEvidence]:
+    """Refresh metadata and discard sources that changed while the model was running."""
+    sources = _live_sources(district=district, category=category, place_ids=[item.place_id for item in evidence])
+    statement = select(sources).where(or_(*(
+        and_(
+            sources.c.place_id == item.place_id,
+            sources.c.review_id == item.review_id,
+            sources.c.source_fingerprint == item.source_fingerprint,
+            func.strpos(sources.c.content, item.content) > 0,
+        )
+        for item in evidence
+    )))
+    current = {
+        (row["place_id"], row["review_id"]): PlaceEvidence(**row)
+        for row in db.execute(statement).mappings()
+    }
+    return [
+        replace(live, content=item.content)
+        for item in evidence
+        if (live := current.get((item.place_id, item.review_id))) is not None
+    ]
 
 
 def source_fingerprint(source_text: str) -> bytes:
@@ -124,7 +159,7 @@ def search_chunks(
         (ReviewChunk.source_field == "short_review", Place.short_review),
         else_=Review.body,
     )
-    live_fingerprint = func.sha256(func.convert_to(source, literal_column("'UTF8'")))
+    live_fingerprint = _fingerprint_sql(source)
     embedding = ReviewChunk.embedding
     normalized = func.l2_normalize(embedding, type_=embedding.type)
     same_model = ReviewChunk.embedding_model == model_id
@@ -146,6 +181,7 @@ def search_chunks(
         select(
             ReviewChunk.id.label("chunk_id"),
             ReviewChunk.review_id,
+            ReviewChunk.source_fingerprint,
             func.coalesce(ReviewChunk.source_field, "body").label("source_field"),
             *_place_evidence_columns(),
             ReviewChunk.content,
