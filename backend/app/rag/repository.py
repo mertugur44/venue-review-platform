@@ -26,6 +26,10 @@ class SemanticHit:
         return f"/mekanlar/{self.place_id}"
 
 
+def source_fingerprint(source_text: str) -> bytes:
+    return sha256(source_text.encode("utf-8")).digest()
+
+
 def store_chunk_embedding(
     chunk: ReviewChunk,
     embedding: Sequence[float],
@@ -43,7 +47,7 @@ def store_chunk_embedding(
     if not chunk.content.strip() or chunk.content not in source_text:
         raise ValueError("Chunk content must be a non-blank excerpt of the source snapshot")
     normalized = normalize_embedding(embedding)
-    fingerprint = sha256(source_text.encode("utf-8")).digest()
+    fingerprint = source_fingerprint(source_text)
     chunk.embedding = normalized
     chunk.embedding_model = model_id
     chunk.source_fingerprint = fingerprint

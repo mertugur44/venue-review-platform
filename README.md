@@ -37,6 +37,24 @@ Oturum en çok sekiz saat sürer ve backend yeniden başladığında kapanır. `
 
 Yeni mekan formu **Taslak** seçili açılır. Zorunlu mekan alanları doldurulduktan sonra taslak kaydedilebilir ve admin önizlemesinde incelenebilir. Fotoğraflar JPEG, PNG veya WebP olabilir. Galeri sınırı 30 fotoğraf, dosya sınırı 8 MiB, tek tarayıcı kaydındaki yeni dosyaların toplam sınırı 47 MiB’dir. Görseller WebP olarak saklanır. Galeri değişiklikleri **Kaydet** ile uygulanır.
 
+## Yerel embedding backfill
+
+PostgreSQL migration’ları uygulanmış olmalıdır. Windows’taki AI ortamı CLI’ı host üzerinde çalıştırabilir. Compose kullanıyorsanız aşağıdaki isteğe bağlı override, veritabanını yalnızca loopback üzerinde yayınlar. `POSTGRES_USER`, `POSTGRES_DB` ve `POSTGRES_PASSWORD` değerlerini terminalde Compose veritabanınızla eşleştirin.
+
+```powershell
+docker compose -f compose.yaml -f compose.embedding.yaml up -d --wait db
+docker compose -f compose.yaml -f compose.embedding.yaml run --rm --build migrate
+$env:POSTGRES_HOST = '127.0.0.1'
+$env:POSTGRES_PORT = '15432'
+cd backend
+python -m app.rag.index_cli --download
+python -m app.rag.index_cli
+```
+
+Komutları AI ortamının Python’uyla çalıştırın. Eksik bağımlılıklar için o ortamda `requirements-embedding.txt` dosyasını kullanın. `--download` herkese açık model ağırlıklarını önbelleğe almak içindir. Sonraki çalıştırmalar yerel önbelleği kullanır. Varsayılan model `ytu-ce-cosmos/modernbert-tr-embed`. `RAG_EMBEDDING_MODEL` ve isteğe bağlı `RAG_EMBEDDING_REVISION` ile repository ve revision seçilir. Modelin tanımladığı sorgu ve belge prompt’ları, gerekiyorsa `RAG_EMBEDDING_QUERY_PROMPT` ve `RAG_EMBEDDING_DOCUMENT_PROMPT` ile değiştirilebilir. `--device cpu` CPU kullanımını zorlar. Varsayılan cihaz seçimi kullanılabilir CUDA’yı tercih eder.
+
+İsteğe bağlı `--place <id>` yalnızca o mekanı ve tarihsel yorumlarını tarar. CLI aynı kaynak ve model için geçerli parçaları yeniden kullanır. Yeni embedding hazırlanıp canlı kaynak tekrar doğrulandıktan sonra eski parçaları değiştirir. Kaynak boşaldığında eski parçaları temizler. Hata veya eşzamanlı değişiklik varsa komut sıfırdan farklı kod döndürür ve tekrar çalıştırılabilir. Model değişikliğinde her parça için tek vektör saklandığı için tam backfill’i semantik arama kapalıyken çalıştırın.
+
 ## Kontroller
 
 Çalışan Compose ortamında backend testi ve şema kontrolü için depo kökünde çalıştırın.
