@@ -1,6 +1,6 @@
 from typing import Literal
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, Response
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -9,6 +9,7 @@ from pydantic import BaseModel
 from app.assistant.router import router as assistant_router
 from app.auth import session_router
 from app.places import admin_router, public_router
+from app.runtime import production_mode
 
 
 class HealthResponse(BaseModel):
@@ -29,13 +30,29 @@ async def validation_error(request: Request, exc: RequestValidationError):
     return await request_validation_exception_handler(request, exc)
 
 
+def _security_headers(response: Response) -> Response:
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+    if production_mode():
+        response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+        response.headers["Content-Security-Policy"] = "default-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+    return response
+
+
 @app.middleware("http")
-async def prevent_stale_place_data(request: Request, call_next):
-    response = await call_next(request)
+async def production_hardening(request: Request, call_next):
     path = request.url.path
+    if production_mode() and (
+        path == "/openapi.json" or path == "/redoc" or path == "/docs" or path.startswith("/docs/")
+    ):
+        return _security_headers(Response(status_code=404))
+
+    response = await call_next(request)
     if path == public_router.prefix or path.startswith((f"{public_router.prefix}/", "/api/v1/admin/")):
         response.headers["Cache-Control"] = "no-store"
-    return response
+    return _security_headers(response)
 
 
 @app.get("/health")
