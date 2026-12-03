@@ -43,6 +43,7 @@ Bu komut için Compose 2.24.4 veya üstü gerekir. `.env.example` dosyasından b
 | `RAG_HOSTED_EMBEDDING_MAX_INPUT_BYTES`, `TIMEOUT_SECONDS` | Varsayılanlar 8192 UTF-8 bayt ve 10 saniye. Bayt sınırını seçilen modelin giriş kapasitesine göre ayarlayın. |
 | `RAG_HOSTED_LLM_BASE_URL`, `MODEL`, `API_KEY` | `RAG_HOSTED_LLM_` önekli ayarlar. URL boşsa doğrulanmış kartlar `retrieval_only` olarak döner. |
 | `RAG_HOSTED_LLM_RESPONSE_FORMAT`, `TIMEOUT_SECONDS` | Varsayılanlar `json_object` ve 8 saniye. JSON şeması destekleyen servislerde `json_schema` seçilebilir. |
+| `RAG_HOSTED_LLM_REASONING_EFFORT`, `MAX_COMPLETION_TOKENS` | Varsayılanlar `low` ve 256. Token bütçesi modelin muhakeme ve yanıt tokenlarını kapsar. |
 
 Base URL örneği `https://provider.example/v1`. Adaptörler bu öneke `/embeddings` veya `/chat/completions` ekler. Hosted modda indekslenen yorum parçaları ve semantik sorgular embedding sağlayıcısına, kullanıcı sorusu ve doğrulanmış kaynak parçaları LLM sağlayıcısına gönderilebilir. API anahtarlarını yalnız backend ve indeksleyiciye sağlayın.
 

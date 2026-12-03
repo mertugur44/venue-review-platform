@@ -39,4 +39,12 @@ def load_generation() -> GenerationSettings | None:
     response_format = os.getenv("RAG_HOSTED_LLM_RESPONSE_FORMAT") or "json_object"
     if not model or response_format not in ("json_object", "json_schema"):
         raise ValueError("Hosted LLM requires a model and a supported response format")
-    return GenerationSettings(HostedLLMProvider(endpoint, model, response_format), timeout)
+    reasoning_effort = os.getenv("RAG_HOSTED_LLM_REASONING_EFFORT", "").strip() or "low"
+    max_completion_tokens = int(os.getenv("RAG_HOSTED_LLM_MAX_COMPLETION_TOKENS") or "256")
+    if max_completion_tokens < 1:
+        raise ValueError("RAG_HOSTED_LLM_MAX_COMPLETION_TOKENS must be positive")
+    provider = HostedLLMProvider(
+        endpoint, model, response_format, reasoning_effort=reasoning_effort,
+        max_completion_tokens=max_completion_tokens,
+    )
+    return GenerationSettings(provider, timeout)

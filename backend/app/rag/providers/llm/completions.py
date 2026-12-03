@@ -6,6 +6,7 @@ MAX_RESPONSE_BYTES = 32 * 1024
 
 def request_plan(
     endpoint: JsonEndpoint, model: str, instructions: str, data: str, response_format: dict,
+    *, token_options: dict[str, str | int] | None = None,
 ) -> str:
     result = endpoint.post("/chat/completions", {
         "model": model,
@@ -15,7 +16,7 @@ def request_plan(
         ],
         "response_format": response_format,
         "temperature": 0,
-        "max_tokens": 128,
+        **(token_options if token_options is not None else {"max_tokens": 128}),
         "stream": False,
     }, max_bytes=MAX_RESPONSE_BYTES)
     choice, = result["choices"]

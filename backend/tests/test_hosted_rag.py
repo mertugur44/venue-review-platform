@@ -141,11 +141,29 @@ def test_hosted_llm_https_transport_and_format(monkeypatch, status):
     (method, path, body, headers), = requests
     assert (method, path) == ("POST", "/api/v1/chat/completions")
     assert headers["Authorization"] == "Bearer test-token"
+    assert body["reasoning_effort"] == "low" and body["max_completion_tokens"] == 256
+    assert "max_tokens" not in body
     assert body["response_format"] == {
         "type": "json_schema", "json_schema": {"name": "answer_plan", "strict": True, "schema": {"type": "object"}},
     }
     assert "test-token" not in repr(endpoint)
     assert closed == [True]
+
+
+def test_hosted_llm_token_settings_from_environment(monkeypatch, hosted_env):
+    monkeypatch.setenv("RAG_HOSTED_LLM_REASONING_EFFORT", "medium")
+    monkeypatch.setenv("RAG_HOSTED_LLM_MAX_COMPLETION_TOKENS", "512")
+
+    def post(self, path, body, **kwargs):
+        assert path == "/chat/completions"
+        assert body["response_format"] == {"type": "json_object"}
+        assert body["reasoning_effort"] == "medium" and body["max_completion_tokens"] == 512
+        assert "max_tokens" not in body
+        return {"choices": [{"finish_reason": "stop", "message": {"content": "{}"}}]}
+
+    monkeypatch.setattr(JsonEndpoint, "post", post)
+    settings = factory.get_generation_loader()()
+    assert settings.provider.complete(instructions="rules", data="evidence", schema={}) == "{}"
 
 
 def test_production_indexing_and_chat_use_shared_grounding(db_api, postgres_connection, monkeypatch, hosted_env):

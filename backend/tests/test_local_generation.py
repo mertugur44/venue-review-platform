@@ -63,6 +63,8 @@ def test_llama_cpp_payload_and_transport(monkeypatch, status, origin, expected_h
     method, path, payload, headers = requests[0]
     assert (method, path) == ("POST", "/v1/chat/completions")
     assert payload["messages"] == [{"role": "system", "content": "fixed"}, {"role": "user", "content": "user data"}]
+    assert payload["max_tokens"] == 128
+    assert "reasoning_effort" not in payload and "max_completion_tokens" not in payload
     assert payload["response_format"] == {"type": "json_object", "schema": schema}
     assert headers == {"Content-Type": "application/json"}
     assert closed == [True]
