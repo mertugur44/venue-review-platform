@@ -3,6 +3,7 @@ import { ApiError, requestJson } from './api'
 export const assistantName = 'Taksi Durağı'
 
 type FilterType = 'district' | 'category'
+type ScoreDimension = 'taste_score' | 'price_score' | 'atmosphere_score' | 'location_score'
 
 export interface AssistantSource {
   venue_id: number
@@ -28,6 +29,8 @@ export interface AssistantReply {
   status: ChatStatus
   answer: string
   applied_filters: AppliedFilter[]
+  score_filters?: Partial<Record<ScoreDimension, number>> | null
+  exact_scores?: ScoreDimension[] | null
   sources: AssistantSource[]
 }
 
@@ -40,6 +43,8 @@ export async function sendAssistantChat(message: string, turns: AssistantTurn[],
   const history = turns.slice(-3).map(({ message: user_message, reply }) => ({
     user_message,
     filters: Object.fromEntries(reply.applied_filters.map(({ type, value }) => [type, value])),
+    ...(reply.score_filters ? { score_filters: reply.score_filters } : {}),
+    ...(reply.exact_scores ? { exact_scores: reply.exact_scores } : {}),
     venue_ids: [...new Set(reply.sources.map(({ venue_id }) => venue_id))].slice(0, 3),
   }))
   const reply = await requestJson<AssistantReply>('/api/v1/assistant/chat', {

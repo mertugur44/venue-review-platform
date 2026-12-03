@@ -4,6 +4,7 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstra
 from pydantic.json_schema import SkipJsonSchema
 
 from app.rag.repository import MAX_SNIPPET_LENGTH
+from app.venue_scores import ScoreDimension, VALID_SCORES
 
 
 def _message_without_nul(value: str) -> str:
@@ -20,6 +21,18 @@ DistrictText = Annotated[str, StringConstraints(strip_whitespace=True, min_lengt
 CategoryText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
 VenueId = Annotated[int, Field(ge=1, le=2_147_483_647)]
 FilterType = Literal["district", "category"]
+
+
+def _validate_score_minimum(value: float) -> float:
+    if value not in VALID_SCORES:
+        raise ValueError("Score minimum must be between 1 and 5 in steps of 0.5")
+    return value
+
+
+ScoreMinimum = Annotated[
+    float, Field(strict=True, ge=1, le=5, multiple_of=0.5), AfterValidator(_validate_score_minimum),
+]
+ScoreFilters = dict[ScoreDimension, ScoreMinimum]
 MAX_SOURCES = 3
 MAX_ANSWER_LENGTH = 1200
 
@@ -45,6 +58,8 @@ class HistoryFilters(RequestModel):
 class HistoryTurn(RequestModel):
     user_message: MessageText
     filters: HistoryFilters = Field(default_factory=HistoryFilters)
+    score_filters: ScoreFilters | None = None
+    exact_scores: Annotated[list[ScoreDimension], Field(max_length=4)] | None = None
     venue_ids: list[VenueId] = Field(default_factory=list, max_length=MAX_SOURCES)
 
     @field_validator("venue_ids")
@@ -85,6 +100,8 @@ class SourceCard(BaseModel):
 
 
 class Result(BaseModel):
+    score_filters: ScoreFilters | None = None
+    exact_scores: list[ScoreDimension] | None = None
     answer: Annotated[str, Field(min_length=1, max_length=MAX_ANSWER_LENGTH)]
     applied_filters: list[AppliedFilter] = Field(max_length=2)
 

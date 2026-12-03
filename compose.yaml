@@ -29,7 +29,7 @@ services:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
-      interval: 3s
+      interval: 15s
       timeout: 5s
       retries: 20
 
@@ -58,7 +58,7 @@ services:
       RAG_LLM_URL: ${RAG_LLM_URL-http://llm:8080}
       RAG_LLM_MODEL: ${RAG_LLM_MODEL:-venue-assistant}
       RAG_LLM_TIMEOUT_SECONDS:
-    command: ["python", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
+    command: ["python", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
     volumes:
       - ./backend:/app
       - place_photos:/var/lib/venue/photos
@@ -68,7 +68,7 @@ services:
     networks: [default, local_models]
     healthcheck:
       test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health', timeout=2).close()"]
-      interval: 5s
+      interval: 30s
       timeout: 4s
       retries: 12
     depends_on:
@@ -129,7 +129,7 @@ services:
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/health"]
-      interval: 5s
+      interval: 30s
       timeout: 3s
       retries: 20
 

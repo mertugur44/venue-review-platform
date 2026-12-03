@@ -1,5 +1,5 @@
-from collections.abc import Sequence
-from dataclasses import dataclass, replace
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from hashlib import sha256
 
@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from app.models import Place, Review, ReviewChunk, Visit
 from app.place_queries import place_filter_conditions, public_fields
 from app.rag.embeddings import normalize_embedding, validate_dimensions
+from app.venue_scores import ScoreDimension
 
 
 MAX_SNIPPET_LENGTH = 320
@@ -26,6 +27,7 @@ class PlaceEvidence:
     district: str
     category: str
     rating: Decimal
+    scores: dict[ScoreDimension, Decimal] = field(default_factory=dict, kw_only=True)
 
     @property
     def place_url(self) -> str:
@@ -53,9 +55,10 @@ def _fingerprint_sql(source):
 
 
 def _live_sources(*, district: str | None, category: str | None, place_ids: Sequence[int] | None,
-                  min_rating: Decimal | None = None):
+                  min_rating: Decimal | None = None, score_filters: Mapping[ScoreDimension, float] | None = None,
+                  exact_scores: frozenset[ScoreDimension] = frozenset()):
     filters = (*public_fields, *place_filter_conditions(
-        district=district, category=category, place_ids=place_ids, min_rating=min_rating,
+        district=district, category=category, place_ids=place_ids, min_rating=min_rating, score_filters=score_filters, exact_scores=exact_scores,
     ))
     current = select(
         *_place_evidence_columns(), literal("short_review").label("source_field"),
@@ -73,9 +76,12 @@ def _live_sources(*, district: str | None, category: str | None, place_ids: Sequ
 def live_place_sources(
     db: Session, *, district: str | None, category: str | None,
     place_ids: Sequence[int] | None, limit: int, max_content_length: int, min_rating: Decimal | None = None,
+    score_filters: Mapping[ScoreDimension, float] | None = None,
+    exact_scores: frozenset[ScoreDimension] = frozenset(),
 ) -> list[PlaceEvidence]:
     """Read complete, current excerpts for a request with only structured criteria."""
-    sources = _live_sources(district=district, category=category, place_ids=place_ids, min_rating=min_rating)
+    sources = _live_sources(district=district, category=category, place_ids=place_ids, min_rating=min_rating,
+                            score_filters=score_filters, exact_scores=exact_scores)
     statement = (
         select(sources).distinct(sources.c.place_id)
         .where(sources.c.content.op("~")("[^[:space:]]"), func.char_length(sources.c.content) <= max_content_length)
@@ -88,10 +94,12 @@ def live_place_sources(
 def revalidate_place_sources(
     db: Session, evidence: Sequence[PlaceEvidence], *, district: str | None, category: str | None,
     min_rating: Decimal | None = None,
+    score_filters: Mapping[ScoreDimension, float] | None = None,
+    exact_scores: frozenset[ScoreDimension] = frozenset(),
 ) -> list[PlaceEvidence]:
     """Refresh metadata and discard sources that changed while the model was running."""
     sources = _live_sources(district=district, category=category, place_ids=[item.place_id for item in evidence],
-                            min_rating=min_rating)
+                            min_rating=min_rating, score_filters=score_filters, exact_scores=exact_scores)
     statement = select(sources).where(or_(*(
         and_(
             sources.c.place_id == item.place_id,
@@ -114,18 +122,34 @@ def revalidate_place_sources(
 
 def metadata_place_sources(
     db: Session, *, district: str | None, category: str | None, place_ids: Sequence[int] | None,
-    min_rating: Decimal | None, limit: int,
+    min_rating: Decimal | None, limit: int, score_filters: Mapping[ScoreDimension, float] | None = None,
+    exact_scores: frozenset[ScoreDimension] = frozenset(),
+    group_by_category: bool = False,
 ) -> list[PlaceEvidence]:
-    statement = (
-        select(*_place_evidence_columns())
-        .where(*public_fields, *place_filter_conditions(
-            district=district, category=category, place_ids=place_ids, min_rating=min_rating,
-        ))
-        .order_by(Place.overall_rating.desc(), Place.id)
-        .limit(limit)
+    score_columns = [getattr(Place, dimension) for dimension in (score_filters or {})]
+    order = [Place.overall_rating.desc(), Place.id]
+    if score_columns:
+        order.insert(0, sum(score_columns).desc())
+    candidates = select(*_place_evidence_columns(), *score_columns).where(
+        *public_fields, *place_filter_conditions(
+            district=district, category=category, place_ids=place_ids, min_rating=min_rating, score_filters=score_filters, exact_scores=exact_scores,
+        ),
     )
+    if group_by_category:
+        ranked = candidates.add_columns(
+            func.row_number().over(partition_by=Place.category, order_by=order).label("category_rank"),
+            func.row_number().over(order_by=order).label("venue_rank"),
+        ).subquery()
+        statement = select(ranked).where(ranked.c.category_rank == 1).order_by(ranked.c.venue_rank).limit(limit)
+    else:
+        statement = candidates.order_by(*order).limit(limit)
+
     return [
-        PlaceEvidence(review_id=None, source_fingerprint=None, source_field="metadata", content="", **row)
+        PlaceEvidence(
+            review_id=None, source_fingerprint=None, source_field="metadata", content="",
+            scores={dimension: row[dimension] for dimension in (score_filters or {})},
+            **{name: row[name] for name in ("place_id", "place_name", "district", "category", "rating")},
+        )
         for row in db.execute(statement).mappings()
     ]
 
@@ -170,6 +194,8 @@ def search_chunks(
     distinct_places: bool = False,
     max_content_length: int | None = None,
     min_rating: Decimal | None = None,
+    score_filters: Mapping[ScoreDimension, float] | None = None,
+    exact_scores: frozenset[ScoreDimension] = frozenset(),
 ) -> list[SemanticHit]:
     if not model_id.strip():
         raise ValueError("Embedding model ID is required")
@@ -220,7 +246,8 @@ def search_chunks(
         .join(Place, Place.id == func.coalesce(ReviewChunk.place_id, Visit.place_id))
         .where(
             *public_fields,
-            *place_filter_conditions(district=district, category=category, place_ids=place_ids, min_rating=min_rating),
+            *place_filter_conditions(district=district, category=category, place_ids=place_ids,
+                                     min_rating=min_rating, score_filters=score_filters, exact_scores=exact_scores),
             same_model,
             *content_filters,
             ReviewChunk.source_fingerprint == live_fingerprint,

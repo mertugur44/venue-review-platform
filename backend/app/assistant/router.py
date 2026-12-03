@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException
 
 from app.assistant.context import InvalidFilter
+from app.assistant.preferences import InvalidScoreFilter
 from app.assistant.generation import GenerationLoader, get_generation_loader
 from app.assistant.schemas import ChatError, ChatErrorResponse, ChatRequest, ChatResult
 from app.assistant.service import AssistantUnavailable, EmbeddingLoader, get_embedding_loader, respond
@@ -61,7 +62,7 @@ class AssistantRoute(APIRoute):
                 response = await handler(Request(request.scope, receive=limited_receive))
             except RequestValidationError:
                 response = _error(422)
-            except InvalidFilter as exc:
+            except (InvalidFilter, InvalidScoreFilter) as exc:
                 response = _error(422, str(exc))
             except HTTPException as exc:
                 status = 422 if exc.status_code == 400 else exc.status_code

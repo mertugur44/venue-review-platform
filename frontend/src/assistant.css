@@ -211,9 +211,15 @@
 }
 
 .assistant-source-heading {
-  display: flex;
+  display: grid;
   align-items: center;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--space-3);
+  container-type: inline-size;
+}
+
+.assistant-source-heading:has(.assistant-source-photo) {
+  grid-template-columns: auto minmax(0, 1fr);
 }
 
 .assistant-source-heading > div {
@@ -221,7 +227,16 @@
   justify-items: start;
   min-width: 0;
   gap: var(--space-1);
+  line-height: var(--leading-label);
 }
+
+.assistant-source-heading .tadimetre-score {
+  --digit-height: 1rem;
+  gap: calc(var(--space-1) + 2px);
+  padding: 3px 4px 3px 6px;
+}
+
+.assistant-source-heading .tadimetre-score-screen { padding: 4px 5px; }
 
 .assistant-source-name {
   font-size: var(--text-body);
@@ -235,8 +250,8 @@
 }
 
 .assistant-source-photo {
-  flex: none;
-  width: 6rem;
+  display: block;
+  width: clamp(6.75rem, 38cqi, 7.5rem);
   aspect-ratio: var(--ratio-cover);
   object-fit: cover;
   border-radius: var(--space-1);

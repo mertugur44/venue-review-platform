@@ -111,9 +111,11 @@ def generate_plan(
 
 
 def render_answer(
-    plan: AnswerPlan, evidence: Sequence[PlaceEvidence], *, wants_reason: bool,
+    plan: AnswerPlan | None, evidence: Sequence[PlaceEvidence], *, wants_reason: bool,
 ) -> str | None:
     if not wants_reason:
+        if plan is None:
+            return None
         if plan.style == "suggestion":
             return "Senin için güzel bir yer var 👇" if len(evidence) == 1 else "Senin için birkaç önerim var 👇"
         return "Sana bir yer önerebilirim 👇" if len(evidence) == 1 else "Sana birkaç yer önerebilirim 👇"

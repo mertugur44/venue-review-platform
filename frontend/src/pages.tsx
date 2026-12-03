@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
-import { ApiError, filterLimits, filterValueKey, getFilterOptions, getPlace, getPlaces, maxApiInteger, type Filters, type Place } from './api'
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type FormEvent, type ReactNode, type RefObject } from 'react'
+import { ApiError, filterLimits, filterValueKey, getFilterOptions, getPlace, getPlaces, maxApiInteger, minimumScoreOptions, scoreDimensions, scoreFilterKey, type Filters, type Place, type ScoreDimension } from './api'
 import { displayLabel, PhotoGallery, PlaceCard, StatusPanel, TadimetreScore, VisitDate } from './components'
 import { PublicPhotoGallery } from './public-photo-gallery'
 import { Link, navigate } from './navigation'
@@ -47,6 +47,11 @@ function readFilters(params: URLSearchParams | FormData): Filters {
     const value = Array.from(raw.trim()).slice(0, filterLimits[key]).join('')
     if (value) filters[key] = value
   }
+  for (const dimension of scoreDimensions) {
+    const key = scoreFilterKey(dimension)
+    const value = params.get(key)
+    if (typeof value === 'string' && minimumScoreOptions.includes(value)) filters[key] = value
+  }
   return filters
 }
 
@@ -66,6 +71,8 @@ function filterValues(values: string[], selected?: string) {
 function FilterForm({ filters }: { filters: Filters }) {
   const { state, retry } = useRequest(getFilterOptions)
   const options = state.status === 'success' ? state.data : { districts: [], categories: [] }
+  const filterUrl = listUrl(filters)
+  const activeScoreCount = scoreDimensions.filter((dimension) => filters[scoreFilterKey(dimension)]).length
 
   function applyFilters(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -73,7 +80,7 @@ function FilterForm({ filters }: { filters: Filters }) {
   }
 
   return (
-    <form key={listUrl(filters)} className="filters" role="search" aria-label="Mekan filtreleri" onSubmit={applyFilters}>
+    <form key={filterUrl} className="filters" role="search" aria-label="Mekan filtreleri" onSubmit={applyFilters}>
       <div className="filter-fields ui-fields">
         <label>
           Mekan ara
@@ -98,6 +105,27 @@ function FilterForm({ filters }: { filters: Filters }) {
           </select>
         </label>
         <button className="ui-button ui-button--primary" type="submit">Ara</button>
+      </div>
+      <div className="filter-actions">
+        <details className="score-filters">
+          <summary>Detaylı filtreler{activeScoreCount > 0 && <span>{activeScoreCount} aktif</span>}</summary>
+          <div className="score-filter-fields ui-fields">
+            {detailScoreLabels.map(([dimension, label]) => {
+              const name = scoreFilterKey(dimension)
+              return (
+                <label key={dimension}>
+                  {label}
+                  <select name={name} defaultValue={filters[name] ?? ''}>
+                    <option value="">Fark etmez</option>
+                    {minimumScoreOptions.map((score) => <option key={score} value={score}>{score === '5' ? score : score + '+'}</option>)}
+                  </select>
+                </label>
+              )
+            })}
+            <button className="ui-button ui-button--primary" type="submit">Puan filtrelerini uygula</button>
+          </div>
+        </details>
+        {filterUrl !== '/' && <Link className="text-link filter-clear" href="/">Filtreleri temizle</Link>}
       </div>
       {state.status === 'error' && (
         <p className="filter-feedback" role="status">
@@ -155,7 +183,6 @@ export function HomePage({ search }: { search: string }) {
   const filters = readFilters(params)
   const rawOffset = params.get('offset') ?? ''
   const offset = /^\d+$/.test(rawOffset) && Number(rawOffset) <= maxApiInteger ? Number(rawOffset) : 0
-  const filterUrl = listUrl(filters)
   const resultsUrl = listUrl(filters, offset)
   const heading = useRef<HTMLHeadingElement>(null)
   const previousResultsUrl = useRef(resultsUrl)
@@ -178,7 +205,7 @@ export function HomePage({ search }: { search: string }) {
       <section className="results" aria-labelledby="results-title">
         <div className="section-heading">
           <h2 id="results-title" ref={heading} tabIndex={-1}>Mekanlar</h2>
-          {filterUrl !== '/' && <Link className="text-link" href="/">Filtreleri temizle</Link>}
+
         </div>
         <PlaceResults key={resultsUrl} filters={filters} offset={offset} />
       </section>
@@ -186,7 +213,143 @@ export function HomePage({ search }: { search: string }) {
   )
 }
 
+const detailScoreLabels: ReadonlyArray<readonly [ScoreDimension, string]> = [
+  ['taste_score', 'Lezzet'],
+  ['price_score', 'Fiyat'],
+  ['atmosphere_score', 'Ortam'],
+  ['location_score', 'Konum'],
+]
+
+const compactScoreRoad = {
+  width: 340,
+  height: 96,
+  path: 'M -24 51 C 1 51 14 49 26 42 C 30 39 33 36 37.4 34 C 60 20 92 23 112.2 23 C 141 23 146 68 187 68 S 228 24 261.8 24 C 284 24 283 62 303 62',
+  stops: [[37.4, 34, 31], [112.2, 23, 33], [187, 68, 18], [261.8, 24, 46]],
+  finish: { x: 303, y: 62, poleHeight: 57, size: 34 },
+}
+
+function desktopScoreRoad(width: number, finishSpace: number) {
+  const roadWidth = width - finishSpace
+  const stops = [
+    [roadWidth * .12, 25, 40],
+    [roadWidth * .38, 96, 25],
+    [roadWidth * .64, 25, 40],
+    [roadWidth * .88, 96, 25],
+  ]
+  const finish = { x: roadWidth, y: 88, poleHeight: 79, size: 48 }
+  const firstX = stops[0][0]
+  const curves = [...stops.slice(1), [finish.x, finish.y]].map(([x, y], index) => {
+    const [previousX, previousY] = stops[index]
+    const handle = (x - previousX) * .55
+    return 'C ' + (previousX + handle) + ' ' + previousY + ' ' + (x - handle) + ' ' + y + ' ' + x + ' ' + y
+  })
+  const entry = 'M -32 48 H 0 C ' + (firstX * .42) + ' 48 ' + (firstX * .55) + ' 25 ' + firstX + ' 25'
+
+  return { width, height: 124, path: [entry, ...curves].join(' '), stops, finish }
+}
+
+function ScoreRoad({ variant, road }: { variant: 'wide' | 'compact'; road: typeof compactScoreRoad }) {
+  const { width, height, path, stops, finish } = road
+  return (
+    <svg className={'detail-score-road detail-score-road--' + variant} viewBox={['0', '0', width, height].join(' ')} preserveAspectRatio="none" aria-hidden="true" focusable="false">
+      <path className="detail-score-road-edge" d={path} />
+      <path className="detail-score-road-surface" d={path} />
+      <path className="detail-score-road-lane" d={path} />
+      <g className="detail-score-road-stops">
+        {stops.map(([x, y]) => <circle key={x} cx={x} cy={y} r={variant === 'wide' ? 8 : 6} />)}
+      </g>
+      <g className="detail-score-road-finish" transform={'translate(' + finish.x + ' ' + (finish.y - finish.poleHeight) + ')'}>
+        <line x2="0" y2={finish.poleHeight} />
+        <svg x="2" width={finish.size} height={finish.size} viewBox="0 0 48 48">
+          <rect width="48" height="48" />
+          <path d="M0 0h12v12H0z M24 0h12v12H24z M12 12h12v12H12z M36 12h12v12H36z M0 24h12v12H0z M24 24h12v12H24z M12 36h12v12H12z M36 36h12v12H36z" />
+        </svg>
+      </g>
+    </svg>
+  )
+}
+
+function scoreStopPosition(index: number, desktopRoad: typeof compactScoreRoad): CSSProperties {
+  const variables: Record<string, string> = {}
+  for (const [variant, road] of [['compact', compactScoreRoad], ['wide', desktopRoad]] as const) {
+    const [x, y, clearance] = road.stops[index]
+    variables['--stop-x-' + variant] = (100 * x / road.width) + '%'
+    variables['--stop-y-' + variant] = (100 * (y + clearance) / road.height) + '%'
+  }
+  return variables
+}
+
+function textRight(element: Element) {
+  const range = document.createRange()
+  range.selectNodeContents(element)
+  return range.getBoundingClientRect().right
+}
+
+function DetailScores({ place, infoRef }: { place: Place; infoRef: RefObject<HTMLDivElement | null> }) {
+  const scoresRef = useRef<HTMLDivElement>(null)
+  const [desktopRoad, setDesktopRoad] = useState<typeof compactScoreRoad | null>(null)
+
+  useLayoutEffect(() => {
+    const scores = scoresRef.current
+    const info = infoRef.current
+    const title = info?.querySelector('h1')
+    if (!scores || !info || !title) return
+
+    function measure() {
+      if (!scores || !info || !title) return
+      const finishSpace = parseFloat(getComputedStyle(scores).getPropertyValue('--finish-space'))
+      if (!finishSpace) {
+        setDesktopRoad(null)
+        return
+      }
+
+      const infoLeft = info.getBoundingClientRect().left
+      const supportingText = [...info.querySelectorAll('.category, .location, .dates > div')]
+        .map((element) => element.matches('.location') ? textRight(element) : element.getBoundingClientRect().right)
+      const occupiedWidth = Math.ceil(Math.max(textRight(title), ...supportingText) - infoLeft)
+      scores.style.setProperty('--occupied-info-width', occupiedWidth + 'px')
+      const width = scores.getBoundingClientRect().width
+      setDesktopRoad((previous) => previous?.width === width ? previous : desktopScoreRoad(width, finishSpace))
+    }
+
+    const observer = new ResizeObserver(measure)
+    observer.observe(scores)
+    observer.observe(info)
+    observer.observe(title)
+    document.fonts.addEventListener('loadingdone', measure)
+    measure()
+    return () => {
+      observer.disconnect()
+      document.fonts.removeEventListener('loadingdone', measure)
+    }
+  }, [infoRef, place.name])
+
+  return (
+    <div className="detail-scores" ref={scoresRef}>
+      <div className="detail-score-journey">
+        <div className="detail-score-route">
+          <dl className="detail-score-dimensions" aria-label="Tadimetre yolculuğu">
+            {detailScoreLabels.map(([dimension, label], index) => {
+              const value = place[dimension]
+              return (
+                <div key={dimension} style={scoreStopPosition(index, desktopRoad ?? compactScoreRoad)}>
+                  <dt>{label}</dt>
+                  <dd>{value == null ? <span aria-label="Puan girilmemiş">—</span> : <>{value.toFixed(1)}<small>{' / 5'}</small></>}</dd>
+                </div>
+              )
+            })}
+          </dl>
+          {desktopRoad && <ScoreRoad variant="wide" road={desktopRoad} />}
+          <ScoreRoad variant="compact" road={compactScoreRoad} />
+        </div>
+        <TadimetreScore value={place.rating ?? place.overall_rating} />
+      </div>
+    </div>
+  )
+}
+
 export function DetailPage({ id }: { id: number }) {
+  const infoRef = useRef<HTMLDivElement>(null)
   const [load] = useState(() => (signal: AbortSignal) => getPlace(id, signal))
   const { state, retry } = useRequest(load)
   const name = state.status === 'success' ? state.data.name : 'Mekan detayı'
@@ -207,8 +370,9 @@ export function DetailPage({ id }: { id: number }) {
   const place = state.data
   return (
     <PlaceDetail
-      place={place}
-      rating={<TadimetreScore value={place.overall_rating} />}
+      place={{ ...place, district: displayLabel(place.district), city: displayLabel(place.city) }}
+      infoRef={infoRef}
+      rating={<DetailScores place={place} infoRef={infoRef} />}
       gallery={<PublicPhotoGallery photos={place.photos} />}
     />
   )
@@ -219,16 +383,17 @@ type DetailData = Pick<Place, 'category' | 'name' | 'district' | 'updated_at' | 
   last_visit_date: Place['last_visit_date'] | null
 }
 
-export function PlaceDetail({ place, gallery, rating, titleAside }: {
+export function PlaceDetail({ place, gallery, rating, titleAside, infoRef }: {
   place: DetailData
   gallery?: ReactNode
   rating?: ReactNode
   titleAside?: ReactNode
+  infoRef?: RefObject<HTMLDivElement | null>
 }) {
   return (
     <article className="detail">
       <header className="detail-header">
-        <div className="detail-info">
+        <div className="detail-info" ref={infoRef}>
           <p className="category">{displayLabel(place.category)}</p>
           <div className="detail-title">
             <h1 id="page-title">{place.name}</h1>

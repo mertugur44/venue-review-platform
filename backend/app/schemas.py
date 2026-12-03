@@ -12,8 +12,11 @@ from pydantic import (
     HttpUrl,
     StringConstraints,
     WithJsonSchema,
+    field_validator,
     with_config,
 )
+
+from app.venue_scores import SCORE_DIMENSIONS, VALID_SCORES
 
 
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200, pattern=r"^[^\x00]*$")]
@@ -21,9 +24,6 @@ LocationName = Annotated[str, StringConstraints(strip_whitespace=True, min_lengt
 Address = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500, pattern=r"^[^\x00]*$")]
 Category = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80, pattern=r"^[^\x00]*$")]
 ReviewText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000, pattern=r"^[^\x00]*$")]
-
-
-VALID_SCORES = tuple(Decimal(half_steps) / 2 for half_steps in range(2, 11))
 
 
 def validate_score(value: object) -> Decimal:
@@ -94,13 +94,24 @@ class PlaceCreate(BaseModel):
     district: LocationName
     address: Address
     category: Category
-    overall_rating: Score
+    overall_rating: Score | None = None
+    taste_score: Score | None = None
+    price_score: Score | None = None
+    atmosphere_score: Score | None = None
+    location_score: Score | None = None
     short_review: ReviewText | None = None
     pros: ReviewText | None = None
     cons: ReviewText | None = None
     last_visit_date: VisitDate
     status: PlaceStatus = "published"
     photos: GalleryInput = Field(default_factory=list)
+
+    @field_validator("overall_rating", *SCORE_DIMENSIONS, mode="before")
+    @classmethod
+    def reject_explicit_null_scores(cls, value: object) -> object:
+        if value is None:
+            raise ValueError("Rating must be a number")
+        return value
 
 
 @with_config(ConfigDict(extra="forbid"))
@@ -111,6 +122,10 @@ class PlacePatch(TypedDict, total=False):
     address: Address
     category: Category
     overall_rating: Score
+    taste_score: Score
+    price_score: Score
+    atmosphere_score: Score
+    location_score: Score
     short_review: ReviewText | None
     pros: ReviewText | None
     cons: ReviewText | None
@@ -145,6 +160,11 @@ class PlaceData(BaseModel):
     address: str | None
     category: str
     overall_rating: float | None
+    rating: float | None
+    taste_score: float | None
+    price_score: float | None
+    atmosphere_score: float | None
+    location_score: float | None
     short_review: str | None
     pros: str | None
     cons: str | None
@@ -162,6 +182,7 @@ class PlaceResponse(PlaceData):
     city: str
     address: str
     overall_rating: float
+    rating: float
     last_visit_date: date
 
 

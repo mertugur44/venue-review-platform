@@ -1,10 +1,11 @@
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from decimal import Decimal
 
 from sqlalchemy.orm import Session
 
 from app.rag.embeddings import EmbeddingProvider, validate_dimensions
 from app.rag.repository import SemanticHit, search_chunks
+from app.venue_scores import ScoreDimension
 
 
 def semantic_search(
@@ -20,6 +21,8 @@ def semantic_search(
     distinct_places: bool = False,
     max_content_length: int | None = None,
     min_rating: Decimal | None = None,
+    score_filters: Mapping[ScoreDimension, float] | None = None,
+    exact_scores: frozenset[ScoreDimension] = frozenset(),
 ) -> list[SemanticHit]:
     query = query.strip()
     if not query:
@@ -41,4 +44,6 @@ def semantic_search(
         distinct_places=distinct_places,
         max_content_length=max_content_length,
         min_rating=min_rating,
+        score_filters=score_filters,
+        exact_scores=exact_scores,
     )

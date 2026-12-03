@@ -33,6 +33,7 @@ from app.schemas import (
     PlaceResponse,
     UploadedPhotoInput,
 )
+from app.venue_scores import SCORE_DIMENSIONS, derive_rating
 
 
 def decode_json(body: str | bytes):
@@ -213,6 +214,19 @@ def apply_gallery(
     return [photo.storage_key for photo in previous.values()]
 
 
+def apply_rating_fields(place: Place, fields: dict) -> None:
+    values = {name: fields.get(name, getattr(place, name)) for name in SCORE_DIMENSIONS}
+    scores = [score for score in values.values() if score is not None]
+    if len(scores) == len(SCORE_DIMENSIONS):
+        fields["overall_rating"] = derive_rating(scores)
+    elif scores or (place.id is None and fields.get("overall_rating") is None):
+        missing = [name for name, score in values.items() if score is None]
+        raise HTTPException(status_code=422, detail=[
+            {"loc": ["body", name], "msg": "All four score dimensions are required", "type": "missing"}
+            for name in missing
+        ])
+
+
 def save_place(
     db: Session, place: Place, fields: dict, gallery: list[GalleryItem] | None,
     files: Sequence[UploadFile] = (),
@@ -221,14 +235,15 @@ def save_place(
     written: list[str] = []
     removed: list[str | None] | None = None
     try:
+        apply_rating_fields(place, fields)
+        if "category" in fields and fields["category"] != place.category:
+            try:
+                fields["category"] = canonical_category(db, fields["category"])
+            except ValidationError as exc:
+                raise HTTPException(status_code=422, detail=[
+                    {"loc": ["body", "category"], "msg": "Invalid category", "type": "value_error"},
+                ]) from exc
         for field, value in fields.items():
-            if field == "category" and value != place.category:
-                try:
-                    value = canonical_category(db, value)
-                except ValidationError as exc:
-                    raise HTTPException(status_code=422, detail=[
-                        {"loc": ["body", "category"], "msg": "Invalid category", "type": "value_error"},
-                    ]) from exc
             setattr(place, field, value)
         if fields.get("status") == "published" and any(
             getattr(place, field) is None for field in publication_fields

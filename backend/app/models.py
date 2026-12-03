@@ -20,6 +20,8 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
+from app.venue_scores import SCORE_DIMENSIONS
+
 
 class Base(DeclarativeBase):
     metadata = MetaData(
@@ -46,6 +48,19 @@ class Place(Base):
         CheckConstraint("overall_rating BETWEEN 1 AND 5", name="overall_rating_range"),
         CheckConstraint("mod(overall_rating, 0.5) = 0", name="overall_rating_step"),
         CheckConstraint("status IN ('draft', 'published')", name="status_values"),
+        *(
+            CheckConstraint(
+                f"{field} BETWEEN 1 AND 5 AND mod({field}, 0.5) = 0", name=f"{field}_valid",
+            )
+            for field in SCORE_DIMENSIONS
+        ),
+        CheckConstraint(
+            "num_nonnulls(taste_score, price_score, atmosphere_score, location_score) = 0 OR "
+            "(num_nonnulls(taste_score, price_score, atmosphere_score, location_score) = 4 "
+            "AND overall_rating IS NOT NULL "
+            "AND overall_rating = round((taste_score + price_score + atmosphere_score + location_score) / 2) / 2)",
+            name="derived_rating",
+        ),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -55,6 +70,10 @@ class Place(Base):
     address: Mapped[str | None] = mapped_column(String(500))
     category: Mapped[str] = mapped_column(String(80))
     overall_rating: Mapped[Decimal | None] = mapped_column(Numeric())
+    taste_score: Mapped[Decimal | None] = mapped_column(Numeric())
+    price_score: Mapped[Decimal | None] = mapped_column(Numeric())
+    atmosphere_score: Mapped[Decimal | None] = mapped_column(Numeric())
+    location_score: Mapped[Decimal | None] = mapped_column(Numeric())
     short_review: Mapped[str | None] = mapped_column(Text)
     pros: Mapped[str | None] = mapped_column(Text)
     cons: Mapped[str | None] = mapped_column(Text)
@@ -71,6 +90,10 @@ class Place(Base):
         cascade="all, delete-orphan",
         passive_deletes=True,
     )
+
+    @property
+    def rating(self) -> Decimal | None:
+        return self.overall_rating
 
 
 class Visit(Base):

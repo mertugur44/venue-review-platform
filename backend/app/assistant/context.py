@@ -1,14 +1,16 @@
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from decimal import Decimal
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.assistant.schemas import AppliedFilter, ChatRequest, FilterType
+from app.assistant.preferences import score_intent, short_preference, standalone_minimum
+from app.assistant.schemas import AppliedFilter, ChatRequest, FilterType, HistoryTurn
 from app.categories import CATEGORY_ALIASES
 from app.models import Place
-from app.place_queries import public_fields
+from app.place_queries import place_filter_conditions, public_fields
+from app.venue_scores import ScoreDimension
 
 
 FILTERS: tuple[tuple[FilterType, str], ...] = (("district", "İlçe"), ("category", "Kategori"))
@@ -21,11 +23,11 @@ RECOMMENDATION_REASON = re.compile(
     r"(?:(?:burayı|orayı|bunu|bu (?:mekanı|yeri))\s+)?(?:neden|niye)\s+(?:önerdin|seçtin)"
 )
 MIN_RATING = re.compile(r"\ben az\s+([1-5](?:[.,]\d)?)\s+puan\b")
-AFFORDABILITY = re.compile(r"\b(?:fiyat(?:ı|ları)?\s+(?:uygun|makul)|(?:uygun|düşük)\s+fiyatlı|ucuz|hesaplı)\b")
+HIGH_RATING = re.compile(r"\b(?:puanı|derecelendirmesi)\s+(?:çok\s+)?yüksek\b(?!\s+değil\w*)")
 EXPLICIT = re.compile(r"\b(ilçe|kategori)\s*[:=]\s*([^,;?!\n]*)")
 FILLER = re.compile(
     r"\b(?:mekan(?:ları?|ı)?|yer(?:leri?|i)?|öner(?:i|ir misin)?|göster(?:ir misin)?|listele|"
-    r"arıyorum|istiyorum|var mı|bulabilir misin|hangisi|hangileri|daha iyi|peki|bir|bi|ve|ile)\b"
+    r"arıyorum|istiyorum|var mı|bulabilir misin|hangisi|hangileri|daha iyi|peki|bir|bi|ve|ile|ayrıca|olsun|olan|da|de)\b"
 )
 GENERIC_VENUE_TAIL = re.compile(
     r"\s+(?:(?:olan|bulunan|sunan)\s+)?bir\s+(?:yer|mek[aâ]n)(?:\s+(?:arıyorum|istiyorum|var mı))?$",
@@ -51,12 +53,22 @@ class SearchContext:
     wants_reason: bool = False
     original_question: str | None = None
     min_rating: Decimal | None = None
-    affordability: bool = False
+    score_filters: dict[ScoreDimension, float] = field(default_factory=dict)
+    exact_scores: frozenset[ScoreDimension] = frozenset()
+    confirmed_scores: bool = False
+    explicit_scores: bool = False
+    bare_category: bool = False
 
     @property
     def scope(self):
         return {"district": self.district, "category": self.category, "place_ids": self.place_ids,
-                "min_rating": self.min_rating}
+                "min_rating": self.min_rating, "score_filters": self.score_filters, "exact_scores": self.exact_scores}
+
+    @property
+    def can_ask_for_preference(self) -> bool:
+        return len(self.score_filters) == 1 and not (
+            self.query or self.place_ids or self.confirmed_scores or self.explicit_scores
+        )
 
     @property
     def applied_filters(self) -> list[AppliedFilter]:
@@ -74,19 +86,46 @@ def _catalogue(db: Session, kind: FilterType) -> dict[str, str]:
     return {_fold(value): value for value in values if value.strip()}
 
 
+def _pending_preference(db: Session, history: list[HistoryTurn]) -> SearchContext | None:
+    last = history[-1]
+    if last.venue_ids:
+        return None
+    prior = resolve_context(db, ChatRequest(message=last.user_message, history=history[:-1]))
+    # History carries filters and cards, so replay the same clarification rule against the live catalogue.
+    prior = replace(
+        prior, district=last.filters.district or prior.district, category=last.filters.category or prior.category,
+        score_filters=last.score_filters if last.score_filters is not None else prior.score_filters,
+        exact_scores=prior.exact_scores if last.exact_scores is None else frozenset(last.exact_scores),
+    )
+    if prior.clarification or not prior.can_ask_for_preference:
+        return None
+    candidates = db.scalars(select(Place.id).where(*public_fields, *place_filter_conditions(**prior.scope)).limit(2))
+    return prior if len(candidates.all()) == 2 else None
+
+
 def resolve_context(db: Session, request: ChatRequest) -> SearchContext:
     normalized = _fold(request.message)
     rationale = bool(RECOMMENDATION_REASON.fullmatch(normalized.rstrip(" .?!")))
     reference = rationale or bool(REFERENCE.search(normalized))
-    previous = request.history[-1] if request.history and (reference or CONTINUATION.match(normalized)) else None
+    intent = score_intent(normalized)
+    last_turn = request.history[-1] if request.history else None
+    if intent.confirmed and last_turn:
+        pending = _pending_preference(db, request.history)
+        if pending is not None and intent.confirms(pending.score_filters):
+            return replace(pending, confirmed_scores=True)
+
+    continuation = reference or CONTINUATION.match(normalized) or intent.additive
+    previous = last_turn if continuation else None
     ids = previous.venue_ids if reference and previous else None
     if reference and not ids:
         return SearchContext("", None, None, ids, "Hangi mekanı kastettiğini belirtir misin?" if rationale else
                              "Hangi mekanları karşılaştırmak istediğini belirtir misin?")
     if rationale and previous:
         original = resolve_context(db, ChatRequest(message=previous.user_message, history=request.history[:-1]))
+        score_filters = previous.score_filters if previous.score_filters is not None else original.score_filters
+        confirmed = score_intent(_fold(previous.user_message)).confirms(score_filters)
         return SearchContext(
-            original.query,
+            "" if confirmed else original.query or (previous.user_message if original.bare_category else ""),
             previous.filters.district or original.district,
             previous.filters.category or original.category,
             ids,
@@ -94,34 +133,49 @@ def resolve_context(db: Session, request: ChatRequest) -> SearchContext:
             wants_reason=True,
             original_question=original.original_question or previous.user_message,
             min_rating=original.min_rating,
-            affordability=original.affordability,
+            score_filters=score_filters,
+            exact_scores=original.exact_scores if previous.exact_scores is None else frozenset(previous.exact_scores),
         )
 
     spans = [match.span() for match in REFERENCE.finditer(normalized)]
-    ratings = list(MIN_RATING.finditer(normalized))
+    # Explicit dimension scores can also contain phrases such as "en az 4 puan".
+    score_masked = list(normalized)
+    for start, end in intent.spans:
+        score_masked[start:end] = " " * (end - start)
+    score_free_text = "".join(score_masked)
+    ratings = list(MIN_RATING.finditer(score_free_text))
     min_rating = max((Decimal(match[1].replace(',', '.')) for match in ratings), default=None)
     spans.extend(match.span() for match in ratings)
+    if high := HIGH_RATING.search(normalized):
+        min_rating = max(min_rating or Decimal(4), Decimal(4))
+        spans.append(high.span())
     explicit = {}
-    for match in EXPLICIT.finditer(normalized):
+    for match in EXPLICIT.finditer(score_free_text):
         kind = "district" if match[1] == "ilçe" else "category"
         explicit.setdefault(kind, set()).add(match[2].strip())
         spans.append(match.span())
-    # Named clauses have their own value parsing. Mask them before matching free text.
-    masked = list(normalized)
+    # Mask both named filters and score phrases before looking for catalogue terms.
+    masked = list(score_free_text)
     for start, end in spans:
         masked[start:end] = " " * (end - start)
     free_text = "".join(masked)
+    spans.extend(intent.spans)
     values = {}
     stated_filter = False
+    bare_category = False
+    removed_filters = set()
     for kind, label in FILTERS:
         catalogue = _catalogue(db, kind)
         if kind == 'category':
-            catalogue.update({alias: catalogue[_fold(canonical)] for alias, canonical in CATEGORY_ALIASES.items()
+            aliases = CATEGORY_ALIASES | {"burger": "Hamburger"}
+            catalogue.update({alias: catalogue[_fold(canonical)] for alias, canonical in aliases.items()
                               if _fold(canonical) in catalogue})
+            bare_category = normalized.strip(" .?!") in catalogue
         remove = re.search(rf"\b{_fold(label)}\s+(?:fark etmez|önemli değil|filtresini kaldır)\b", free_text)
         if remove:
             spans.append(remove.span())
             values[kind] = None
+            removed_filters.add(kind)
             continue
         named = explicit.get(kind, set())
         if named - catalogue.keys():
@@ -145,17 +199,59 @@ def resolve_context(db: Session, request: ChatRequest) -> SearchContext:
             catalogue.get(_fold(prior_value), prior_value) if prior_value else None
         )
 
+    score_filters = intent.minimums.copy()
+    exact_scores = intent.exact
+    bare_minimum = standalone_minimum(normalized)
+    explicit_scores = intent.explicit or bare_minimum is not None
+    prior = None
+    if previous:
+        prior = resolve_context(db, ChatRequest(message=previous.user_message, history=request.history[:-1]))
+        score_filters = (previous.score_filters if previous.score_filters is not None else prior.score_filters) | score_filters
+        prior_exact = prior.exact_scores if previous.exact_scores is None else frozenset(previous.exact_scores)
+        exact_scores |= prior_exact - intent.minimums.keys()
+        if min_rating is None:
+            min_rating = prior.min_rating
+        for kind, _ in FILTERS:
+            if values[kind] is None and kind not in removed_filters:
+                values[kind] = getattr(prior, kind)
     message = list(request.message)
     for start, end in spans:
         message[start:end] = " " * (end - start)
     query = re.sub(r"\s+", " ", "".join(message)).strip(" ,;:.?!")
+    if intent.minimums:
+        query = re.sub(r"^(?:ve|ile)\s+|\s+(?:ve|ile)$", "", query, flags=re.IGNORECASE)
     residual = FILLER.sub("", REFERENCE.sub("", _fold(query)))
-    if not re.search(r"\w", residual):
-        if reference and not stated_filter:
+    structured_only = not re.search(r"\w", residual)
+    short = short_preference(normalized)
+    if not previous and last_turn and (short or intent.explicit or bare_minimum is not None or (structured_only and stated_filter != bool(score_filters))):
+        if pending := _pending_preference(db, request.history):
+            score_filters = pending.score_filters | score_filters
+            if bare_minimum is not None:
+                score_filters[next(iter(pending.score_filters))] = bare_minimum
+                structured_only = True
+                bare_minimum = None
+            if short:
+                score_filters.setdefault(short, 3)
+                structured_only = True
+            min_rating = min_rating or pending.min_rating
+            for kind, _ in FILTERS:
+                if values[kind] is None and kind not in removed_filters:
+                    values[kind] = getattr(pending, kind)
+    if bare_minimum is not None:
+        min_rating = Decimal(str(bare_minimum))
+        structured_only = True
+    if structured_only:
+        if reference and not (stated_filter or intent.explicit):
             return SearchContext("", **values, place_ids=ids, clarification="Mekanları hangi açıdan karşılaştırayım?")
-        if min_rating is not None or any(value is not None for value in values.values()):
+        if score_filters or min_rating is not None or any(value is not None for value in values.values()):
             query = ""
     # Generic venue wording can dominate similarity without describing any requested feature.
     query = GENERIC_VENUE_TAIL.sub("", query).rstrip(" ,;:.?!")
-    return SearchContext(query, **values, place_ids=ids, min_rating=min_rating,
-                         affordability=bool(AFFORDABILITY.search(_fold(query))))
+    if prior and prior.score_filters and prior.query:
+        query = " ve ".join(dict.fromkeys(filter(None, (prior.query, query))))
+    return SearchContext(
+        query, **values, place_ids=ids, min_rating=min_rating, score_filters=score_filters,
+        exact_scores=exact_scores,
+        explicit_scores=explicit_scores,
+        bare_category=bare_category and not score_filters,
+    )
