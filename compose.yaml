@@ -4,6 +4,11 @@ x-backend-image: &backend_image
     context: ./backend
     target: local
 
+x-local-postgres: &local_postgres
+  POSTGRES_DB: ${LOCAL_POSTGRES_DB:-places}
+  POSTGRES_USER: ${LOCAL_POSTGRES_USER:-places}
+  POSTGRES_PASSWORD: ${LOCAL_POSTGRES_PASSWORD:-local-dev-password}
+
 x-embedding-environment: &embedding_environment
   RAG_MODE: ${RAG_MODE:-local}
   HF_HUB_CACHE: /model-cache
@@ -24,10 +29,7 @@ x-embedding-cache: &embedding_cache
 services:
   db:
     image: pgvector/pgvector:0.8.7-pg17-bookworm
-    environment: &postgres_environment
-      POSTGRES_DB: ${POSTGRES_DB:?Copy .env.example to .env}
-      POSTGRES_USER: ${POSTGRES_USER:?Copy .env.example to .env}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Copy .env.example to .env}
+    environment: *local_postgres
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -38,8 +40,8 @@ services:
 
   migrate:
     <<: *backend_image
-    environment: &database_client_environment
-      <<: *postgres_environment
+    environment: &local_database_client
+      <<: *local_postgres
       POSTGRES_HOST: db
       POSTGRES_PORT: "5432"
     volumes:
@@ -52,11 +54,12 @@ services:
   backend:
     <<: *backend_image
     environment:
-      <<: [*database_client_environment, *embedding_environment]
+      <<: [*local_database_client, *embedding_environment]
       ADMIN_API_TOKEN: ${ADMIN_API_TOKEN:-}
       ADMIN_USERNAME: ${ADMIN_USERNAME:-}
       ADMIN_PASSWORD_HASH: ${ADMIN_PASSWORD_HASH:-}
       ADMIN_COOKIE_SECURE: ${ADMIN_COOKIE_SECURE:-false}
+      PHOTO_STORAGE_BACKEND: local
       PHOTO_STORAGE_DIR: /var/lib/venue/photos
       RAG_LLM_URL: ${RAG_LLM_URL-http://llm:8080}
       RAG_LLM_MODEL: ${RAG_LLM_MODEL:-venue-assistant}
@@ -81,7 +84,7 @@ services:
   indexer:
     <<: *backend_image
     environment:
-      <<: [*database_client_environment, *embedding_environment]
+      <<: [*local_database_client, *embedding_environment]
     command: ["python", "-m", "app.rag.index_cli", "--watch", "30"]
     volumes:
       - ./backend:/app:ro
