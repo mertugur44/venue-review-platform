@@ -12,7 +12,7 @@ export interface PlaceFields {
   city: string
   district: string
   address: string
-  category: string
+  category?: string
   overall_rating: number
   last_visit_date: string
   short_review: string | null
@@ -85,6 +85,7 @@ export const getAdminPlace = (id: number, signal: AbortSignal) =>
   adminRequest<AdminPlace>(`/places/${id}`, { signal })
 export const getAdminPlaces = (offset: number, signal: AbortSignal) =>
   adminRequest<{ items: AdminPlace[] }>(`/places?limit=${adminPageSize + 1}&offset=${offset}`, { signal })
+export const getAdminCategories = (signal: AbortSignal) => adminRequest<string[]>('/places/categories', { signal })
 export const deleteAdminPlace = (id: number) =>
   adminRequest<void>(`/places/${id}`, { method: 'DELETE' })
 

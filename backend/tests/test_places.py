@@ -41,6 +41,7 @@ def test_admin_routes_require_authentication(request_api, admin_headers, headers
     for method, path in (
         ("GET", ADMIN),
         ("GET", f"{ADMIN}/1"),
+        ("GET", f"{ADMIN}/categories"),
         ("POST", ADMIN),
         ("PATCH", f"{ADMIN}/1"),
         ("DELETE", f"{ADMIN}/1"),
@@ -110,6 +111,54 @@ def test_create_update_and_delete_place(db_api, admin_headers, place_payload, po
     )
 
 
+def test_category_catalog_reuses_canonical_names_and_preserves_legacy(
+    db_api, admin_headers, place_payload, postgres_connection,
+):
+    legacy_id = postgres_connection.scalar(text("""
+        INSERT INTO places (name, district, category, status)
+        VALUES ('Eski kayıt', 'Moda', 'hamburgerci', 'draft')
+        RETURNING id
+    """))
+    legacy_path = f"{ADMIN}/{legacy_id}"
+
+    def create(category, **fields):
+        return db_api(
+            "POST", ADMIN, headers=admin_headers,
+            json={**place_payload, "category": category, **fields},
+        )
+
+    defaults = [
+        "Cafe", "Fırın", "Hamburger", "Pizza", "Pide", "Tatlı", "Tavuk",
+        "Kebap", "Döner", "Esnaf Lokantası", "Restoran",
+    ]
+    assert db_api("GET", f"{ADMIN}/categories", headers=admin_headers).json() == defaults
+
+    for supplied, expected in (
+        ("Hamburger", "Hamburger"), (" hamburger ", "Hamburger"), ("hamburgerci", "Hamburger"),
+        ("cafe", "Cafe"), (" KAFE ", "Cafe"), (" esnaf   lokantası ", "Esnaf Lokantası"),
+    ):
+        response = create(supplied)
+        assert response.status_code == 201, response.text
+        assert response.json()["category"] == expected
+
+    custom = create("  Akdeniz   mutfağı ", status="draft")
+    assert custom.status_code == 201, custom.text
+    assert custom.json()["category"] == "Akdeniz Mutfağı"
+    assert create("AKDENİZ\tMUTFAĞI").json()["category"] == "Akdeniz Mutfağı"
+    assert db_api("GET", f"{ADMIN}/categories", headers=admin_headers).json() == [*defaults, "Akdeniz Mutfağı"]
+    assert create(" \t ").status_code == 422
+
+    filtered = db_api("GET", PUBLIC, params={"category": "Akdeniz Mutfağı"}).json()["items"]
+    assert [place["category"] for place in filtered] == ["Akdeniz Mutfağı"]
+    edited = db_api("PATCH", legacy_path, headers=admin_headers, json={"name": "Yeni ad"})
+    assert edited.status_code == 200, edited.text
+    assert edited.json()["category"] == "hamburgerci"
+    assert db_api("PATCH", legacy_path, headers=admin_headers, json={"category": "hamburgerci"}).json()["category"] == "hamburgerci"
+    changed = db_api("PATCH", legacy_path, headers=admin_headers, json={"category": "Hamburger"})
+    assert changed.status_code == 200, changed.text
+    assert changed.json()["category"] == "Hamburger"
+
+
 def test_list_search_filters_and_pagination(db_api, admin_headers, place_payload):
     for name, district, category in (
         ("Coffee 100%", "Moda", "Kafe"),
@@ -127,7 +176,7 @@ def test_list_search_filters_and_pagination(db_api, admin_headers, place_payload
         assert response.status_code == 200, response.text
         return response.json()
 
-    combined = list_page(q="  COFFEE ", district="moda", category="KAFE")
+    combined = list_page(q="  COFFEE ", district="moda", category="CAFE")
     assert [place["name"] for place in combined["items"]] == ["Coffee 100%"]
     assert combined["items"][0]["overall_rating"] == 3.5
     admin_list = db_api("GET", ADMIN, headers=admin_headers, params={"q": "Coffee 100%"})

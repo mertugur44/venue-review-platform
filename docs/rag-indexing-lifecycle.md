@@ -2,6 +2,8 @@
 
 Venue Review Platform için öneri, içerik değişikliğiyle birlikte PostgreSQL’e dayanıklı iş kaydı yazmak ve embedding’i commit sonrasında tek bir yerel süreçte üretmek. İlk backfill ve elle onarım aynı sürecin tek seferlik CLI çalıştırmasıyla yapılır. Otomatik indeksleme açıldığında Docker Compose aynı komutu uzun ömürlü tek bir servis olarak çalıştırır. 15–30 mekan için sürekli çalışan bir worker hacim nedeniyle gerekli değildir. Otomatik indeksleme isteniyorsa worker’ın değeri, admin isteğini uzatmadan işleri tamamlaması ve yeniden başlatma sonrasında devam etmesidir.
 
+Çalışan sürümde `python -m app.rag.index_cli --watch 30`, yayınlanan ve güncellenen kaynakları commit sonrasında tarar. Kaynak ve kayıtlı parmak izi yeniden başlatmalarda da değişikliğin tespitini sağlar. Parçalar 320 karakterlik kaynak kartı sınırına ve modelin token sınırına uyar. Aşağıdaki iş tablosu akışı gelecekteki kuyruk taslağıdır.
+
 ## 1. Veri ve süreç sorumlulukları
 
 - **Yazma yolu** mevcut admin kaydetme işlemi içinde yayın uygunluğunu ve kaynak değişikliğini değerlendirir. Gerekirse deterministik parçaları ve `pending` işlerini aynı DB transaction’ında yazar. Modeli yüklemez.

@@ -1,4 +1,6 @@
 import logging
+import re
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -8,10 +10,11 @@ from sqlalchemy.orm import Session
 from app.models import Place, Review, ReviewChunk, Visit
 from app.place_queries import public_fields
 from app.rag.embeddings import EmbeddingProvider, validate_dimensions
-from app.rag.repository import source_fingerprint, store_chunk_embedding
+from app.rag.repository import MAX_SNIPPET_LENGTH, source_fingerprint, store_chunk_embedding
 
 
 logger = logging.getLogger(__name__)
+SENTENCE_END = re.compile(r"[.!?](?=\s)")
 
 
 class IndexEmbeddingProvider(EmbeddingProvider, Protocol):
@@ -105,7 +108,21 @@ def _chunks(db: Session, source: Source, *, lock: bool = False) -> list[ChunkSta
     return [ChunkState(*row) for row in db.execute(statement)]
 
 
-def _split(text: str, provider: IndexEmbeddingProvider) -> list[str]:
+def _snippet_chunks(text: str) -> Iterator[str]:
+    text = text.strip()
+    while len(text) > MAX_SNIPPET_LENGTH:
+        # Read one extra character to recognize a sentence ending exactly at the limit.
+        window = text[:MAX_SNIPPET_LENGTH + 1]
+        end = max((match.end() for match in SENTENCE_END.finditer(window)), default=0)
+        if not end:
+            end = max((match.start() for match in re.finditer(r"\s+", window)), default=MAX_SNIPPET_LENGTH)
+        yield text[:end].rstrip()
+        text = text[end:].lstrip()
+    if text:
+        yield text
+
+
+def _split_for_tokens(text: str, provider: IndexEmbeddingProvider) -> list[str]:
     text = text.strip()
     if not text:
         return []
@@ -117,7 +134,11 @@ def _split(text: str, provider: IndexEmbeddingProvider) -> list[str]:
     # Keep short sources intact and prefer a nearby text boundary for long ones.
     boundary = max(text.rfind(char, max(1, midpoint // 2), midpoint + 1) for char in (" ", "\n", "\t"))
     split_at = boundary if boundary > 0 else midpoint
-    return _split(text[:split_at], provider) + _split(text[split_at:], provider)
+    return _split_for_tokens(text[:split_at], provider) + _split_for_tokens(text[split_at:], provider)
+
+
+def _split(text: str, provider: IndexEmbeddingProvider) -> list[str]:
+    return [part for chunk in _snippet_chunks(text) for part in _split_for_tokens(chunk, provider)]
 
 
 def _prepare(

@@ -1,12 +1,15 @@
 from datetime import date
 
 import pytest
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 
+from app.db import get_db
+from app.main import app
 from app.models import EmbeddingJob, Place, Review, ReviewChunk, User, Visit
+from app.rag import index_cli
 from app.rag.indexing import backfill
-from app.rag.repository import source_fingerprint
+from app.rag.repository import MAX_SNIPPET_LENGTH, source_fingerprint
 from app.rag.service import semantic_search
 
 
@@ -157,6 +160,93 @@ def test_embedding_failure_leaves_chunks_in_place_and_search_rejects_stale_sourc
             "Geçmiş ziyaret sakindi.",
         ]
     assert backfill(db, provider).indexed_chunks == 1
+
+
+def test_watch_indexes_admin_creates_edits_and_publishes_without_reembedding(
+    request_api, admin_headers, postgres_engine, monkeypatch,
+):
+    provider = FakeProvider(max_chars=500)
+    endpoint = "/api/v1/admin/places"
+    first_sentence = ("Fırından yeni çıkan pizza çok lezzetliydi. " * 5).strip()
+    second_sentence = ("Ev yapımı sosu çok beğendim. " * 5).strip()
+    long_review = f"{first_sentence} {second_sentence}"
+    assert len(first_sentence) <= MAX_SNIPPET_LENGTH < len(long_review)
+    new_body = "Yeni fırının pizzası ince hamurlu."
+    draft_body = "Sakin bir bahçe."
+    ids = []
+    base = {
+        "name": "İndekslenebilir mekan", "city": "İstanbul", "district": "Moda",
+        "address": "Sahil Sokak", "category": "Pizza", "overall_rating": 4, "last_visit_date": "2026-11-01",
+    }
+
+    def admin(method, path=endpoint, **payload):
+        response = request_api(method, path, headers=admin_headers, json=payload)
+        assert response.status_code in (200, 201), response.text
+        return response.json()
+
+    admin_pids = set()
+
+    def separate_request_session():
+        with Session(postgres_engine, expire_on_commit=False) as session:
+            admin_pids.add(session.scalar(select(func.pg_backend_pid())))
+            yield session
+
+    monkeypatch.setitem(app.dependency_overrides, get_db, separate_request_session)
+
+    def chunks():
+        with postgres_engine.connect() as connection:
+            return chunk_rows(connection)
+
+    def published():
+        return [row for row in chunks() if row.place_id == ids[0]]
+
+    def next_tick():
+        assert not chunks()
+        ids.append(admin("POST", **base, status="published", short_review=long_review)["id"])
+        ids.append(admin("POST", **base, status="draft", short_review=draft_body)["id"])
+        yield
+
+        rows = published()
+        assert len(rows) == len(chunks()) == 2
+        assert all(row.content in long_review and len(row.content) <= MAX_SNIPPET_LENGTH for row in rows)
+        assert all(row.source_fingerprint == source_fingerprint(long_review) for row in rows)
+        with Session(postgres_engine) as session:
+            assert semantic_search(session, provider, "pizza", max_content_length=MAX_SNIPPET_LENGTH)
+        admin("PATCH", f"{endpoint}/{ids[0]}", short_review=new_body)
+        admin("PATCH", f"{endpoint}/{ids[1]}", status="published")
+        with Session(postgres_engine) as session:
+            assert not semantic_search(session, provider, "pizza", place_ids=[ids[0]])
+        yield
+
+        assert [row.content for row in published()] == [new_body]
+        assert {row.content for row in chunks()} == {new_body, draft_body}
+        before = chunks()
+        admin("PATCH", f"{endpoint}/{ids[0]}", name="Güncel isim")
+        yield
+
+        assert chunks() == before
+        assert len(provider.embedded) == 4
+        raise KeyboardInterrupt
+
+    ticks = next_tick()
+
+    def advance_poll(seconds):
+        assert seconds == 30
+        return next(ticks)
+
+    monkeypatch.setattr(index_cli, "sleep", advance_poll)
+    try:
+        with postgres_engine.connect() as watcher:
+            assert watcher.scalar(select(func.count()).select_from(Place)) == 0
+            watcher_pid = watcher.scalar(select(func.pg_backend_pid()))
+            watcher.commit()
+            with pytest.raises(KeyboardInterrupt):
+                index_cli.reconcile(watcher, provider, place_id=None, interval=30)
+        assert admin_pids and watcher_pid not in admin_pids
+    finally:
+        if ids:
+            with postgres_engine.begin() as connection:
+                connection.execute(delete(Place).where(Place.id.in_(ids)))
 
 
 def test_concurrent_source_edit_during_inference_discards_result(postgres_connection, corpus):

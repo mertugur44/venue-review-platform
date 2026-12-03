@@ -34,14 +34,23 @@ export const maxApiInteger = 2_147_483_647
 const placesUrl = '/api/v1/places'
 
 export class ApiError extends Error {
-  constructor(public readonly status: number) {
+  constructor(
+    public readonly status: number,
+    public readonly data?: unknown,
+    public readonly retryAfter?: string | null,
+  ) {
     super(`HTTP ${status}`)
   }
 }
 
-async function get<T>(url: string, signal: AbortSignal): Promise<T> {
-  const response = await fetch(url, { signal, headers: { Accept: 'application/json' } })
-  if (!response.ok) throw new ApiError(response.status)
+export async function requestJson<T>(url: string, { headers, ...options }: RequestInit): Promise<T> {
+  const requestHeaders = new Headers(headers)
+  requestHeaders.set('Accept', 'application/json')
+  const response = await fetch(url, { ...options, headers: requestHeaders })
+  if (!response.ok) {
+    const data: unknown = await response.json().catch(() => undefined)
+    throw new ApiError(response.status, data, response.headers.get('Retry-After'))
+  }
   return response.json()
 }
 
@@ -49,28 +58,36 @@ export function getPlaces(filters: Filters, limit: number, offset: number, signa
   const params = new URLSearchParams(filters)
   params.set('limit', String(limit))
   params.set('offset', String(offset))
-  return get<PlacePage>(`${placesUrl}?${params}`, signal)
+  return requestJson<PlacePage>(`${placesUrl}?${params}`, { signal })
 }
 
 export function getPlace(id: number, signal: AbortSignal) {
-  return get<Place>(`${placesUrl}/${id}`, signal)
+  return requestJson<Place>(`${placesUrl}/${id}`, { signal })
+}
+
+export function filterValueKey(value: string) {
+  return value.toLowerCase().replace(/\u0307/g, '')
 }
 
 export async function getFilterOptions(signal: AbortSignal) {
   const districts = new Set<string>()
-  const categories = new Set<string>()
+  const categories = new Map<string, string>()
   let offset = 0
 
   while (offset <= maxApiInteger) {
     const page = await getPlaces({}, 100, offset, signal)
     for (const place of page.items) {
       districts.add(place.district)
-      categories.add(place.category)
+      const key = filterValueKey(place.category)
+      const previous = categories.get(key)
+      if (previous === undefined || previous === previous.toLocaleLowerCase('tr-TR')) {
+        categories.set(key, place.category)
+      }
     }
     if (page.items.length < page.limit) break
     offset += page.limit
   }
 
-  const sort = (values: Set<string>) => [...values].sort((a, b) => a.localeCompare(b, 'tr'))
-  return { districts: sort(districts), categories: sort(categories) }
+  const sort = (values: Iterable<string>) => [...values].sort((a, b) => a.localeCompare(b, 'tr'))
+  return { districts: sort(districts), categories: sort(categories.values()) }
 }

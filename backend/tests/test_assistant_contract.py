@@ -193,6 +193,20 @@ def test_calibrated_distance_default_and_override(db_api, data, provider, monkey
     assert [card["venue_id"] for card in response.json()["sources"]] == [place.id]
 
 
+def test_clear_ranked_result_below_the_old_gap_returns_only_one_card(db_api, data, provider):
+    best = add_place(data)
+    runner_up = add_place(data)
+    for place, distance in ((best, 0.345), (runner_up, 0.382)):
+        similarity = 1 - distance
+        indexed(data, place, vector=(similarity, sqrt(1 - similarity**2), 0))
+    data.commit()
+
+    response = db_api("POST", CHAT, json={"message": "sessiz çalışma"})
+    assert response.status_code == 200
+    assert response.json()["status"] == "retrieval_only"
+    assert [source["venue_id"] for source in response.json()["sources"]] == [best.id]
+
+
 def test_ambiguous_ranking_abstains_even_if_runner_up_is_just_outside_cutoff(db_api, data, provider):
     for similarity in (0.53, 0.51):
         indexed(data, add_place(data), vector=(similarity, sqrt(1 - similarity**2), 0))
@@ -395,6 +409,36 @@ def test_grounded_follow_up_never_sends_draft_deleted_or_out_of_scope_venues(db_
     assert result["status"] == "success"
     assert [card["venue_id"] for card in result["sources"]] == [valid.id]
     assert generator.calls[0][1]["evidence"] == [{"venue_id": valid.id, "snippet": valid.short_review}]
+
+
+def test_rationale_follow_up_reuses_previous_query_and_only_its_sources(db_api, data, provider, generator):
+    place = add_place(data, name="Taş Fırın", category="Pizza", short_review="İnce hamuru çok beğendim.")
+    unrelated = add_place(data, name="Başka Mekan", category="Pizza")
+    indexed(data, place)
+    indexed(data, unrelated)
+    data.commit()
+
+    result = db_api("POST", CHAT, json={
+        "message": "Burayı neden önerdin?",
+        "history": [{
+            "user_message": "İnce hamurlu pizza istiyorum",
+            "filters": {"category": "Pizza"},
+            "venue_ids": [place.id],
+        }],
+    }).json()
+
+    assert result["status"] == "success"
+    assert [card["venue_id"] for card in result["sources"]] == [place.id]
+    assert place.short_review in result["answer"] and unrelated.name not in result["answer"]
+    assert result["applied_filters"][0]["value"] == "Pizza"
+    assert provider.queries == ["İnce hamurlu istiyorum"]
+    payload = generator.calls[0][1]
+    assert payload["question"] == "Burayı neden önerdin?"
+    assert payload["evidence"] == [{"venue_id": place.id, "snippet": place.short_review}]
+
+    result = db_api("POST", CHAT, json={"message": "Burayı neden önerdin?"}).json()
+    assert result["status"] == "insufficient_evidence"
+    assert len(generator.calls) == 1
 
 
 @pytest.mark.parametrize("case", ["stale_short", "stale_review", "no_matching_venue"])

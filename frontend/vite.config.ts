@@ -7,6 +7,7 @@ export default defineConfig(({ mode }) => {
   const proxy = {
     '/api/v1/places': target,
     '/api/v1/admin': target,
+    '/api/v1/assistant': target,
   }
 
   return {

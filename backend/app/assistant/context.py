@@ -15,6 +15,9 @@ REFERENCE = re.compile(
     r"|(?:ilk|önceki|ikinci|üçüncü|son) (?:mekan|yer))\b"
 )
 CONTINUATION = re.compile(r"^(?:peki\b|ya (?:daha|bir de)\b)")
+RECOMMENDATION_REASON = re.compile(
+    r"(?:(?:burayı|orayı|bunu|bu (?:mekanı|yeri))\s+)?(?:neden|niye)\s+(?:önerdin|seçtin)"
+)
 EXPLICIT = re.compile(r"\b(ilçe|kategori)\s*[:=]\s*([^,;?!\n]*)")
 FILLER = re.compile(
     r"\b(?:mekan(?:ları?|ı)?|yer(?:leri?|i)?|öner(?:i|ir misin)?|göster(?:ir misin)?|listele|"
@@ -64,11 +67,22 @@ def _catalogue(db: Session, kind: FilterType) -> dict[str, str]:
 
 def resolve_context(db: Session, request: ChatRequest) -> SearchContext:
     normalized = _fold(request.message)
-    reference = bool(REFERENCE.search(normalized))
+    rationale = bool(RECOMMENDATION_REASON.fullmatch(normalized.rstrip(" .?!")))
+    reference = rationale or bool(REFERENCE.search(normalized))
     previous = request.history[-1] if request.history and (reference or CONTINUATION.match(normalized)) else None
     ids = previous.venue_ids if reference and previous else None
     if reference and not ids:
-        return SearchContext("", None, None, ids, "Hangi mekanları karşılaştırmak istediğini belirtir misin?")
+        return SearchContext("", None, None, ids, "Hangi mekanı kastettiğini belirtir misin?" if rationale else
+                             "Hangi mekanları karşılaştırmak istediğini belirtir misin?")
+    if rationale and previous:
+        original = resolve_context(db, ChatRequest(message=previous.user_message, history=request.history[:-1]))
+        return SearchContext(
+            original.query,
+            previous.filters.district or original.district,
+            previous.filters.category or original.category,
+            ids,
+            original.clarification,
+        )
 
     spans = [match.span() for match in REFERENCE.finditer(normalized)]
     explicit = {}

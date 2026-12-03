@@ -12,6 +12,9 @@ from app.place_queries import place_filter_conditions, public_fields
 from app.rag.embeddings import normalize_embedding, validate_dimensions
 
 
+MAX_SNIPPET_LENGTH = 320
+
+
 @dataclass(frozen=True, slots=True)
 class PlaceEvidence:
     review_id: int | None

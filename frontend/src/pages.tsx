@@ -1,12 +1,11 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
-import { ApiError, filterLimits, getFilterOptions, getPlace, getPlaces, maxApiInteger, type Filters, type Place } from './api'
-import { PhotoGallery, PlaceCard, StatusPanel, TadimetreScore } from './components'
+import { ApiError, filterLimits, filterValueKey, getFilterOptions, getPlace, getPlaces, maxApiInteger, type Filters, type Place } from './api'
+import { displayLabel, PhotoGallery, PlaceCard, StatusPanel, TadimetreScore, VisitDate } from './components'
 import { PublicPhotoGallery } from './public-photo-gallery'
 import { Link, navigate } from './navigation'
 
 const pageSize = 12
 const filterKeys = ['q', 'district', 'category'] as const
-const visitDateFormat = new Intl.DateTimeFormat('tr-TR', { dateStyle: 'long', timeZone: 'UTC' })
 const updateDateFormat = new Intl.DateTimeFormat('tr-TR', { dateStyle: 'long', timeZone: 'Europe/Istanbul' })
 
 type RequestState<T> =
@@ -58,7 +57,10 @@ function listUrl(filters: Filters, offset = 0) {
 }
 
 function filterValues(values: string[], selected?: string) {
-  return selected && !values.includes(selected) ? [selected, ...values] : values
+  if (!selected || values.includes(selected)) return values
+  const key = filterValueKey(selected)
+  const match = values.find((value) => filterValueKey(value) === key)
+  return match ? values.map((value) => value === match ? selected : value) : [selected, ...values]
 }
 
 function FilterForm({ filters }: { filters: Filters }) {
@@ -82,7 +84,7 @@ function FilterForm({ filters }: { filters: Filters }) {
           <select name="district" defaultValue={filters.district ?? ''} disabled={state.status !== 'success' && !filters.district}>
             <option value="">Tüm ilçeler</option>
             {filterValues(options.districts, filters.district).map((district) => (
-              <option key={district}>{district}</option>
+              <option key={district} value={district}>{displayLabel(district)}</option>
             ))}
           </select>
         </label>
@@ -91,7 +93,7 @@ function FilterForm({ filters }: { filters: Filters }) {
           <select name="category" defaultValue={filters.category ?? ''} disabled={state.status !== 'success' && !filters.category}>
             <option value="">Tüm kategoriler</option>
             {filterValues(options.categories, filters.category).map((category) => (
-              <option key={category}>{category}</option>
+              <option key={category} value={category}>{displayLabel(category)}</option>
             ))}
           </select>
         </label>
@@ -227,7 +229,7 @@ export function PlaceDetail({ place, gallery, rating, titleAside }: {
     <article className="detail">
       <header className="detail-header">
         <div className="detail-info">
-          <p className="category">{place.category}</p>
+          <p className="category">{displayLabel(place.category)}</p>
           <div className="detail-title">
             <h1 id="page-title">{place.name}</h1>
             {titleAside}
@@ -236,7 +238,7 @@ export function PlaceDetail({ place, gallery, rating, titleAside }: {
           <dl className="dates">
             {place.last_visit_date && <div>
               <dt>Son ziyaret</dt>
-              <dd><time dateTime={place.last_visit_date}>{visitDateFormat.format(new Date(place.last_visit_date))}</time></dd>
+              <dd><VisitDate date={place.last_visit_date} /></dd>
             </div>}
             {place.updated_at !== place.created_at && (
               <div>

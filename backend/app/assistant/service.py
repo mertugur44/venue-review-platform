@@ -30,7 +30,7 @@ EmbeddingLoader = Callable[[], EmbeddingProvider]
 inference_slot = BoundedSemaphore(1)
 photo_url = TypeAdapter(PhotoUrl)
 DEFAULT_MAX_DISTANCE = 0.48
-MIN_DISTANCE_GAP = 0.04
+MIN_DISTANCE_GAP = 0.035
 
 
 class AssistantUnavailable(RuntimeError):

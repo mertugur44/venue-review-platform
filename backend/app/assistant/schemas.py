@@ -3,6 +3,8 @@ from typing import Annotated, Literal
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints, field_validator
 from pydantic.json_schema import SkipJsonSchema
 
+from app.rag.repository import MAX_SNIPPET_LENGTH
+
 
 def _message_without_nul(value: str) -> str:
     if "\x00" in value:
@@ -19,7 +21,6 @@ CategoryText = Annotated[str, StringConstraints(strip_whitespace=True, min_lengt
 VenueId = Annotated[int, Field(ge=1, le=2_147_483_647)]
 FilterType = Literal["district", "category"]
 MAX_SOURCES = 3
-MAX_SNIPPET_LENGTH = 320
 MAX_ANSWER_LENGTH = 1200
 
 

@@ -16,6 +16,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.formparsers import MultiPartException
 
 from app.auth import require_admin
+from app.categories import canonical_category, category_options
 from app.db import get_db
 from app.models import Photo, Place
 from app.photo_storage import LocalPhotoStorage, is_managed, managed_photo_url
@@ -221,6 +222,13 @@ def save_place(
     removed: list[str | None] | None = None
     try:
         for field, value in fields.items():
+            if field == "category" and value != place.category:
+                try:
+                    value = canonical_category(db, value)
+                except ValidationError as exc:
+                    raise HTTPException(status_code=422, detail=[
+                        {"loc": ["body", "category"], "msg": "Invalid category", "type": "value_error"},
+                    ]) from exc
             setattr(place, field, value)
         if fields.get("status") == "published" and any(
             getattr(place, field) is None for field in publication_fields
@@ -275,6 +283,11 @@ def public_photo(place_id: PlaceId, photo_id: PlaceId, db: Database):
 @admin_router.get("", response_model=PlacePage[AdminPlaceResponse])
 def admin_list(db: Database, filters: Filters):
     return list_places(db, filters, public=False)
+
+
+@admin_router.get("/categories", response_model=list[str])
+def admin_categories(db: Database):
+    return category_options(db)
 
 
 @admin_router.get("/{place_id}", response_model=AdminPlaceResponse)

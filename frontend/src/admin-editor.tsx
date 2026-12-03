@@ -1,11 +1,14 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
-import { adminError, saveAdminPlace, type AdminPlace, type PlaceStatus } from './admin-api'
+import { adminError, getAdminCategories, saveAdminPlace, type AdminPlace, type PlaceStatus } from './admin-api'
 import type { Photo } from './api'
 import { PhotoFrame, TadimetreScore } from './components'
 import { Link, navigate } from './navigation'
+import { useRequest } from './pages'
 
 type GalleryEntry = { photo: Photo } | { file: File; id: number }
 const scores = Array.from({ length: 9 }, (_, index) => 1 + index * 0.5)
+const categoryPrefix = 'category:'
+const newCategoryOption = 'new'
 const maxPhotos = 30
 const megabyte = 1024 ** 2
 const supportedTypes = ['image/jpeg', 'image/png', 'image/webp']
@@ -24,6 +27,10 @@ function LocalPhoto({ file }: { file: File }) {
 export function AdminEditor({ place }: { place?: AdminPlace }) {
   const [gallery, setGallery] = useState<GalleryEntry[]>(() => place?.photos.map((photo) => ({ photo })) ?? [])
   const [rating, setRating] = useState(place?.overall_rating ?? 0)
+  const { state: categoryState, retry: retryCategories } = useRequest(getAdminCategories)
+  const categories = categoryState.status === 'success' ? categoryState.data : []
+  const [categoryChoice, setCategoryChoice] = useState(place ? categoryPrefix + place.category : '')
+  const addingCategory = categoryChoice === newCategoryOption
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [photoError, setPhotoError] = useState('')
@@ -80,6 +87,11 @@ export function AdminEditor({ place }: { place?: AdminPlace }) {
     event.preventDefault()
     const fields = new FormData(event.currentTarget)
     const value = (name: string) => String(fields.get(name) ?? '').trim()
+    const category = addingCategory ? value('new_category') : categoryChoice.slice(categoryPrefix.length)
+    if (!category.trim()) {
+      setError('Bir kategori seçin veya yeni kategori adını yazın.')
+      return
+    }
     const files: File[] = []
     const photos = gallery.map((entry) => {
       if ('photo' in entry) return { photo_id: entry.photo.id }
@@ -92,7 +104,8 @@ export function AdminEditor({ place }: { place?: AdminPlace }) {
     try {
       await saveAdminPlace(place, {
         name: value('name'), city: value('city'), district: value('district'), address: value('address'),
-        category: value('category'), overall_rating: rating, last_visit_date: value('last_visit_date'),
+        category: addingCategory || category !== place?.category ? category : undefined,
+        overall_rating: rating, last_visit_date: value('last_visit_date'),
         short_review: value('short_review') || null, status: value('status') as PlaceStatus,
       }, photos, files)
       navigate('/admin/places')
@@ -117,7 +130,36 @@ export function AdminEditor({ place }: { place?: AdminPlace }) {
           <label>Şehir<input name="city" maxLength={120} defaultValue={place?.city ?? ''} required /></label>
           <label>İlçe<input name="district" maxLength={120} defaultValue={place?.district} required /></label>
           <label className="admin-full">Açık adres<input name="address" maxLength={500} defaultValue={place?.address ?? ''} required /></label>
-          <label>Kategori<input name="category" maxLength={80} defaultValue={place?.category} required /></label>
+          <div className="admin-field">
+            <label htmlFor="admin-category">Kategori</label>
+            <select
+              id="admin-category"
+              value={categoryChoice}
+              onChange={(event) => setCategoryChoice(event.currentTarget.value)}
+              disabled={categoryState.status !== 'success'}
+              required
+            >
+              <option value="" disabled>Kategori seçin</option>
+              {place && !categories.includes(place.category) && (
+                <option value={categoryPrefix + place.category}>{place.category} (mevcut)</option>
+              )}
+              {categories.map((name) => <option key={name} value={categoryPrefix + name}>{name}</option>)}
+              <option value={newCategoryOption}>+ Yeni kategori ekle</option>
+            </select>
+            {categoryState.status === 'loading' && <p className="admin-help" role="status">Kategoriler yükleniyor…</p>}
+            {categoryState.status === 'error' && (
+              <p className="admin-help" role="status">
+                Kategoriler yüklenemedi.{' '}
+                <button className="ui-button ui-button--secondary ui-button--compact" type="button" onClick={retryCategories}>Tekrar dene</button>
+              </p>
+            )}
+            {addingCategory && (
+              <label>Yeni kategori adı
+                <input name="new_category" maxLength={80} required />
+                <span className="admin-help">Eşleşen bir ad varsa mevcut kategori kullanılır.</span>
+              </label>
+            )}
+          </div>
           <label>Son ziyaret tarihi<input name="last_visit_date" type="date" defaultValue={place?.last_visit_date ?? ''} required /></label>
           <div className="admin-field">
             <label htmlFor="admin-rating">Genel puan</label>

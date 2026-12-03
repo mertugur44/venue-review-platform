@@ -1,6 +1,7 @@
 import { lazy, StrictMode, Suspense, useEffect, useRef } from 'react'
 import { createRoot } from 'react-dom/client'
 import { maxApiInteger } from './api'
+import { Assistant } from './assistant'
 import { TadimetreWordmark } from './components'
 import { Link, useLocation } from './navigation'
 import { DetailPage, HomePage, NotFound } from './pages'
@@ -55,6 +56,7 @@ function App() {
           </div>
         )}
       </main>
+      <Assistant />
     </div>
   )
 }

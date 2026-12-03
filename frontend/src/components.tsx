@@ -3,6 +3,10 @@ import type { Photo, Place } from './api'
 import { Link } from './navigation'
 import './tadimetre.css'
 
+export function displayLabel(value: string) {
+  return value.charAt(0).toLocaleUpperCase('tr-TR') + value.slice(1)
+}
+
 export function TadimetreWordmark({ href }: { href?: string }) {
   const text = <><span aria-hidden="true">tadi</span><span aria-hidden="true">metre</span></>
   return href
@@ -95,6 +99,12 @@ export function PhotoFrame({ photo, eager = false, fullSizeLabel, fillBackdrop =
   )
 }
 
+const visitDateFormat = new Intl.DateTimeFormat('tr-TR', { dateStyle: 'long', timeZone: 'UTC' })
+
+export function VisitDate({ date }: { date: string }) {
+  return <time dateTime={date}>{visitDateFormat.format(new Date(date))}</time>
+}
+
 export function PlaceCard({ place, from }: { place: Place; from: string }) {
   const detail = `/mekanlar/${place.id}${from}`
   const cover = place.photos.find((photo) => photo.url)
@@ -105,10 +115,11 @@ export function PlaceCard({ place, from }: { place: Place; from: string }) {
       <Link href={detail} className="card-link" aria-labelledby={`place-${place.id}`}>
         <PhotoFrame photo={cover} fillBackdrop />
         <div className="card-content">
-          <p className="category">{place.category}</p>
+          <p className="category">{displayLabel(place.category)}</p>
           <h3 id={`place-${place.id}`}>{place.name}</h3>
           <p className="location">{place.district} / {place.city}</p>
           <TadimetreScore value={place.overall_rating} />
+          {place.last_visit_date && <p className="card-visit">Son ziyaret · <VisitDate date={place.last_visit_date} /></p>}
           {review && <p className="card-review">{review}</p>}
         </div>
       </Link>
