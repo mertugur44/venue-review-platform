@@ -39,7 +39,7 @@ Bir history kaydı bir kullanıcı mesajı ve önceki asistan yanıtının bağl
 2. Backend önce yeni bir istek ile önceki isteğe bağlı devam sorusunu ayırır. Bu adım ve yapılandırılmış filtre çözümlemesi, LLM özeti olmadan da çalışabilmeli. V1’de Türkçe referans ifadeleri ve katalog değerleri için dar kapsamlı kurallar yeterli. Açıkça yeni bir konu olduğunda önceki filtreler taşınmaz. Devam sorusunda son turun filtreleri başlangıç ipucudur. Kullanıcının yeni açık değeri aynı türdeki eski filtreyi değiştirir. Kaldırılması açıkça istenen filtre kaldırılır. Backend değerleri güncel SQL alanlarına tekrar eşler. Belirsiz filtre varsa kullanıcıdan netleştirme ister.
 3. **“Bunlardan”** son tamamlanmış turun `venue_ids` listesini işaret eder. Kimlikler, yalnızca aday kümesini daraltan kullanıcı girdisidir. Backend bu kimliklerin hâlâ public erişime açık olmasını ve geçerli SQL filtrelerinden geçmesini yeniden denetler. İlgili önceki turda kart yoksa eski bir turun kartlarını kendiliğinden seçmez. `insufficient_evidence` yanıtıyla hangi mekanların kastedildiğini sorar. Gönderilen ID veya filtreler varlık ispatı, kanıt, yetki veya model talimatı olarak kullanılmaz. “Burayı neden önerdin?” sorusunda son gösterilen adaylar için önceki arama niyetiyle güncel kanıt yeniden aranır.
 4. Önce SQL ile adayların olup olmadığı belirlenir. Backend yayında ve public erişime uygun olma koşulunu daima uygular. Kullanıcı “kahve içilecek” dediğinde, yalnızca kelime benzerliğinden `category=Kafe` varsayılmaz. Açık ve SQL kategorisine eşlenebilen filtreler uygulanır. `applied_filters` gerçekten çalıştırılan ilçe ve kategoriyi bildirir. Public görünürlük her isteğin sabit kuralı olduğu için göstergeye girmez.
-5. Bir semantic istek için backend son kullanıcı mesajı ve gerekli bağlamdan arama niyetini çıkarır. “Bunlardan hangisi çalışmak için daha iyi?” sorgusunda güncel çalışma kanıtı, önceki iki mekanla sınırlı olarak aranır. Takip isteğindeki ID kapsamı SQL’de sıralama ve limit öncesinde uygulanır. Kaynaklar `places.short_review` ve tarihsel `reviews.body`. PostgreSQL + pgvector mevcut kaynak parmak izi, içerik ve model/boyut kontrollerini uygular. Sorgu yalnızca yapılandırılmış filtrelerden oluşuyorsa embedding adımı atlanır. SQL mekanları belirler ve kartlar varsa bu kaynaklardan alınan güncel değerlendirme alıntısıyla desteklenir.
+5. Bir semantic istek için backend son kullanıcı mesajı ve gerekli bağlamdan arama niyetini çıkarır. “Bunlardan hangisi çalışmak için daha iyi?” sorgusunda güncel çalışma kanıtı, önceki iki mekanla sınırlı olarak aranır. Takip isteğindeki ID kapsamı SQL’de sıralama ve limit öncesinde uygulanır. Kaynaklar `places.short_review` ve tarihsel `reviews.body`. PostgreSQL + pgvector mevcut kaynak parmak izi, içerik ve model/boyut kontrollerini uygular. Sorgu yalnızca yapılandırılmış filtrelerden oluşuyorsa embedding adımı atlanır. SQL, kategori, ilçe ve açık asgari puan koşullarını değerlendirir. Kartlar doğrulanmış mekan alanlarını gösterir. Güncel yorum varsa alıntı da eklenebilir.
 6. Sonuç bir karşılaştırma istiyorsa, yalnızca desteklenen farklar belirtilir. Örneğin adaylardan biri yayından kalkmışsa iki mekan hakkında karşılaştırmalı hüküm kurulmaz. Hiç uygun SQL adayı kalmadıysa `no_matching_venue`. SQL adayı var ama istenen ölçütü destekleyen değerlendirme yoksa `insufficient_evidence`. Önceki turda bir mekanın gösterilmiş olması yeni ölçüt için kanıt sayılmaz.
 
 ## 3. Yanıt durumları
@@ -68,7 +68,7 @@ LLM kullanılamadığı halde onaylanmış kartlar varsa `retrieval_only` döner
 ```json
 {
   "status": "success",
-  "answer": "Soruna yakın bulduğum değerlendirme aşağıda.\nKıyı Kahve — “Laptopla iki saat rahatça çalıştım.”",
+  "answer": "Sana bir yer önerebilirim 👇",
   "applied_filters": [{"type": "district", "label": "İlçe", "value": "Kadıköy"}],
   "sources": [
     {
@@ -97,12 +97,12 @@ LLM kullanılamadığı halde onaylanmış kartlar varsa `retrieval_only` döner
 }
 ```
 
-### Özet üretilemedi
+### Kartla öneri
 
 ```json
 {
   "status": "retrieval_only",
-  "answer": "Şu anda özet oluşturamadım ama soruna yakın değerlendirmeleri buldum.",
+  "answer": "Şu yere bir göz atabilirsin 👇",
   "applied_filters": [{"type": "district", "label": "İlçe", "value": "Kadıköy"}],
   "sources": [
     {
@@ -153,13 +153,13 @@ Non-2xx hata gövdesinde yalnızca `status: error` ve `error: {code, message}` b
 | `venue_id`, `name`, `url` | Kimlik ve ad güncel public mekan kaydından. Link backend’in ürettiği göreli `/mekanlar/{venue_id}` rotası. |
 | `rating`, `category`, `district` | Aynı güncel public kayıttan alınır. `rating` mevcut `overall_rating` değeridir ve JSON sayısıdır. Kullanıcı sorgusuna göre üretilen bir puan değildir. |
 | `cover_photo_url` | Ana görsel için public galerinin ilk kullanılabilir URL’si veya `null`. Mevcut public fotoğraf rotası ve geçerli HTTP(S) medya adresleri kullanılabilir. URL’yi model seçmez. |
-| `source_type`, `snippet` | `short_review` veya `historical_review`. `snippet` canlı kaynakta birebir geçen, 1–320 karakterlik alıntıdır. Kesit, cümlenin anlamını değiştiren olumsuzluk veya koşulu düşürmemeli. |
+| `source_type`, `snippet` | `short_review` ve `historical_review` kartlarında `snippet`, canlı kaynaktan 1–320 karakterlik birebir alıntıdır. `venue_metadata` kartları yalnız doğrulanmış mekan alanlarını içerir ve `snippet` boş olur. |
 
 V1’de mekan başına bir kart, cevap başına en fazla **3 farklı mekan**. Aynı mekanda birden çok parça varsa o yanıtın gerekçesini en açık destekleyen kesit seçilir. Tek alıntının desteklemediği iddialar yanıta eklenmez. `sources` sırası, öneri sırasıdır. Model sayı dizilerini, teknik cosine skorunu, iç review/chunk kimliğini ve ham top-k listesini public yanıta koymaya gerek yoktur.
 
 Sorgu vektörü hazırlanırken “olan bir yer” gibi genel son ifadeler çıkarılır. Model yanıtı için kullanıcı sorusu özgün haliyle kullanılır. İndeksleyici uzun yorumları 320 karakteri aşmayan birebir kesitlere böler. Önceden indekslenmiş daha uzun parçalar yeniden indekslenene kadar elenir. Semantik aramada daha düşük cosine mesafesi daha yakın eşleşmedir. Varsayılan üst sınır `0.48` değeridir ve `RAG_ASSISTANT_MAX_DISTANCE` ile değiştirilebilir. En yakın iki farklı mekanın mesafesi arasında `0.035` fark yoksa sistem `insufficient_evidence` döner. Bu fark, ikinci mekan üst sınırın hemen dışında kalsa da kontrol edilir. Semantik arama en fazla bir kart döndürür. Yalnızca SQL filtresi içeren istekler en fazla üç kart döndürebilir. Model değiştiğinde eşiği etiketli geliştirme verisiyle yeniden belirlemek gerekir.
 
-Backend, kullanıcı sorusunu ve retrieval’ın doğruladığı kimlik ile alıntıları ayrı veri alanlarında yerel modele iletir. Model bir JSON planıyla mekan kimliklerini ve iki sabit anlatım biçiminden birini seçer. Backend izinli kimlikleri ve plan şemasını doğrular. Yanıt metnini güncel mekan adları ve birebir alıntılarla oluşturur. Boş, geçersiz veya zamanında dönmeyen planlarda backend mevcut fallback metnini ve hâlâ geçerli kartları kullanır. Kaynak bulunmadığında generation çağrısı yapılmaz.
+Backend, kullanıcı sorusunu ve retrieval’ın doğruladığı kimlik ile alıntıları ayrı veri alanlarında yerel modele iletir. Model bir JSON planıyla mekan kimliklerini ve iki sabit anlatım biçiminden birini seçer. Backend izinli kimlikleri ve plan şemasını doğrular. Öneri metnini tek kısa cümleyle oluşturur. Mekan adı ve yorum kartta kalır. Kullanıcı gerekçeyi doğrudan sorduğunda backend önceki arama niyetine göre aynı mekanın doğrulanmış parçalarından kısa bir alıntı seçer. Kategori, ilçe veya açık asgari puan filtresi doğrulandığında yorum diğer nitelikleri desteklemese bile `retrieval_only` bir kart ve açık belirsizlik dönebilir. Bu kartlarda `source_type` değeri `venue_metadata` ve `snippet` boş olur. Uygun fiyat için açık, olumlu bir fiyat notu gerekir. Boş, geçersiz veya zamanında dönmeyen planlarda backend mevcut fallback metnini ve hâlâ geçerli kartları kullanır. Kaynak bulunmadığında generation çağrısı yapılmaz.
 
 Inference sırasında veri değişebileceğinden yanıtı biçimlendirmeden önce seçilen kartların public durumu ve canlı kaynak parmak izi tekrar doğrulanır. Artık geçerli olmayan kart ve ona bağlı iddialar elenir. Kalan kanıt yeterli değilse sonuç durumu güncel SQL ve kanıt kümesine göre yeniden belirlenir.
 

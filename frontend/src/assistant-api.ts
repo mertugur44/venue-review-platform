@@ -12,7 +12,7 @@ export interface AssistantSource {
   category: string
   district: string
   cover_photo_url: string | null
-  source_type: 'short_review' | 'historical_review'
+  source_type: 'short_review' | 'historical_review' | 'venue_metadata'
   snippet: string
 }
 

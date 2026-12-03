@@ -110,14 +110,17 @@ def generate_plan(
         logger.info("Assistant generation model=%s ms=%.1f", settings.provider.model_id, (perf_counter() - start) * 1000)
 
 
-def render_answer(plan: AnswerPlan, evidence: Sequence[PlaceEvidence]) -> str | None:
-    if plan.style == "suggestion":
-        lead = "Soruna yakın bulduğum değerlendirme aşağıda." if len(evidence) == 1 else (
-            "Soruna yakın bulduğum değerlendirmeler aşağıda."
-        )
+def render_answer(
+    plan: AnswerPlan, evidence: Sequence[PlaceEvidence], *, wants_reason: bool,
+) -> str | None:
+    if not wants_reason:
+        if plan.style == "suggestion":
+            return "Senin için güzel bir yer var 👇" if len(evidence) == 1 else "Senin için birkaç önerim var 👇"
+        return "Sana bir yer önerebilirim 👇" if len(evidence) == 1 else "Sana birkaç yer önerebilirim 👇"
+
+    if len(evidence) == 1:
+        answer = f"Şunu not etmişim, o yüzden önerdim.\n“{evidence[0].content}”"
     else:
-        lead = "Değerlendirmemde şu ifadeyi kullanmışım." if len(evidence) == 1 else (
-            "Değerlendirmelerimde şu ifadeler yer alıyor."
-        )
-    answer = "\n".join([lead, *(f"{item.place_name} — “{item.content}”" for item in evidence)])
+        notes = [f"{item.place_name} — “{item.content}”" for item in evidence]
+        answer = "\n".join(["Bu yerleri şu notlarım nedeniyle önerdim.", *notes])
     return answer if len(answer) <= MAX_ANSWER_LENGTH else None

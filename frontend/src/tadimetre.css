@@ -8,39 +8,39 @@
 
 .tadimetre-wordmark > span:first-child { color: var(--color-primary-hover); }
 
-:is(.place-card, .detail-header, .admin-place-card, .admin-rating-field):has(.tadimetre-score) {
+:is(.place-card, .detail-header, .admin-place-card, .admin-rating-field, .assistant-source):has(.tadimetre-score) {
   --rank-accent: #d0d0d0;
   --meter-case: #e4e4e4;
   --meter-screen: #f7f7f7;
   --meter-ink: var(--color-text);
 }
 
-:is(.place-card, .detail-header, .admin-place-card, .admin-rating-field):has(.tadimetre-score[data-level="2"]) {
+:is(.place-card, .detail-header, .admin-place-card, .admin-rating-field, .assistant-source):has(.tadimetre-score[data-level="2"]) {
   --rank-accent: #e5d6a5;
   --detail-surface: #fff9e9;
   --meter-case: var(--tadimetre-yellow-soft);
   --meter-screen: #fffbed;
 }
 
-:is(.place-card, .detail-header, .admin-place-card, .admin-rating-field):has(.tadimetre-score[data-level="3"]) {
+:is(.place-card, .detail-header, .admin-place-card, .admin-rating-field, .assistant-source):has(.tadimetre-score[data-level="3"]) {
   --rank-accent: #e6bd49;
   --detail-surface: #fff0b8;
   --meter-case: #ffeaa1;
   --meter-screen: #ffdf72;
 }
 
-:is(.place-card, .detail-header, .admin-place-card, .admin-rating-field):has(.tadimetre-score[data-level="4"], .tadimetre-score[data-level="5"]) {
+:is(.place-card, .detail-header, .admin-place-card, .admin-rating-field, .assistant-source):has(.tadimetre-score[data-level="4"], .tadimetre-score[data-level="5"]) {
   --meter-screen: var(--color-text);
   --meter-ink: var(--color-primary);
 }
 
-:is(.place-card, .detail-header, .admin-place-card, .admin-rating-field):has(.tadimetre-score[data-level="4"]) {
+:is(.place-card, .detail-header, .admin-place-card, .admin-rating-field, .assistant-source):has(.tadimetre-score[data-level="4"]) {
   --rank-accent: var(--color-primary);
   --detail-surface: #ffda55;
   --meter-case: var(--color-primary);
 }
 
-:is(.place-card, .detail-header, .admin-place-card, .admin-rating-field):has(.tadimetre-score[data-level="5"]) {
+:is(.place-card, .detail-header, .admin-place-card, .admin-rating-field, .assistant-source):has(.tadimetre-score[data-level="5"]) {
   --rank-accent: #343434;
   --meter-case: var(--color-text);
   --meter-case-ink: var(--color-primary);

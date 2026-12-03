@@ -1,12 +1,24 @@
 import { Fragment, useEffect, useRef, useState, type FormEvent } from 'react'
 import { assistantName, describeAssistantError, sendAssistantChat, type AssistantReply, type AssistantSource, type AssistantTurn } from './assistant-api'
-import { displayLabel } from './components'
+import { displayLabel, TadimetreScore } from './components'
 import { Link } from './navigation'
 import './assistant.css'
 
 const wideScreen = '(width > 64rem)'
 const smallScreen = '(width <= 40rem)'
-const ratingFormat = new Intl.NumberFormat('tr-TR', { maximumFractionDigits: 1 })
+type DisplayTurn = AssistantTurn & { shownVenueIds: number[] }
+
+function isRecommendationExplanation(message: string, reply: AssistantReply) {
+  // The API has no intent field. It renders successful explanations with a fixed lead-in.
+  if (reply.status === 'success' && (
+    reply.answer.startsWith('Şunu not etmişim, o yüzden önerdim.\n') ||
+    reply.answer.startsWith('Bu yerleri şu notlarım nedeniyle önerdim.\n')
+  )) return true
+
+  // An explanation can fall back to retrieval, and short references may lack the lead-in.
+  const question = message.toLocaleLowerCase('tr-TR').replace(/[.?!]+$/, '').trim()
+  return /^(?:(?:(?:burayı|orayı|bunu|bu (?:mek[aâ]nı|yeri))\s+)?(?:neden|niye)\s+(?:önerdin|seçtin)|(?:neden|niye)\s+(?:burası|orası|bu (?:mek[aâ]n|yer))|(?:buranın|oranın|bu (?:mek[aâ]nın|yerin))\s+nesi\s+iyi)$/u.test(question)
+}
 
 function useAssistantViewport() {
   const [viewport, setViewport] = useState(() => ({
@@ -33,41 +45,52 @@ function TaxiIcon() {
   return <span className="assistant-taxi" aria-hidden="true"><span /></span>
 }
 
-function SourceCard({ source, dismiss }: { source: AssistantSource; dismiss: () => void }) {
+function SourceCard({ source, showSnippet, dismiss }: {
+  source: AssistantSource
+  showSnippet: boolean
+  dismiss: () => void
+}) {
   return (
-    <li className="assistant-source">
-      <div className="assistant-source-heading">
-        {source.cover_photo_url && <img className="assistant-source-photo" src={source.cover_photo_url} alt="" loading="lazy" />}
-        <div>
-          <Link href={source.url} onClick={(event) => {
-            if (event.button === 0 && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) dismiss()
-          }}>{source.name}</Link>
-          <p className="assistant-source-meta">{source.district} · {displayLabel(source.category)} · {ratingFormat.format(source.rating)}/5</p>
+    <li>
+      <Link className="assistant-source" href={source.url} aria-label={source.name} onClick={(event) => {
+        if (event.button === 0 && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) dismiss()
+      }}>
+        <div className="assistant-source-heading">
+          {source.cover_photo_url && <img className="assistant-source-photo" src={source.cover_photo_url} alt="" loading="lazy" />}
+          <div>
+            <span className="assistant-source-name">{source.name}</span>
+            <p className="assistant-source-meta">{displayLabel(source.district)} · {displayLabel(source.category)}</p>
+            <TadimetreScore value={source.rating} />
+          </div>
         </div>
-      </div>
-      {source.snippet && (
-        <figure className="assistant-source-quote">
-          <blockquote>{source.snippet}</blockquote>
-          <figcaption>{source.source_type === 'historical_review' ? 'Önceki değerlendirme' : 'Kısa değerlendirme'}</figcaption>
-        </figure>
-      )}
+        {showSnippet && source.snippet && (
+          <figure className="assistant-source-quote">
+            <blockquote>{source.snippet}</blockquote>
+            <figcaption>{source.source_type === 'historical_review' ? 'Önceki değerlendirme' : 'Kısa değerlendirme'}</figcaption>
+          </figure>
+        )}
+      </Link>
     </li>
   )
 }
 
-function Answer({ reply, dismiss }: { reply: AssistantReply; dismiss: () => void }) {
-  const hasSources = (reply.status === 'success' || reply.status === 'retrieval_only') && reply.sources.length > 0
+function Answer({ reply, shownVenueIds, dismiss }: {
+  reply: AssistantReply
+  shownVenueIds: number[]
+  dismiss: () => void
+}) {
+  const sources = reply.sources.filter(({ venue_id }) => shownVenueIds.includes(venue_id))
   return (
     <div className="assistant-answer">
       <p className="assistant-message">{reply.answer}</p>
-      {reply.applied_filters.length > 0 && (
+      {reply.applied_filters.length > 0 && (reply.sources.length === 0 || sources.length > 0) && (
         <ul className="assistant-filters" aria-label="Uygulanan filtreler">
           {reply.applied_filters.map(({ type, label, value }) => <li key={type}>{label} · {value}</li>)}
         </ul>
       )}
-      {hasSources && (
+      {sources.length > 0 && (
         <ul className="assistant-sources" aria-label="Yanıta dayanak olan mekanlar">
-          {reply.sources.map((source) => <SourceCard key={source.venue_id} source={source} dismiss={dismiss} />)}
+          {sources.map((source) => <SourceCard key={source.venue_id} source={source} showSnippet={reply.status === 'retrieval_only'} dismiss={dismiss} />)}
         </ul>
       )}
     </div>
@@ -79,7 +102,7 @@ export function Assistant() {
   const [preference, setPreference] = useState<boolean | null>(null)
   const open = preference ?? wide
   const [draft, setDraft] = useState('')
-  const [turns, setTurns] = useState<AssistantTurn[]>([])
+  const [turns, setTurns] = useState<DisplayTurn[]>([])
   const [pending, setPending] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [retryUntil, setRetryUntil] = useState(0)
@@ -148,7 +171,15 @@ export function Assistant() {
     try {
       const reply = await sendAssistantChat(message, turns, controller.signal)
       if (controller.signal.aborted) return
-      setTurns((current) => [...current, { message, reply }])
+      setTurns((current) => {
+        const previousSources = current.at(-1)?.reply.sources ?? []
+        const explainedIds = previousSources.length && isRecommendationExplanation(message, reply)
+          ? new Set(previousSources.map(({ venue_id }) => venue_id))
+          : undefined
+        const shownVenueIds = reply.sources.map(({ venue_id }) => venue_id)
+          .filter((id) => !explainedIds?.has(id))
+        return [...current, { message, reply, shownVenueIds }]
+      })
       setDraft('')
     } catch (failure) {
       if (controller.signal.aborted) return
@@ -212,10 +243,10 @@ export function Assistant() {
                 <strong>Selam, ben Mert 👋</strong><br />
                 Gittiğim ve değerlendirdiğim yerlerden sana öneriler sunabilirim. Nasıl bir yer arıyorsun?
               </p>
-              {turns.map(({ message, reply }, index) => (
+              {turns.map(({ message, reply, shownVenueIds }, index) => (
                 <Fragment key={index}>
                   <p className="assistant-message assistant-message--user">{message}</p>
-                  <Answer reply={reply} dismiss={() => dismiss(false)} />
+                  <Answer reply={reply} shownVenueIds={shownVenueIds} dismiss={() => dismiss(false)} />
                 </Fragment>
               ))}
               {pending && <p className="assistant-message assistant-message--user">{pending}</p>}

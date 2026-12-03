@@ -18,7 +18,7 @@ MAX_SNIPPET_LENGTH = 320
 @dataclass(frozen=True, slots=True)
 class PlaceEvidence:
     review_id: int | None
-    source_fingerprint: bytes
+    source_fingerprint: bytes | None
     source_field: str
     place_id: int
     place_name: str
@@ -52,9 +52,10 @@ def _fingerprint_sql(source):
     return func.sha256(func.convert_to(source, literal_column("'UTF8'")))
 
 
-def _live_sources(*, district: str | None, category: str | None, place_ids: Sequence[int] | None):
+def _live_sources(*, district: str | None, category: str | None, place_ids: Sequence[int] | None,
+                  min_rating: Decimal | None = None):
     filters = (*public_fields, *place_filter_conditions(
-        district=district, category=category, place_ids=place_ids,
+        district=district, category=category, place_ids=place_ids, min_rating=min_rating,
     ))
     current = select(
         *_place_evidence_columns(), literal("short_review").label("source_field"),
@@ -71,10 +72,10 @@ def _live_sources(*, district: str | None, category: str | None, place_ids: Sequ
 
 def live_place_sources(
     db: Session, *, district: str | None, category: str | None,
-    place_ids: Sequence[int] | None, limit: int, max_content_length: int,
+    place_ids: Sequence[int] | None, limit: int, max_content_length: int, min_rating: Decimal | None = None,
 ) -> list[PlaceEvidence]:
     """Read complete, current excerpts for a request with only structured criteria."""
-    sources = _live_sources(district=district, category=category, place_ids=place_ids)
+    sources = _live_sources(district=district, category=category, place_ids=place_ids, min_rating=min_rating)
     statement = (
         select(sources).distinct(sources.c.place_id)
         .where(sources.c.content.op("~")("[^[:space:]]"), func.char_length(sources.c.content) <= max_content_length)
@@ -86,9 +87,11 @@ def live_place_sources(
 
 def revalidate_place_sources(
     db: Session, evidence: Sequence[PlaceEvidence], *, district: str | None, category: str | None,
+    min_rating: Decimal | None = None,
 ) -> list[PlaceEvidence]:
     """Refresh metadata and discard sources that changed while the model was running."""
-    sources = _live_sources(district=district, category=category, place_ids=[item.place_id for item in evidence])
+    sources = _live_sources(district=district, category=category, place_ids=[item.place_id for item in evidence],
+                            min_rating=min_rating)
     statement = select(sources).where(or_(*(
         and_(
             sources.c.place_id == item.place_id,
@@ -106,6 +109,24 @@ def revalidate_place_sources(
         replace(live, content=item.content)
         for item in evidence
         if (live := current.get((item.place_id, item.review_id))) is not None
+    ]
+
+
+def metadata_place_sources(
+    db: Session, *, district: str | None, category: str | None, place_ids: Sequence[int] | None,
+    min_rating: Decimal | None, limit: int,
+) -> list[PlaceEvidence]:
+    statement = (
+        select(*_place_evidence_columns())
+        .where(*public_fields, *place_filter_conditions(
+            district=district, category=category, place_ids=place_ids, min_rating=min_rating,
+        ))
+        .order_by(Place.overall_rating.desc(), Place.id)
+        .limit(limit)
+    )
+    return [
+        PlaceEvidence(review_id=None, source_fingerprint=None, source_field="metadata", content="", **row)
+        for row in db.execute(statement).mappings()
     ]
 
 
@@ -143,15 +164,18 @@ def search_chunks(
     model_id: str,
     district: str | None = None,
     category: str | None = None,
-    limit: int = 20,
+    limit: int | None = 20,
     max_distance: float | None = None,
     place_ids: Sequence[int] | None = None,
     distinct_places: bool = False,
     max_content_length: int | None = None,
+    min_rating: Decimal | None = None,
 ) -> list[SemanticHit]:
     if not model_id.strip():
         raise ValueError("Embedding model ID is required")
-    if not 1 <= limit <= 100:
+    if limit is None and not place_ids:
+        raise ValueError("Unlimited evidence search requires a venue scope")
+    if limit is not None and not 1 <= limit <= 100:
         raise ValueError("Search limit must be between 1 and 100")
     if max_distance is not None and not 0 <= max_distance <= 2:
         raise ValueError("Maximum cosine distance must be between 0 and 2")
@@ -196,7 +220,7 @@ def search_chunks(
         .join(Place, Place.id == func.coalesce(ReviewChunk.place_id, Visit.place_id))
         .where(
             *public_fields,
-            *place_filter_conditions(district=district, category=category, place_ids=place_ids),
+            *place_filter_conditions(district=district, category=category, place_ids=place_ids, min_rating=min_rating),
             same_model,
             *content_filters,
             ReviewChunk.source_fingerprint == live_fingerprint,
