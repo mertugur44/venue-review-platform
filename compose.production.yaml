@@ -4,6 +4,14 @@ x-production-image: &production_image
     context: ./backend
     target: production
 
+x-production-database: &production_database
+  POSTGRES_DB: ${POSTGRES_DB:?Set the production database name}
+  POSTGRES_USER: ${POSTGRES_USER:?Set the production database user}
+  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set the production database password}
+  POSTGRES_HOST: ${POSTGRES_HOST:?Set the production database host}
+  POSTGRES_PORT: ${POSTGRES_PORT:-5432}
+  PGSSLMODE: ${PGSSLMODE:-require}
+
 x-hosted-embedding: &hosted_embedding
   RAG_MODE: production
   RAG_HOSTED_EMBEDDING_BASE_URL: ${RAG_HOSTED_EMBEDDING_BASE_URL:?Set the hosted embedding base URL}
@@ -19,12 +27,17 @@ x-hosted-embedding: &hosted_embedding
 services:
   migrate:
     <<: *production_image
+    environment: *production_database
     volumes: !reset []
 
   backend:
     <<: *production_image
     environment:
-      <<: *hosted_embedding
+      <<: [*production_database, *hosted_embedding]
+      PHOTO_STORAGE_BACKEND: supabase
+      SUPABASE_URL: ${SUPABASE_URL:?Set the Supabase project URL}
+      SUPABASE_SERVICE_ROLE_KEY: ${SUPABASE_SERVICE_ROLE_KEY:?Set the Supabase service role key}
+      SUPABASE_STORAGE_BUCKET: ${SUPABASE_STORAGE_BUCKET:-venue-photos}
       RAG_HOSTED_LLM_BASE_URL: ${RAG_HOSTED_LLM_BASE_URL:-}
       RAG_HOSTED_LLM_API_KEY: ${RAG_HOSTED_LLM_API_KEY:-}
       RAG_HOSTED_LLM_MODEL: ${RAG_HOSTED_LLM_MODEL:-}
@@ -32,14 +45,13 @@ services:
       RAG_HOSTED_LLM_REASONING_EFFORT: ${RAG_HOSTED_LLM_REASONING_EFFORT:-low}
       RAG_HOSTED_LLM_MAX_COMPLETION_TOKENS: ${RAG_HOSTED_LLM_MAX_COMPLETION_TOKENS:-256}
       RAG_HOSTED_LLM_TIMEOUT_SECONDS: ${RAG_HOSTED_LLM_TIMEOUT_SECONDS:-8}
-    volumes: !override
-      - place_photos:/var/lib/venue/photos
+    volumes: !reset []
     networks: !override [default]
 
   indexer:
     <<: *production_image
     environment:
-      <<: *hosted_embedding
+      <<: [*production_database, *hosted_embedding]
     volumes: !reset []
 
   llm:
