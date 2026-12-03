@@ -1,6 +1,6 @@
 import pytest
 
-from app.rag.local_embeddings import LocalEmbeddingProvider
+from app.rag.providers.embeddings.local import LocalModernBERTEmbeddingProvider
 
 
 class LocalModelStub:
@@ -36,7 +36,7 @@ def test_model_card_prompts_and_token_limits(monkeypatch):
     monkeypatch.delenv("RAG_EMBEDDING_QUERY_PROMPT", raising=False)
     monkeypatch.delenv("RAG_EMBEDDING_DOCUMENT_PROMPT", raising=False)
     model = LocalModelStub()
-    provider = LocalEmbeddingProvider(model, repo_id="test/model", revision="revision")
+    provider = LocalModernBERTEmbeddingProvider(model, repo_id="test/model", revision="revision")
     assert provider.embed_query("sakin") == pytest.approx([0.6, 0.8, 0])
     assert provider.embed_documents(["Sessiz alan"])[0] == pytest.approx([0.6, 0.8, 0])
     assert model.calls == [("query", "Query:", ["sakin"]), ("document", "", ["Sessiz alan"])]
@@ -46,6 +46,6 @@ def test_model_card_prompts_and_token_limits(monkeypatch):
         provider.embed_documents(["uzun bir yorum"])
 
     monkeypatch.setenv("RAG_EMBEDDING_DOCUMENT_PROMPT", "passage: ")
-    configured = LocalEmbeddingProvider(model, repo_id="test/model", revision="revision")
+    configured = LocalModernBERTEmbeddingProvider(model, repo_id="test/model", revision="revision")
     assert configured.model_id != provider.model_id
     assert not configured.document_fits("Sessiz alan")

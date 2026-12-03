@@ -1,0 +1,44 @@
+x-production-image: &production_image
+  image: ${COMPOSE_PROJECT_NAME:-mekan-degerlendirme-platformu}-backend-production
+  build:
+    context: ./backend
+    target: production
+
+x-hosted-embedding: &hosted_embedding
+  RAG_MODE: production
+  RAG_HOSTED_EMBEDDING_BASE_URL: ${RAG_HOSTED_EMBEDDING_BASE_URL:?Set the hosted embedding base URL}
+  RAG_HOSTED_EMBEDDING_API_KEY: ${RAG_HOSTED_EMBEDDING_API_KEY:?Set the hosted embedding API key}
+  RAG_HOSTED_EMBEDDING_MODEL: ${RAG_HOSTED_EMBEDDING_MODEL:?Set the hosted embedding model}
+  RAG_HOSTED_EMBEDDING_DIMENSIONS: ${RAG_HOSTED_EMBEDDING_DIMENSIONS:?Set the hosted embedding dimensions}
+  RAG_HOSTED_EMBEDDING_REVISION: ${RAG_HOSTED_EMBEDDING_REVISION:-}
+  RAG_HOSTED_EMBEDDING_QUERY_PREFIX: ${RAG_HOSTED_EMBEDDING_QUERY_PREFIX:-}
+  RAG_HOSTED_EMBEDDING_DOCUMENT_PREFIX: ${RAG_HOSTED_EMBEDDING_DOCUMENT_PREFIX:-}
+  RAG_HOSTED_EMBEDDING_MAX_INPUT_BYTES: ${RAG_HOSTED_EMBEDDING_MAX_INPUT_BYTES:-8192}
+  RAG_HOSTED_EMBEDDING_TIMEOUT_SECONDS: ${RAG_HOSTED_EMBEDDING_TIMEOUT_SECONDS:-10}
+
+services:
+  migrate:
+    <<: *production_image
+    volumes: !reset []
+
+  backend:
+    <<: *production_image
+    environment:
+      <<: *hosted_embedding
+      RAG_HOSTED_LLM_BASE_URL: ${RAG_HOSTED_LLM_BASE_URL:-}
+      RAG_HOSTED_LLM_API_KEY: ${RAG_HOSTED_LLM_API_KEY:-}
+      RAG_HOSTED_LLM_MODEL: ${RAG_HOSTED_LLM_MODEL:-}
+      RAG_HOSTED_LLM_RESPONSE_FORMAT: ${RAG_HOSTED_LLM_RESPONSE_FORMAT:-json_object}
+      RAG_HOSTED_LLM_TIMEOUT_SECONDS: ${RAG_HOSTED_LLM_TIMEOUT_SECONDS:-8}
+    volumes: !override
+      - place_photos:/var/lib/venue/photos
+    networks: !override [default]
+
+  indexer:
+    <<: *production_image
+    environment:
+      <<: *hosted_embedding
+    volumes: !reset []
+
+  llm:
+    profiles: [local-llm]

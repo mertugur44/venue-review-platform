@@ -22,7 +22,7 @@ from app.db import create_database_engine
 from app.models import Place, Review, ReviewChunk, User, Visit
 from app.place_queries import place_filter_conditions, public_fields
 from app.rag.indexing import _split
-from app.rag.local_embeddings import LocalEmbeddingProvider
+from app.rag.providers.embeddings.local import LocalModernBERTEmbeddingProvider
 from app.rag.repository import search_chunks, store_chunk_embedding
 
 
@@ -270,7 +270,7 @@ def run_model(args, repo, queries, grades, candidates, chunks):
     process = psutil.Process()
     start = perf_counter()
     baseline_rss = process.memory_info().rss
-    provider = LocalEmbeddingProvider.load(device=args.device)
+    provider = LocalModernBERTEmbeddingProvider.load(device=args.device)
     provider._model.float()
     provider._model.max_seq_length = TOKEN_LIMIT
     if provider._model.max_seq_length < TOKEN_LIMIT or provider._max_length < TOKEN_LIMIT:

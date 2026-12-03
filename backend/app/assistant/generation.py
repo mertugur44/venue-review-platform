@@ -1,17 +1,15 @@
 import json
 import logging
-import os
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from concurrent.futures import Future
-from dataclasses import dataclass
 from threading import BoundedSemaphore, Thread
 from time import perf_counter
-from typing import Literal, Protocol
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.assistant.local_generation import LlamaCppProvider
 from app.assistant.schemas import MAX_ANSWER_LENGTH, MAX_SOURCES, VenueId
+from app.rag.providers.llm.interface import GenerationSettings
 from app.rag.repository import PlaceEvidence
 
 
@@ -27,36 +25,6 @@ INSTRUCTIONS = (
     "Öneri için suggestion, değerlendirmeyi aktarmak için quote stilini seç. "
     "Mekan adı, alıntı, açıklama veya başka alan üretme."
 )
-
-
-class GenerationProvider(Protocol):
-    model_id: str
-
-    def complete(self, *, instructions: str, data: str, schema: dict) -> str: ...
-
-
-@dataclass(frozen=True, slots=True)
-class GenerationSettings:
-    provider: GenerationProvider
-    timeout: float
-
-
-GenerationLoader = Callable[[], GenerationSettings | None]
-
-
-def load_local_generation() -> GenerationSettings | None:
-    url = os.getenv("RAG_LLM_URL", "").strip()
-    if not url:
-        return None
-    timeout = float(os.getenv("RAG_LLM_TIMEOUT_SECONDS", "8"))
-    if not 0 < timeout <= 60:
-        raise ValueError("RAG_LLM_TIMEOUT_SECONDS must be in (0, 60]")
-    alias = os.getenv("RAG_LLM_MODEL", "venue-assistant").strip()
-    return GenerationSettings(LlamaCppProvider.from_url(url, alias, timeout), timeout)
-
-
-def get_generation_loader() -> GenerationLoader:
-    return load_local_generation
 
 
 class AnswerPlan(BaseModel):

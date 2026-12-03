@@ -16,19 +16,21 @@ def _pattern(pattern: str) -> re.Pattern[str]:
 
 
 FAVORABLE = r"iyi|güzel|başarılı|yüksek"
+# Capture da/de only between a recognized score term and its qualifier.
+QUALIFIER_PREFIX = r"(?:\s*(?P<additive>d[ae]))?\s+(?:çok\s+)?"
 # Recognize positive preferences independently of the catalogue and keep other terms for semantic search.
 TERMS: dict[ScoreDimension, str] = {
-    "taste_score": rf"lezzetli|(?:lezzet(?:i)?|tadı|yemekleri|yemeği)\s+(?:da\s+|de\s+)?(?:çok\s+)?(?:{FAVORABLE})",
+    "taste_score": rf"lezzetli|(?:lezzet(?:i)?|tadı|yemekleri|yemeği){QUALIFIER_PREFIX}(?:{FAVORABLE})",
     "price_score": (
-        r"(?:fiyatı|fiyatları|fiyatı da)\s+(?:çok\s+)?(?:uygun|makul)|(?:uygun|düşük)\s+fiyatlı|"
+        rf"(?:fiyatı|fiyatları){QUALIFIER_PREFIX}(?:uygun|makul|iyi|güzel)|(?:uygun|düşük)\s+fiyatlı|"
         r"ucuz|hesaplı|bütçe dostu|fiyat[\s-]+performans(?:ı)?\s+(?:çok\s+)?iyi|"
         r"(?:çok\s+)?pahalı\s+olmasın"
     ),
     "atmosphere_score": (
-        rf"temiz|rahat|ferah|(?:ortamı|mekanı|mekânı|ambiyansı)\s+(?:da\s+)?(?:çok\s+)?(?:{FAVORABLE})"
+        rf"temiz|rahat|ferah|(?:ortamı|mekanı|mekânı|ambiyansı){QUALIFIER_PREFIX}(?:{FAVORABLE})"
     ),
     "location_score": (
-        rf"merkezi|kolay ulaşılır|(?:konumu|lokasyonu)\s+(?:da\s+)?(?:çok\s+)?(?:{FAVORABLE})|"
+        rf"merkezi|kolay ulaşılır|(?:konumu|lokasyonu){QUALIFIER_PREFIX}(?:{FAVORABLE})|"
         r"ulaşımı\s+(?:çok\s+)?kolay|erişimi\s+(?:çok\s+)?rahat"
     ),
 }
@@ -77,6 +79,7 @@ NUMERIC_PREFERENCE = _pattern(
     rf"|(?P<suffixed>{SCORE_NUMBER})(?:['’](?:n?[ıiuü]n))?(?:\s+puan\b)?{MINIMUM_SUFFIX}"
     rf"|(?P<exact>{SCORE_NUMBER})(?:\s+puan\b)?\s+olan(?:lar)?\b)"
 )
+BARE_PRICE = _pattern(rf"fiyatı\s+({SCORE_NUMBER})(?:\s+puan)?")
 BARE_MINIMUM = _pattern(rf"(?:en\s+az|minimum)\s+({SCORE_NUMBER})(?:\s+puan)?")
 
 
@@ -132,6 +135,7 @@ def score_intent(text: str) -> PreferenceIntent:
     text = text.translate(TURKISH_SPELLING)
     minimums = {}
     spans = []
+    additive = bool(ADDITIVE.search(text))
     matches = [(dimension, match) for dimension, pattern in POSITIVE.items() for match in pattern.finditer(text)]
     matches.sort(key=lambda item: (item[1].start(), -len(item[1][0])))
     for dimension, match in matches:
@@ -147,6 +151,7 @@ def score_intent(text: str) -> PreferenceIntent:
         strong = STRONG.search(match[0]) and not match[0].endswith("pahali olmasin")
         minimums[dimension] = max(minimums.get(dimension, 0), 4 if strong else 3)
         spans.append(match.span())
+        additive = additive or match["additive"] is not None
     explicit: dict[ScoreDimension, float] = {}
     exact = set()
     for match in NUMERIC_PREFERENCE.finditer(text):
@@ -158,9 +163,14 @@ def score_intent(text: str) -> PreferenceIntent:
         elif dimension not in exact:
             explicit[dimension] = max(explicit.get(dimension, 0), score)
         spans.append(match.span())
+    shorthand_price = BARE_PRICE.fullmatch(text.rstrip(" .?!"))
+    if shorthand_price:
+        explicit["price_score"] = _numeric_score(shorthand_price[1])
+        exact.add("price_score")
+        spans.append(shorthand_price.span())
     confirmation = PREFERENCE_CONFIRMATION.fullmatch(text.strip(" .?!"))
     name = next((group for group in confirmation.groups() if group), None) if confirmation else None
     return PreferenceIntent(
-        minimums | explicit, bool(explicit), frozenset(exact), spans, bool(ADDITIVE.search(text)),
+        minimums | explicit, bool(explicit), frozenset(exact), spans, additive,
         confirmation is not None, PREFERENCE_TERMS[name] if name else None,
     )

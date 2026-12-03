@@ -1,5 +1,5 @@
 import math
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Protocol
 
 
@@ -25,7 +25,7 @@ def normalize_embedding(embedding: Sequence[float]) -> list[float]:
 
 
 class EmbeddingProvider(Protocol):
-    """Interface for a locally loaded embedding model."""
+    """Interface for a retrieval embedding model."""
 
     @property
     def model_id(self) -> str:
@@ -42,3 +42,10 @@ class EmbeddingProvider(Protocol):
     def embed_documents(self, texts: Sequence[str]) -> Sequence[Sequence[float]]:
         """Embed passages in input order using the model's document configuration."""
         ...
+
+
+class IndexEmbeddingProvider(EmbeddingProvider, Protocol):
+    def document_fits(self, text: str) -> bool: ...
+
+
+EmbeddingLoader = Callable[[], EmbeddingProvider]

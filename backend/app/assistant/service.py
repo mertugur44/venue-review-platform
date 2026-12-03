@@ -1,9 +1,8 @@
 import logging
 import os
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import replace
-from functools import lru_cache
 from math import fsum
 from threading import BoundedSemaphore
 from time import perf_counter
@@ -14,7 +13,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.assistant.context import SearchContext, resolve_context
-from app.assistant.generation import GenerationLoader, generate_plan, render_answer
+from app.assistant.generation import generate_plan, render_answer
 from app.assistant.preferences import LABELS
 from app.assistant.schemas import (
     MAX_SNIPPET_LENGTH, MAX_SOURCES, ChatRequest, ChatResult, NoEvidence, Retrieved, SourceCard,
@@ -24,8 +23,8 @@ from app.models import Photo, Place
 from app.photo_storage import is_managed, managed_photo_url
 from app.place_queries import place_filter_conditions, public_fields
 from app.places import public_router
-from app.rag.embeddings import EmbeddingProvider, normalize_embedding
-from app.rag.local_embeddings import LocalEmbeddingProvider
+from app.rag.embeddings import EmbeddingLoader, EmbeddingProvider, normalize_embedding
+from app.rag.providers.llm.interface import GenerationLoader
 from app.rag.repository import (
     PlaceEvidence, live_place_sources, metadata_place_sources, revalidate_place_sources, search_chunks,
 )
@@ -35,7 +34,6 @@ from app.venue_scores import ScoreDimension
 
 
 logger = logging.getLogger(__name__)
-EmbeddingLoader = Callable[[], EmbeddingProvider]
 inference_slot = BoundedSemaphore(1)
 photo_url = TypeAdapter(PhotoUrl)
 DEFAULT_MAX_DISTANCE = 0.48
@@ -57,15 +55,6 @@ CATEGORY_NOUNS = {
 
 class AssistantUnavailable(RuntimeError):
     pass
-
-
-@lru_cache(maxsize=1)
-def load_local_provider() -> EmbeddingProvider:
-    return LocalEmbeddingProvider.load()
-
-
-def get_embedding_loader() -> EmbeddingLoader:
-    return load_local_provider
 
 
 def _has_candidates(db: Session, context: SearchContext) -> bool:
@@ -151,8 +140,17 @@ def _semantic_evidence(db: Session, loader: EmbeddingLoader, context: SearchCont
 
 
 def _no_matching(context: SearchContext) -> NoEvidence:
+    answer = "Bu filtrelerle eşleşen bir mekan bulamadım."
+    if context.score_filters:
+        criteria = [
+            f"{LABELS[dimension].lower()} puanı "
+            f"{'' if dimension in context.exact_scores else 'en az '}{minimum:g}".replace(".", ",")
+            for dimension, minimum in context.score_filters.items()
+        ]
+        criteria.extend(f"{item.label.lower()} {item.value}" for item in context.applied_filters)
+        answer = f"Şu ölçütlerin tümünü karşılayan bir mekan bulamadım ({', '.join(criteria)})."
     return NoEvidence(
-        status="no_matching_venue", answer="Bu filtrelerle eşleşen bir mekan bulamadım.",
+        status="no_matching_venue", answer=answer,
         applied_filters=context.applied_filters,
         score_filters=context.score_filters or None,
         exact_scores=sorted(context.exact_scores) or None,

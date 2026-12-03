@@ -1,8 +1,11 @@
 x-backend-image: &backend_image
   image: ${COMPOSE_PROJECT_NAME:-mekan-degerlendirme-platformu}-backend
-  build: ./backend
+  build:
+    context: ./backend
+    target: local
 
 x-embedding-environment: &embedding_environment
+  RAG_MODE: ${RAG_MODE:-local}
   HF_HUB_CACHE: /model-cache
   HF_HUB_OFFLINE: "1"
   RAG_EMBEDDING_MODEL: ${RAG_EMBEDDING_MODEL:-ytu-ce-cosmos/modernbert-tr-embed}

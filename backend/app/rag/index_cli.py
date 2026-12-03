@@ -6,8 +6,9 @@ from time import sleep
 from sqlalchemy import Connection, func, select
 
 from app.db import create_database_engine
-from app.rag.indexing import IndexEmbeddingProvider, backfill
-from app.rag.local_embeddings import LocalEmbeddingProvider
+from app.rag.embeddings import IndexEmbeddingProvider
+from app.rag.factory import load_index_embeddings
+from app.rag.indexing import backfill
 
 
 BACKFILL_LOCK = 0x56454E5545524147
@@ -27,7 +28,7 @@ def reconcile(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Backfill venue review embeddings with a local model.")
+    parser = argparse.ArgumentParser(description="Backfill venue review embeddings with the configured RAG provider.")
     parser.add_argument("--place", type=int, help="Only reconcile the given place and its historical reviews.")
     parser.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto")
     parser.add_argument("--download", action="store_true", help="Allow downloading public model weights.")
@@ -48,8 +49,9 @@ def main() -> int:
             if not locked:
                 raise RuntimeError("Another RAG backfill is running")
             try:
-                provider = LocalEmbeddingProvider.load(allow_download=args.download, device=args.device)
-                print(f"model={provider.model_id} dimensions={provider.dimensions} device={provider.device}", flush=True)
+                provider = load_index_embeddings(allow_download=args.download, device=args.device)
+                device = getattr(provider, "device", "hosted")
+                print(f"model={provider.model_id} dimensions={provider.dimensions} device={device}", flush=True)
                 return reconcile(connection, provider, place_id=args.place, interval=args.watch)
             finally:
                 if not connection.invalidated:

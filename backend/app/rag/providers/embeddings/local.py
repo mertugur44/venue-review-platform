@@ -19,7 +19,7 @@ def _prefix(template: str) -> str:
     return prefix
 
 
-class LocalEmbeddingProvider:
+class LocalModernBERTEmbeddingProvider:
     """A pinned Sentence Transformers snapshot with separate retrieval prompts."""
 
     def __init__(self, model, *, repo_id: str, revision: str):
@@ -44,7 +44,7 @@ class LocalEmbeddingProvider:
     @classmethod
     def load(
         cls, *, allow_download: bool = False, device: Literal["auto", "cpu", "cuda"] = "auto",
-    ) -> "LocalEmbeddingProvider":
+    ) -> "LocalModernBERTEmbeddingProvider":
         import torch
         from huggingface_hub import snapshot_download
         from sentence_transformers import SentenceTransformer

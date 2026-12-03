@@ -6,9 +6,11 @@ from threading import Event
 import pytest
 from sqlalchemy.orm import Session
 
-from app.assistant import generation, service
+from app.assistant import generation
 from app.main import app
 from app.models import Photo, ReviewChunk
+from app.rag import factory
+from app.rag.providers.llm.interface import GenerationSettings
 from app.rag.repository import store_chunk_embedding
 from app.venue_scores import derive_rating
 from test_semantic_search import add_place, add_review
@@ -35,7 +37,7 @@ class FakeEmbedding:
 @pytest.fixture
 def provider(monkeypatch):
     fake = FakeEmbedding()
-    monkeypatch.setitem(app.dependency_overrides, service.get_embedding_loader, lambda: lambda: fake)
+    monkeypatch.setitem(app.dependency_overrides, factory.get_embedding_loader, lambda: lambda: fake)
     monkeypatch.delenv("RAG_ASSISTANT_MAX_DISTANCE", raising=False)
     return fake
 
@@ -369,8 +371,8 @@ class FakeGeneration:
 def generator(monkeypatch):
     fake = FakeGeneration()
     monkeypatch.setitem(
-        app.dependency_overrides, generation.get_generation_loader,
-        lambda: lambda: generation.GenerationSettings(fake, timeout=1),
+        app.dependency_overrides, factory.get_generation_loader,
+        lambda: lambda: GenerationSettings(fake, timeout=1),
     )
     return fake
 
@@ -605,6 +607,8 @@ def test_score_filters_work_without_review_embeddings(db_api, data, provider, me
     ("lezzeti 3+", {"taste_score": 3}, None, None),
     ("lezzeti en az 3 puan", {"taste_score": 3}, None, None),
     ("lezzeti minimum 1", {"taste_score": 1}, None, None),
+    ("fiyatı 3 üstü", {"price_score": 3}, None, None),
+    ("fiyatı en az 3", {"price_score": 3}, None, None),
     ("fiyatı 4 ve üstü", {"price_score": 4}, None, None),
     ("fiyatı 4.5 üstü", {"price_score": 4.5}, None, None),
     ("fiyatı 4,5 üstü", {"price_score": 4.5}, None, None),
@@ -649,6 +653,7 @@ def test_explicit_scores_use_inclusive_metadata_filters(db_api, data, provider, 
 
 
 @pytest.mark.parametrize(("message", "dimension", "value"), [
+    ("fiyatı 3", "price", 3),
     ("fiyatı 3 olan yerler", "price", 3),
     ("fiyatı 3.0 olan yerler", "price", 3),
     ("fiyatı 3,0 olan yerler", "price", 3),
@@ -889,6 +894,98 @@ def test_short_confirmation_does_not_open_a_score_filter_without_pending_context
     assert provider.queries == ["sadece ortam"]
 
 
+@pytest.mark.parametrize(("message", "dimension"), [
+    ("lezzeti iyi", "taste"),
+    ("lezzeti güzel", "taste"),
+    ("lezzeti de iyi", "taste"),
+    ("lezzeti de güzel", "taste"),
+    ("lezzetide iyi", "taste"),
+    ("lezzetide güzel", "taste"),
+    ("lezzeti iyi olsun", "taste"),
+    ("lezzeti güzel olsun", "taste"),
+    ("lezzeti de iyi olsun", "taste"),
+    ("lezzeti de güzel olsun", "taste"),
+    ("lezzetide güzel olsun", "taste"),
+    ("lezzeti iyi bir yer arıyorum", "taste"),
+    ("lezzeti güzel bir yer arıyorum", "taste"),
+    ("lezzeti de iyi bir yer arıyorum", "taste"),
+    ("lezzetide güzel yer arıyorum", "taste"),
+    ("lezzetide güzel bir yer istiyorum", "taste"),
+    ("konumu da iyi olsun", "location"),
+    ("konumuda iyi olsun", "location"),
+    ("ortamı da güzel olsun", "atmosphere"),
+    ("ortamıda güzel olsun", "atmosphere"),
+    ("fiyatı da iyi olsun", "price"),
+    ("fiyatıda iyi olsun", "price"),
+    ("fiyatıda güzel bir yer istiyorum", "price"),
+])
+def test_turkish_score_variants_use_only_the_structured_filter(db_api, data, provider, generator, message, dimension):
+    wanted = scored_place(data, short_review=None, **{dimension: 3})
+    scored_place(data, **{dimension: 2.5})
+    data.commit()
+
+    response = db_api("POST", CHAT, json={"message": message})
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["status"] == "retrieval_only"
+    assert result["score_filters"] == {f"{dimension}_score": 3}
+    card, = result["sources"]
+    assert card["venue_id"] == wanted.id and card["source_type"] == "venue_metadata"
+    assert not provider.queries and not generator.calls
+
+
+@pytest.mark.parametrize("follow_up", ["lezzeti de güzel olsun", "lezzetide güzel olsun"])
+def test_turkish_additive_variants_keep_prior_location_filter(db_api, data, provider, generator, follow_up):
+    wanted = scored_place(data, location=3, taste=3)
+    scored_place(data, location=4, taste=2)
+    scored_place(data, location=2, taste=4)
+    data.commit()
+
+    question = "konumu iyi bir yer arıyorum"
+    initial = db_api("POST", CHAT, json={"message": question}).json()
+    assert initial["score_filters"] == {"location_score": 3}
+    assert not initial["sources"] and "Biraz daha daraltalım mı?" in initial["answer"]
+    response = db_api("POST", CHAT, json={"message": follow_up, "history": [next_turn(question, initial)]})
+    result = response.json()
+    assert result["status"] == "retrieval_only"
+    assert result["score_filters"] == {"location_score": 3, "taste_score": 3}
+    assert [card["venue_id"] for card in result["sources"]] == [wanted.id]
+    assert not provider.queries and not generator.calls
+
+
+@pytest.mark.parametrize("follow_up", ["konumu da iyi olsun", "konumuda iyi olsun", "konum"])
+@pytest.mark.parametrize("has_match", [True, False])
+def test_atmosphere_and_location_follow_up_uses_the_same_history(
+    db_api, data, provider, generator, follow_up, has_match,
+):
+    scored_place(data, atmosphere=4, location=2)
+    scored_place(data, atmosphere=3, location=2.5)
+    scored_place(data, atmosphere=2, location=5)
+    wanted = scored_place(data, atmosphere=3, location=3) if has_match else None
+    data.commit()
+
+    question = "ortamı iyi bir yer arıyorum"
+    initial = db_api("POST", CHAT, json={"message": question}).json()
+    assert initial["score_filters"] == {"atmosphere_score": 3}
+    assert not initial["sources"] and "Biraz daha daraltalım mı?" in initial["answer"]
+
+    response = db_api("POST", CHAT, json={
+        "message": follow_up, "history": [next_turn(question, initial)],
+    })
+    assert response.status_code == 200, response.text
+    reply = response.json()
+    assert reply["score_filters"] == {"atmosphere_score": 3, "location_score": 3}
+    if wanted:
+        assert reply["status"] == "retrieval_only"
+        card, = reply["sources"]
+        assert card["venue_id"] == wanted.id and card["source_type"] == "venue_metadata"
+    else:
+        assert reply["status"] == "no_matching_venue"
+        assert not reply["sources"]
+        assert "ortam puanı en az 3" in reply["answer"] and "konum puanı en az 3" in reply["answer"]
+    assert not provider.queries and not generator.calls
+
+
 @pytest.mark.parametrize(("answer", "kind", "value"), [
     ("pizza", "category", "Pizza"),
     ("Üsküdar", "district", "Üsküdar"),
@@ -1030,7 +1127,7 @@ def test_score_reply_uses_category_noun_without_repeating_venue_names(db_api, da
 
 
 @pytest.mark.parametrize("message", [
-    "fiyati uygun degil", "fiyatlandirma uygun", "calismak icin rahat", "ortamı iyileştirildi",
+    "fiyati uygun degil", "lezzetide güzel değil", "fiyatıda iyi olmayan", "fiyatlandirma uygun", "calismak icin rahat", "ortamı iyileştirildi",
 ])
 def test_spelling_normalization_does_not_turn_other_phrases_into_scores(db_api, data, provider, message):
     scored_place(data, atmosphere=5, price=5)
@@ -1216,8 +1313,8 @@ def test_timed_out_generation_falls_back_and_does_not_queue_another(
 
     generator.result = slow
     monkeypatch.setitem(
-        app.dependency_overrides, generation.get_generation_loader,
-        lambda: lambda: generation.GenerationSettings(generator, timeout=0.05),
+        app.dependency_overrides, factory.get_generation_loader,
+        lambda: lambda: GenerationSettings(generator, timeout=0.05),
     )
     try:
         for _ in range(2):

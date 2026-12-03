@@ -2,23 +2,18 @@ import logging
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass
-from typing import Protocol
 
 from sqlalchemy import Connection, and_, delete, func, select
 from sqlalchemy.orm import Session
 
 from app.models import Place, Review, ReviewChunk, Visit
 from app.place_queries import public_fields
-from app.rag.embeddings import EmbeddingProvider, validate_dimensions
+from app.rag.embeddings import IndexEmbeddingProvider, validate_dimensions
 from app.rag.repository import MAX_SNIPPET_LENGTH, source_fingerprint, store_chunk_embedding
 
 
 logger = logging.getLogger(__name__)
 SENTENCE_END = re.compile(r"[.!?](?=\s)")
-
-
-class IndexEmbeddingProvider(EmbeddingProvider, Protocol):
-    def document_fits(self, text: str) -> bool: ...
 
 
 @dataclass(frozen=True)

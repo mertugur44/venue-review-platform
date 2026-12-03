@@ -11,10 +11,12 @@ from starlette.exceptions import HTTPException
 
 from app.assistant.context import InvalidFilter
 from app.assistant.preferences import InvalidScoreFilter
-from app.assistant.generation import GenerationLoader, get_generation_loader
 from app.assistant.schemas import ChatError, ChatErrorResponse, ChatRequest, ChatResult
-from app.assistant.service import AssistantUnavailable, EmbeddingLoader, get_embedding_loader, respond
+from app.assistant.service import AssistantUnavailable, respond
 from app.db import get_db
+from app.rag.embeddings import EmbeddingLoader
+from app.rag.factory import get_embedding_loader, get_generation_loader
+from app.rag.providers.llm.interface import GenerationLoader
 
 
 logger = logging.getLogger(__name__)

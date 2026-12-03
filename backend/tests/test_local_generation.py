@@ -2,8 +2,8 @@ import json
 
 import pytest
 
-from app.assistant import local_generation
-from app.assistant.local_generation import LlamaCppProvider
+from app.rag.providers import http
+from app.rag.providers.llm.local import LocalQwenLLMProvider
 
 
 @pytest.mark.parametrize("url", [
@@ -13,7 +13,7 @@ from app.assistant.local_generation import LlamaCppProvider
 ])
 def test_local_provider_rejects_nonlocal_or_ambiguous_origins(url):
     with pytest.raises(ValueError):
-        LlamaCppProvider.from_url(url, "model", 1)
+        LocalQwenLLMProvider.from_url(url, "model", 1)
 
 
 @pytest.mark.parametrize("origin, expected_host", [("localhost", "127.0.0.1"), ("llm", "llm")])
@@ -50,8 +50,8 @@ def test_llama_cpp_payload_and_transport(monkeypatch, status, origin, expected_h
         def close(self):
             closed.append(True)
 
-    monkeypatch.setattr(local_generation, "HTTPConnection", Connection)
-    provider = LlamaCppProvider.from_url(f"http://{origin}:8080", "venue-assistant", 2)
+    monkeypatch.setattr(http, "HTTPConnection", Connection)
+    provider = LocalQwenLLMProvider.from_url(f"http://{origin}:8080", "venue-assistant", 2)
     schema = {"type": "object"}
     if status == 200:
         assert json.loads(provider.complete(instructions="fixed", data="user data", schema=schema)) == {

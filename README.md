@@ -4,6 +4,8 @@ Kişisel mekan değerlendirmeleri için monorepo. FastAPI herkese açık mekan l
 
 ## Docker ile yerel geliştirme
 
+Varsayılan `RAG_MODE=local`. Chat ve indeksleyici aynı YTÜ embedding modelini kullanır. Yanıt planı yerel llama.cpp ve Qwen ile üretilir.
+
 Docker Engine ve Docker Compose v2 gerekir. İlk kurulumda `.env.example` dosyasını `.env` olarak kopyalayın. Örnek PostgreSQL parolası yerel geliştirme içindir.
 
 `.env` içinde `RAG_EMBEDDING_CACHE_PATH` değerini YTÜ modelini içeren mevcut Hugging Face `hub` cache dizinine, `RAG_LLM_MODEL_PATH` değerini mevcut Qwen2.5-0.5B-Instruct Q4_K_M GGUF dosyasına ayarlayın. Windows yollarında `/` kullanın. Docker kaynakları salt okunur bağlar. GGUF dosyası eksikse veya boşsa `docker compose logs llm` çıktısı `RAG_LLM_MODEL_PATH` ayarını işaret eder. Model ve cache varsayılan olarak `models/` altında aranır. [Model dosyaları](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF) · [Embedding modeli](https://huggingface.co/ytu-ce-cosmos/modernbert-tr-embed)
@@ -22,6 +24,27 @@ Compose veritabanı hazır olunca migration’ı çalıştırır. Backend ve 30 
 | OpenAPI arayüzü | http://localhost:8000/docs |
 
 Backend kodu ve `frontend/src/` konteynerlere bağlanır. Frontend bağımlılıklarını veya Vite yapılandırmasını değiştirdiğinizde `docker compose up --build frontend` çalıştırın. Ortamı durdurmak için `docker compose down` kullanın. PostgreSQL verileri ve yüklenen fotoğraflar ayrı Compose volume’larında saklanır.
+
+## Hosted RAG
+
+`RAG_MODE=production` aynı chat endpoint’ini, pgvector aramasını, puan filtrelerini ve kanıt doğrulamasını kullanır. Embedding ve yanıt planı OpenAI uyumlu HTTP sağlayıcılarından gelir. Dockerfile’ın `production` hedefi yalnız backend bağımlılıklarını kurar. Compose production dosyası llama.cpp servisini varsayılan olarak başlatmaz ve model dosyalarını bağlamaz.
+
+```powershell
+docker compose --project-name tadimetre-production --env-file .env.production -f compose.yaml -f compose.production.yaml up -d --build
+```
+
+Bu komut için Compose 2.24.4 veya üstü gerekir. `.env.example` dosyasından başlayıp `.env.production` dosyasında veritabanı ve hosted ayarlarını tamamlayın. Bu dosyayı Git’e eklemeyin. Komut ayrı bir Compose projesi ve veritabanı birimi kullanır. Aynı makinede çalıştırırken yerel ortamı durdurun veya farklı portlar ayırın. İndeksleyici, etkin model kimliğine göre embeddingleri yeniden oluşturur. Model değişiminden sonra önerileri açmadan önce ilk backfill’in tamamlandığını kontrol edin.
+
+| Değişken | Kullanımı |
+| --- | --- |
+| `RAG_MODE` | `local` veya `production`. |
+| `RAG_HOSTED_EMBEDDING_BASE_URL`, `MODEL`, `API_KEY`, `DIMENSIONS` | `RAG_HOSTED_EMBEDDING_` önekli dört zorunlu ayar. Base URL API önekini içerir. Boyut modelin döndürdüğü vektör boyutudur. |
+| `RAG_HOSTED_EMBEDDING_REVISION`, `QUERY_PREFIX`, `DOCUMENT_PREFIX` | Aynı önekli isteğe bağlı model sürümü ve metin önekleri. Sağlayıcı bir model alias’ının ağırlıklarını değiştirdiğinde revision’ı güncelleyip yeniden indeksleyin. |
+| `RAG_HOSTED_EMBEDDING_MAX_INPUT_BYTES`, `TIMEOUT_SECONDS` | Varsayılanlar 8192 UTF-8 bayt ve 10 saniye. Bayt sınırını seçilen modelin giriş kapasitesine göre ayarlayın. |
+| `RAG_HOSTED_LLM_BASE_URL`, `MODEL`, `API_KEY` | `RAG_HOSTED_LLM_` önekli ayarlar. URL boşsa doğrulanmış kartlar `retrieval_only` olarak döner. |
+| `RAG_HOSTED_LLM_RESPONSE_FORMAT`, `TIMEOUT_SECONDS` | Varsayılanlar `json_object` ve 8 saniye. JSON şeması destekleyen servislerde `json_schema` seçilebilir. |
+
+Base URL örneği `https://provider.example/v1`. Adaptörler bu öneke `/embeddings` veya `/chat/completions` ekler. Hosted modda indekslenen yorum parçaları ve semantik sorgular embedding sağlayıcısına, kullanıcı sorusu ve doğrulanmış kaynak parçaları LLM sağlayıcısına gönderilebilir. API anahtarlarını yalnız backend ve indeksleyiciye sağlayın.
 
 ### Backend çalışma modu
 
