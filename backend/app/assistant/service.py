@@ -1,12 +1,16 @@
 import logging
 import os
-from collections.abc import Callable
+import re
+from collections.abc import Callable, Sequence
+from dataclasses import replace
 from functools import lru_cache
+from math import fsum
 from threading import BoundedSemaphore
 from time import perf_counter
 
 from pydantic import TypeAdapter, ValidationError
 from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.assistant.context import SearchContext, resolve_context
@@ -18,9 +22,11 @@ from app.models import Photo, Place
 from app.photo_storage import is_managed, managed_photo_url
 from app.place_queries import place_filter_conditions, public_fields
 from app.places import public_router
-from app.rag.embeddings import EmbeddingProvider
+from app.rag.embeddings import EmbeddingProvider, normalize_embedding
 from app.rag.local_embeddings import LocalEmbeddingProvider
-from app.rag.repository import live_place_sources, revalidate_place_sources
+from app.rag.repository import (
+    PlaceEvidence, live_place_sources, metadata_place_sources, revalidate_place_sources, search_chunks,
+)
 from app.rag.service import semantic_search
 from app.schemas import PhotoUrl
 
@@ -31,6 +37,9 @@ inference_slot = BoundedSemaphore(1)
 photo_url = TypeAdapter(PhotoUrl)
 DEFAULT_MAX_DISTANCE = 0.48
 MIN_DISTANCE_GAP = 0.035
+SENTENCE_BREAK = re.compile(r"(?<=[.!?])\s+")
+AFFORDABLE_NOTE = re.compile(r"(?:fiyat(?:ı|ları)?\s+(?:uygun(?:du)?|makul(?:dü)?)|ucuz(?:du)?|hesaplı(?:ydı)?)[.!]?")
+CARD_SOURCE_TYPES = {"short_review": "short_review", "body": "historical_review", "metadata": "venue_metadata"}
 
 
 class AssistantUnavailable(RuntimeError):
@@ -71,6 +80,33 @@ def _cover_photos(db: Session, place_ids: list[int]) -> dict[int, str]:
     return covers
 
 
+def _reason_excerpt(db: Session, provider: EmbeddingProvider, question: str, evidence: PlaceEvidence) -> PlaceEvidence:
+    try:
+        query = normalize_embedding(provider.embed_query(question))
+        chunks = search_chunks(
+            db, query, model_id=provider.model_id, place_ids=[evidence.place_id], limit=None,
+            max_content_length=MAX_SNIPPET_LENGTH,
+        )
+        if not chunks:
+            return evidence
+        excerpts = [(chunk, sentence) for chunk in chunks for sentence in SENTENCE_BREAK.split(chunk.content) if sentence]
+        vectors = provider.embed_documents([sentence for _, sentence in excerpts])
+        ranked = zip(excerpts, vectors, strict=True)
+        (chunk, sentence), _ = max(
+            ranked, key=lambda row: fsum(a * b for a, b in zip(query, normalize_embedding(row[1]), strict=True)),
+        )
+        return replace(chunk, content=sentence)
+    except SQLAlchemyError:
+        raise
+    except Exception as exc:
+        logger.warning("Assistant reason excerpt selection failed kind=%s", type(exc).__name__)
+        return evidence
+
+
+def _has_affordable_note(content: str) -> bool:
+    return any(AFFORDABLE_NOTE.fullmatch(sentence.strip().lower()) for sentence in SENTENCE_BREAK.split(content))
+
+
 def _semantic_evidence(db: Session, loader: EmbeddingLoader, context: SearchContext):
     if not inference_slot.acquire(blocking=False):
         raise AssistantUnavailable("inference_busy")
@@ -97,7 +133,12 @@ def _semantic_evidence(db: Session, loader: EmbeddingLoader, context: SearchCont
         # Check the runner-up even when it falls just outside the absolute cutoff.
         if len(hits) == 2 and hits[1].cosine_distance - hits[0].cosine_distance < MIN_DISTANCE_GAP:
             return []
-        return hits[:1]
+        best = hits[0]
+        if context.affordability and not _has_affordable_note(best.content):
+            return []
+        if context.original_question and not context.affordability:
+            best = _reason_excerpt(db, provider, context.original_question, best)
+        return [best]
     finally:
         inference_slot.release()
 
@@ -107,6 +148,34 @@ def _no_matching(context: SearchContext) -> NoEvidence:
         status="no_matching_venue", answer="Bu filtrelerle eşleşen bir mekan bulamadım.",
         applied_filters=context.applied_filters,
     )
+
+
+def _source_cards(db: Session, evidence: Sequence[PlaceEvidence]) -> list[SourceCard]:
+    covers = _cover_photos(db, [item.place_id for item in evidence])
+    return [
+        SourceCard(
+            venue_id=item.place_id, name=item.place_name, url=item.place_url, rating=float(item.rating),
+            district=item.district, category=item.category, cover_photo_url=covers.get(item.place_id),
+            source_type=CARD_SOURCE_TYPES[item.source_field], snippet=item.content,
+        )
+        for item in evidence
+    ]
+
+
+def _metadata_reply(db: Session, context: SearchContext) -> Retrieved | None:
+    if context.affordability or not any((context.category, context.district, context.min_rating)):
+        return None
+    matches = metadata_place_sources(db, **context.scope, limit=1 if context.query else MAX_SOURCES)
+    if not matches:
+        return None
+    answer = "Şu yere bir göz atabilirsin 👇" if len(matches) == 1 else "Şu yerlere bir göz atabilirsin 👇"
+    if context.query:
+        verified = f"{matches[0].category} kategorisinden bir yer önerebilirim." if context.category else (
+            "Filtrelerine uyan bir yer var."
+        )
+        answer = f"{verified} Aradığın diğer özellikleri doğrulayamadım."
+    return Retrieved(status="retrieval_only", answer=answer,
+                     applied_filters=context.applied_filters, sources=_source_cards(db, matches))
 
 
 def respond(
@@ -136,33 +205,33 @@ def respond(
             # Do not hold the retrieval transaction open during generation.
             db.rollback()
             plan = generate_plan(settings, request.message, evidence)
-            evidence = revalidate_place_sources(db, evidence, district=context.district, category=context.category)
+            evidence = revalidate_place_sources(db, evidence, district=context.district, category=context.category,
+                                                min_rating=context.min_rating)
     if not evidence:
         if not _has_candidates(db, context):
             return _no_matching(context)
+        metadata = _metadata_reply(db, context)
+        if metadata is not None:
+            return metadata
         return NoEvidence(
-            status="insufficient_evidence", answer="Sorun için yeterli değerlendirme bulamadım.",
+            status="insufficient_evidence",
+            answer="Uygun fiyatı doğrulayacak yeterli bilgim yok." if context.affordability else (
+                "Sorun için yeterli değerlendirme bulamadım."
+            ),
             applied_filters=context.applied_filters,
         )
     answer = None
     if plan is not None:
         selected = [item for item in evidence if item.place_id in plan.venue_ids]
         if len(selected) == len(plan.venue_ids):
-            answer = render_answer(plan, selected)
+            answer = render_answer(plan, selected, wants_reason=context.wants_reason)
             if answer is not None:
                 evidence = selected
-    covers = _cover_photos(db, [item.place_id for item in evidence])
     return Retrieved(
         status="success" if answer else "retrieval_only",
-        answer=answer or "Soruna yakın bulduğum değerlendirmeleri aşağıda görebilirsin.",
+        answer=answer or (
+            "Şu yere bir göz atabilirsin 👇" if len(evidence) == 1 else "Şu yerlere bir göz atabilirsin 👇"
+        ),
         applied_filters=context.applied_filters,
-        sources=[
-            SourceCard(
-                venue_id=item.place_id, name=item.place_name, url=item.place_url, rating=float(item.rating),
-                district=item.district, category=item.category, cover_photo_url=covers.get(item.place_id),
-                source_type="short_review" if item.source_field == "short_review" else "historical_review",
-                snippet=item.content,
-            )
-            for item in evidence
-        ],
+        sources=_source_cards(db, evidence),
     )

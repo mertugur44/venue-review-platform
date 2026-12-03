@@ -196,8 +196,12 @@
   overflow-wrap: anywhere;
 }
 
+.assistant-sources { grid-template-columns: minmax(0, 1fr); }
+
 .assistant-source {
-  padding: var(--space-2);
+  display: block;
+  padding: var(--space-3);
+  text-decoration: none;
   border: 1px solid var(--color-divider);
   border-inline-start: 3px solid var(--color-primary);
   border-radius: var(--radius-control);
@@ -209,16 +213,30 @@
 .assistant-source-heading {
   display: flex;
   align-items: center;
-  gap: var(--space-2);
+  gap: var(--space-3);
 }
 
-.assistant-source-heading a {
-  font-weight: 700;
+.assistant-source-heading > div {
+  display: grid;
+  justify-items: start;
+  min-width: 0;
+  gap: var(--space-1);
+}
+
+.assistant-source-name {
+  font-size: var(--text-body);
+  font-weight: 750;
+  text-decoration: underline;
   text-underline-offset: .18em;
 }
 
+@media (hover: hover) {
+  .assistant-source:hover { background: var(--color-canvas); }
+}
+
 .assistant-source-photo {
-  width: var(--space-12);
+  flex: none;
+  width: 6rem;
   aspect-ratio: var(--ratio-cover);
   object-fit: cover;
   border-radius: var(--space-1);
@@ -265,7 +283,11 @@
 }
 
 @media (width > 64rem) {
-  .assistant-launcher.ui-button { --launcher-scale: 1.5; }
+  .assistant-launcher.ui-button {
+    --launcher-scale: 1.125;
+    gap: .625rem;
+    padding-inline: 1.875rem 2rem;
+  }
 
   .public-site:has(.assistant-panel[open]) > main {
     --content-gutter: var(--site-gutter, var(--space-8));

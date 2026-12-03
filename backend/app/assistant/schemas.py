@@ -1,6 +1,6 @@
 from typing import Annotated, Literal
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints, field_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
 from pydantic.json_schema import SkipJsonSchema
 
 from app.rag.repository import MAX_SNIPPET_LENGTH
@@ -74,8 +74,14 @@ class SourceCard(BaseModel):
     category: str
     district: str
     cover_photo_url: str | None
-    source_type: Literal["short_review", "historical_review"]
-    snippet: Annotated[str, Field(min_length=1, max_length=MAX_SNIPPET_LENGTH)]
+    source_type: Literal["short_review", "historical_review", "venue_metadata"]
+    snippet: Annotated[str, Field(max_length=MAX_SNIPPET_LENGTH)]
+
+    @model_validator(mode="after")
+    def validate_snippet_source(self):
+        if (self.source_type == "venue_metadata") != (self.snippet == ""):
+            raise ValueError("Only venue metadata cards have an empty excerpt")
+        return self
 
 
 class Result(BaseModel):

@@ -1,10 +1,12 @@
 import re
 from dataclasses import dataclass
+from decimal import Decimal
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.assistant.schemas import AppliedFilter, ChatRequest, FilterType
+from app.categories import CATEGORY_ALIASES
 from app.models import Place
 from app.place_queries import public_fields
 
@@ -18,10 +20,12 @@ CONTINUATION = re.compile(r"^(?:peki\b|ya (?:daha|bir de)\b)")
 RECOMMENDATION_REASON = re.compile(
     r"(?:(?:burayı|orayı|bunu|bu (?:mekanı|yeri))\s+)?(?:neden|niye)\s+(?:önerdin|seçtin)"
 )
+MIN_RATING = re.compile(r"\ben az\s+([1-5](?:[.,]\d)?)\s+puan\b")
+AFFORDABILITY = re.compile(r"\b(?:fiyat(?:ı|ları)?\s+(?:uygun|makul)|(?:uygun|düşük)\s+fiyatlı|ucuz|hesaplı)\b")
 EXPLICIT = re.compile(r"\b(ilçe|kategori)\s*[:=]\s*([^,;?!\n]*)")
 FILLER = re.compile(
     r"\b(?:mekan(?:ları?|ı)?|yer(?:leri?|i)?|öner(?:i|ir misin)?|göster(?:ir misin)?|listele|"
-    r"arıyorum|istiyorum|var mı|bulabilir misin|hangisi|hangileri|daha iyi|peki|bir|ve|ile)\b"
+    r"arıyorum|istiyorum|var mı|bulabilir misin|hangisi|hangileri|daha iyi|peki|bir|bi|ve|ile)\b"
 )
 GENERIC_VENUE_TAIL = re.compile(
     r"\s+(?:(?:olan|bulunan|sunan)\s+)?bir\s+(?:yer|mek[aâ]n)(?:\s+(?:arıyorum|istiyorum|var mı))?$",
@@ -44,10 +48,15 @@ class SearchContext:
     category: str | None
     place_ids: list[int] | None
     clarification: str | None = None
+    wants_reason: bool = False
+    original_question: str | None = None
+    min_rating: Decimal | None = None
+    affordability: bool = False
 
     @property
     def scope(self):
-        return {"district": self.district, "category": self.category, "place_ids": self.place_ids}
+        return {"district": self.district, "category": self.category, "place_ids": self.place_ids,
+                "min_rating": self.min_rating}
 
     @property
     def applied_filters(self) -> list[AppliedFilter]:
@@ -82,9 +91,16 @@ def resolve_context(db: Session, request: ChatRequest) -> SearchContext:
             previous.filters.category or original.category,
             ids,
             original.clarification,
+            wants_reason=True,
+            original_question=original.original_question or previous.user_message,
+            min_rating=original.min_rating,
+            affordability=original.affordability,
         )
 
     spans = [match.span() for match in REFERENCE.finditer(normalized)]
+    ratings = list(MIN_RATING.finditer(normalized))
+    min_rating = max((Decimal(match[1].replace(',', '.')) for match in ratings), default=None)
+    spans.extend(match.span() for match in ratings)
     explicit = {}
     for match in EXPLICIT.finditer(normalized):
         kind = "district" if match[1] == "ilçe" else "category"
@@ -99,6 +115,9 @@ def resolve_context(db: Session, request: ChatRequest) -> SearchContext:
     stated_filter = False
     for kind, label in FILTERS:
         catalogue = _catalogue(db, kind)
+        if kind == 'category':
+            catalogue.update({alias: catalogue[_fold(canonical)] for alias, canonical in CATEGORY_ALIASES.items()
+                              if _fold(canonical) in catalogue})
         remove = re.search(rf"\b{_fold(label)}\s+(?:fark etmez|önemli değil|filtresini kaldır)\b", free_text)
         if remove:
             spans.append(remove.span())
@@ -107,7 +126,7 @@ def resolve_context(db: Session, request: ChatRequest) -> SearchContext:
         named = explicit.get(kind, set())
         if named - catalogue.keys():
             raise InvalidFilter(f"{label} filtresi için geçerli bir değer belirtir misin?")
-        matches = set(named)
+        matches = {catalogue[name] for name in named}
         suffix = (
             r"(?:['’]?(?:[dt][ae](?:n|ki)?|y[ae]))?"
             if kind == "district" else r"(?:ler[i]?|lar[ı]?|[dt][ae](?:n|ki)?)?"
@@ -116,13 +135,13 @@ def resolve_context(db: Session, request: ChatRequest) -> SearchContext:
         options = "|".join(re.escape(value) for value in sorted(catalogue, key=lambda v: (-len(v), v)))
         if options:
             for match in re.finditer(rf"(?<!\w)({options}){suffix}(?!\w)", free_text):
-                matches.add(match[1])
+                matches.add(catalogue[match[1]])
                 spans.append(match.span())
         if len(matches) > 1:
             return SearchContext("", None, None, ids, f"Hangi {_fold(label)} için arama yapmamı istersin?")
         stated_filter = stated_filter or bool(matches)
         prior_value = getattr(previous.filters, kind) if previous else None
-        values[kind] = catalogue[next(iter(matches))] if matches else (
+        values[kind] = next(iter(matches)) if matches else (
             catalogue.get(_fold(prior_value), prior_value) if prior_value else None
         )
 
@@ -134,8 +153,9 @@ def resolve_context(db: Session, request: ChatRequest) -> SearchContext:
     if not re.search(r"\w", residual):
         if reference and not stated_filter:
             return SearchContext("", **values, place_ids=ids, clarification="Mekanları hangi açıdan karşılaştırayım?")
-        if any(value is not None for value in values.values()):
+        if min_rating is not None or any(value is not None for value in values.values()):
             query = ""
     # Generic venue wording can dominate similarity without describing any requested feature.
     query = GENERIC_VENUE_TAIL.sub("", query).rstrip(" ,;:.?!")
-    return SearchContext(query, **values, place_ids=ids)
+    return SearchContext(query, **values, place_ids=ids, min_rating=min_rating,
+                         affordability=bool(AFFORDABILITY.search(_fold(query))))

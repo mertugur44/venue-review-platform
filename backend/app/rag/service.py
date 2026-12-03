@@ -1,4 +1,5 @@
 from collections.abc import Sequence
+from decimal import Decimal
 
 from sqlalchemy.orm import Session
 
@@ -13,11 +14,12 @@ def semantic_search(
     *,
     district: str | None = None,
     category: str | None = None,
-    limit: int = 20,
+    limit: int | None = 20,
     max_distance: float | None = None,
     place_ids: Sequence[int] | None = None,
     distinct_places: bool = False,
     max_content_length: int | None = None,
+    min_rating: Decimal | None = None,
 ) -> list[SemanticHit]:
     query = query.strip()
     if not query:
@@ -38,4 +40,5 @@ def semantic_search(
         place_ids=place_ids,
         distinct_places=distinct_places,
         max_content_length=max_content_length,
+        min_rating=min_rating,
     )
