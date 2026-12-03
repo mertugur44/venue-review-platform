@@ -121,7 +121,8 @@ ChatResult = Annotated[Retrieved | NoEvidence, Field(discriminator="status")]
 
 class ChatError(BaseModel):
     code: Literal[
-        "validation_error", "payload_too_large", "unsupported_media_type", "assistant_unavailable", "internal_error",
+        "validation_error", "payload_too_large", "unsupported_media_type", "rate_limited", "assistant_unavailable",
+        "internal_error",
     ]
     message: str
 
