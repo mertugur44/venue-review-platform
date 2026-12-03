@@ -1,3 +1,23 @@
+x-backend-image: &backend_image
+  image: ${COMPOSE_PROJECT_NAME:-mekan-degerlendirme-platformu}-backend
+  build: ./backend
+
+x-embedding-environment: &embedding_environment
+  HF_HUB_CACHE: /model-cache
+  HF_HUB_OFFLINE: "1"
+  RAG_EMBEDDING_MODEL: ${RAG_EMBEDDING_MODEL:-ytu-ce-cosmos/modernbert-tr-embed}
+  RAG_EMBEDDING_REVISION: ${RAG_EMBEDDING_REVISION:-}
+  RAG_EMBEDDING_QUERY_PROMPT:
+  RAG_EMBEDDING_DOCUMENT_PROMPT:
+
+x-embedding-cache: &embedding_cache
+  type: bind
+  source: ${RAG_EMBEDDING_CACHE_PATH:-./models/huggingface}
+  target: /model-cache
+  read_only: true
+  bind:
+    create_host_path: false
+
 services:
   db:
     image: pgvector/pgvector:0.8.7-pg17-bookworm
@@ -14,8 +34,8 @@ services:
       retries: 20
 
   migrate:
-    build: ./backend
-    environment:
+    <<: *backend_image
+    environment: &database_client_environment
       <<: *postgres_environment
       POSTGRES_HOST: db
       POSTGRES_PORT: "5432"
@@ -27,25 +47,91 @@ services:
         condition: service_healthy
 
   backend:
-    build: ./backend
+    <<: *backend_image
     environment:
-      <<: *postgres_environment
-      POSTGRES_HOST: db
-      POSTGRES_PORT: "5432"
+      <<: [*database_client_environment, *embedding_environment]
       ADMIN_API_TOKEN: ${ADMIN_API_TOKEN:-}
       ADMIN_USERNAME: ${ADMIN_USERNAME:-}
       ADMIN_PASSWORD_HASH: ${ADMIN_PASSWORD_HASH:-}
       ADMIN_COOKIE_SECURE: ${ADMIN_COOKIE_SECURE:-false}
       PHOTO_STORAGE_DIR: /var/lib/venue/photos
+      RAG_LLM_URL: ${RAG_LLM_URL-http://llm:8080}
+      RAG_LLM_MODEL: ${RAG_LLM_MODEL:-venue-assistant}
+      RAG_LLM_TIMEOUT_SECONDS:
     command: ["python", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
     volumes:
       - ./backend:/app
       - place_photos:/var/lib/venue/photos
+      - *embedding_cache
     ports:
       - "127.0.0.1:8000:8000"
+    networks: [default, local_models]
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health', timeout=2).close()"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
     depends_on:
       migrate:
         condition: service_completed_successfully
+
+  indexer:
+    <<: *backend_image
+    environment:
+      <<: [*database_client_environment, *embedding_environment]
+    command: ["python", "-m", "app.rag.index_cli", "--watch", "30"]
+    volumes:
+      - ./backend:/app:ro
+      - *embedding_cache
+    restart: unless-stopped
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  llm:
+    image: ghcr.io/ggml-org/llama.cpp@sha256:7749304db2a3d77d469eaebd7c7d094a54e132ad3e060955531bca4cdcba0373
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        if [ ! -f /models/assistant.gguf ] || [ ! -s /models/assistant.gguf ]; then
+          echo "RAG_LLM_MODEL_PATH must point to an existing, nonempty GGUF file on the host." >&2
+          exit 1
+        fi
+        exec /app/llama-server "$$@"
+      - llama-server
+    command:
+      - -m
+      - /models/assistant.gguf
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8080"
+      - --alias
+      - ${RAG_LLM_MODEL:-venue-assistant}
+      - --parallel
+      - "1"
+      - --ctx-size
+      - "2048"
+      - --threads
+      - "4"
+      - --threads-batch
+      - "4"
+      - --metrics
+    volumes:
+      - type: bind
+        source: ${RAG_LLM_MODEL_PATH:-./models/assistant.gguf}
+        target: /models/assistant.gguf
+        read_only: true
+        bind:
+          create_host_path: false
+    networks: [local_models]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
 
   frontend:
     build: ./frontend
@@ -55,6 +141,13 @@ services:
       - ./frontend/src:/app/src
     ports:
       - "127.0.0.1:5173:5173"
+    depends_on:
+      backend:
+        condition: service_healthy
+
+networks:
+  local_models:
+    internal: true
 
 volumes:
   postgres_data:

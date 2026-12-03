@@ -18,12 +18,12 @@ class LlamaCppProvider:
     def from_url(cls, url: str, model_id: str, timeout: float) -> "LlamaCppProvider":
         address = urlsplit(url)
         if (
-            address.scheme != "http" or address.hostname not in {"localhost", "127.0.0.1", "::1"}
+            address.scheme != "http" or address.hostname not in {"localhost", "127.0.0.1", "::1", "llm"}
             or address.username is not None or address.password is not None
             or address.path not in {"", "/"} or address.query or address.fragment
             or address.port is None or not model_id
         ):
-            raise ValueError("RAG_LLM_URL must be a local HTTP origin with a port")
+            raise ValueError("RAG_LLM_URL must be a loopback or Compose llm HTTP origin with a port")
         host = "127.0.0.1" if address.hostname == "localhost" else address.hostname
         return cls(host, address.port, model_id, timeout)
 

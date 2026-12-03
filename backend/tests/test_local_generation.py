@@ -7,7 +7,7 @@ from app.assistant.local_generation import LlamaCppProvider
 
 
 @pytest.mark.parametrize("url", [
-    "https://127.0.0.1:8080", "http://example.com:8080",
+    "https://127.0.0.1:8080", "http://example.com:8080", "http://llm.example.com:8080",
     "http://127.0.0.1:8080/v1", "http://token@127.0.0.1:8080",
     "http://127.0.0.1:8080/?key=value", "http://127.0.0.1",
 ])
@@ -16,8 +16,9 @@ def test_local_provider_rejects_nonlocal_or_ambiguous_origins(url):
         LlamaCppProvider.from_url(url, "model", 1)
 
 
+@pytest.mark.parametrize("origin, expected_host", [("localhost", "127.0.0.1"), ("llm", "llm")])
 @pytest.mark.parametrize("status", [200, 302])
-def test_llama_cpp_payload_and_transport(monkeypatch, status):
+def test_llama_cpp_payload_and_transport(monkeypatch, status, origin, expected_host):
     requests = []
     closed = []
 
@@ -38,7 +39,7 @@ def test_llama_cpp_payload_and_transport(monkeypatch, status):
 
     class Connection:
         def __init__(self, host, port, *, timeout):
-            assert (host, port, timeout) == ("127.0.0.1", 8080, 2)
+            assert (host, port, timeout) == (expected_host, 8080, 2)
 
         def request(self, method, path, *, body, headers):
             requests.append((method, path, json.loads(body), headers))
@@ -50,7 +51,7 @@ def test_llama_cpp_payload_and_transport(monkeypatch, status):
             closed.append(True)
 
     monkeypatch.setattr(local_generation, "HTTPConnection", Connection)
-    provider = LlamaCppProvider.from_url("http://localhost:8080", "venue-assistant", 2)
+    provider = LlamaCppProvider.from_url(f"http://{origin}:8080", "venue-assistant", 2)
     schema = {"type": "object"}
     if status == 200:
         assert json.loads(provider.complete(instructions="fixed", data="user data", schema=schema)) == {

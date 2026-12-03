@@ -4,14 +4,16 @@ Kişisel mekan değerlendirmeleri için monorepo. FastAPI herkese açık mekan l
 
 ## Docker ile yerel geliştirme
 
-Docker Engine ve Docker Compose v2 gerekir. Depo kökünde PowerShell ile çalıştırın.
+Docker Engine ve Docker Compose v2 gerekir. İlk kurulumda `.env.example` dosyasını `.env` olarak kopyalayın. Örnek PostgreSQL parolası yerel geliştirme içindir.
+
+`.env` içinde `RAG_EMBEDDING_CACHE_PATH` değerini YTÜ modelini içeren mevcut Hugging Face `hub` cache dizinine, `RAG_LLM_MODEL_PATH` değerini mevcut Qwen2.5-0.5B-Instruct Q4_K_M GGUF dosyasına ayarlayın. Windows yollarında `/` kullanın. Docker kaynakları salt okunur bağlar. GGUF dosyası eksikse veya boşsa `docker compose logs llm` çıktısı `RAG_LLM_MODEL_PATH` ayarını işaret eder. Model ve cache varsayılan olarak `models/` altında aranır. [Model dosyaları](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF) · [Embedding modeli](https://huggingface.co/ytu-ce-cosmos/modernbert-tr-embed)
 
 ```powershell
-if (-not (Test-Path .env)) { Copy-Item .env.example .env }
-docker compose up --build
+docker compose up -d --build
+docker compose ps -a
 ```
 
-macOS veya Linux’ta kopyalama komutu `cp .env.example .env`. Örnek parola yerel geliştirme içindir. Compose veritabanı hazır olunca migration’ı çalıştırır, ardından backend başlar.
+Compose veritabanı hazır olunca migration’ı çalıştırır. Backend ve 30 saniyelik indeksleyici aynı CPU PyTorch ve Sentence Transformers imajını kullanır. Yerel llama.cpp, Qwen modelini diskten yükler ve backend’in model ağı üzerinden `http://llm:8080` adresinde dinler. LLM portu host’a açılmaz. `RAG_LLM_MODEL` servis ve istemci alias’ını birlikte ayarlar. `RAG_LLM_TIMEOUT_SECONDS` isteğe bağlıdır. Modelin yüklenmesi veya bağlantı sorunları için `docker compose logs llm indexer backend` kullanın.
 
 | Bileşen | Adres |
 | --- | --- |
@@ -55,11 +57,11 @@ Komutları AI ortamının Python’uyla çalıştırın. Eksik bağımlılıklar
 
 İsteğe bağlı `--place <id>` yalnızca o mekanı ve tarihsel yorumlarını tarar. CLI aynı kaynak ve model için geçerli parçaları yeniden kullanır. Yeni embedding hazırlanıp canlı kaynak tekrar doğrulandıktan sonra eski parçaları değiştirir. Kaynak boşaldığında eski parçaları temizler. Hata veya eşzamanlı değişiklik varsa komut sıfırdan farklı kod döndürür ve tekrar çalıştırılabilir. Model değişikliğinde her parça için tek vektör saklandığı için tam backfill’i semantik arama kapalıyken çalıştırın.
 
-Admin kayıtlarını otomatik indekslemek için aynı model ve veritabanı ayarlarıyla tek bir süreçte `python -m app.rag.index_cli --watch 30` çalıştırın. Süreç başlangıçta ve ardından her 30 saniyede commit edilmiş yayın ve yorum değişikliklerini tarar. Geçerli embedding’leri yeniden kullanır. Admin kaydı model çalışmasını beklemez. Sürekli tarama ve tek seferlik CLI aynı veritabanı kilidini paylaşır.
+Compose `indexer` servisi başlangıçta ve ardından her 30 saniyede commit edilmiş yayın ve yorum değişikliklerini tarar. Geçerli embedding’leri yeniden kullanır. Manuel backfill ile aynı veritabanı kilidini paylaştığı için manuel komuttan önce `docker compose stop indexer`, komut tamamlanınca `docker compose start indexer` çalıştırın.
 
-### Mekan Asistanı
+### Docker dışında Mekan Asistanı
 
-Backfill’den sonra aynı AI ortamı, model ayarları ve PostgreSQL bağlantısıyla `backend` dizininden `python -m uvicorn app.main:app --port 8001` çalıştırın. `POST /api/v1/assistant/chat` ilk semantic istekte önbellekteki yerel modeli yükler. Standart backend Docker imajı embedding bağımlılıklarını içermez. Embedding modeli kullanılamadığında semantic istekler 503 döner. [Mekan Asistanı API sözleşmesi](docs/assistant-api-contract.md)
+Aynı AI ortamı, model ayarları ve PostgreSQL bağlantısıyla `backend` dizininden `python -m uvicorn app.main:app --port 8001` çalıştırın. `POST /api/v1/assistant/chat` ilk semantik istekte önbellekteki embedding modelini yükler. Embedding modeli kullanılamadığında semantik istekler 503 döner. [Mekan Asistanı API sözleşmesi](docs/assistant-api-contract.md)
 
 Grounded yanıt üretmek için aynı makinede yerel bir GGUF instruct modeli `llama-server` ile başlatın. Sunucu model dosyasını diskten yükler. [llama.cpp sunucu belgeleri](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md)
 
@@ -95,9 +97,9 @@ cd backend
 API ve migration entegrasyon testleri için boş bir PostgreSQL veritabanı kullanın. Aşağıdaki Compose proje adı ayrı bir test veritabanı oluşturur.
 
 ```powershell
-docker compose -p venue-mvp-check up -d --wait db
-docker compose -p venue-mvp-check run --rm --no-deps --build -e RUN_POSTGRES_TESTS=1 backend sh -ec 'python -m alembic upgrade head && python -m pytest'
-docker compose -p venue-mvp-check down
+docker compose --env-file .env.example -p venue-mvp-check up -d --wait db
+docker compose --env-file .env.example -p venue-mvp-check run --rm --no-deps --build -e RUN_POSTGRES_TESTS=1 migrate sh -ec 'python -m alembic upgrade head && python -m pytest && python -m alembic check'
+docker compose --env-file .env.example -p venue-mvp-check down
 ```
 
 GitHub Actions entegrasyon testlerini kendi PostgreSQL/pgvector servisi üzerinde çalıştırır ve şema uyumunu denetler.
