@@ -19,7 +19,7 @@ from app.auth import require_admin
 from app.categories import canonical_category, category_options
 from app.db import get_db
 from app.models import Photo, Place
-from app.photo_storage import LocalPhotoStorage, is_managed, managed_photo_url
+from app.photo_storage import PhotoStorage, get_photo_storage, is_managed, managed_photo_url
 from app.place_queries import place_filter_conditions, public_fields, publication_fields
 from app.schemas import (
     AdminPlaceResponse,
@@ -185,7 +185,7 @@ def apply_gallery(
     place: Place,
     items: list[GalleryItem],
     files: Sequence[UploadFile],
-    storage: LocalPhotoStorage,
+    storage: PhotoStorage,
     written: list[str],
 ):
     previous = {photo.id: photo for photo in place.photos}
@@ -231,7 +231,7 @@ def save_place(
     db: Session, place: Place, fields: dict, gallery: list[GalleryItem] | None,
     files: Sequence[UploadFile] = (),
 ):
-    storage = LocalPhotoStorage()
+    storage = get_photo_storage()
     written: list[str] = []
     removed: list[str | None] | None = None
     try:
@@ -287,7 +287,7 @@ def photo_response(db: Session, place_id: int, photo_id: int, *, public: bool) -
     )
     if public:
         statement = statement.where(*public_fields)
-    return LocalPhotoStorage().response(db.scalar(statement))
+    return get_photo_storage().response(db.scalar(statement))
 
 
 @public_router.get("/{place_id}/photos/{photo_id}")
@@ -347,7 +347,7 @@ def delete_place(place_id: PlaceId, db: Database) -> Response:
     keys = [photo.storage_key for photo in place.photos]
     db.delete(place)
     db.commit()
-    storage = LocalPhotoStorage()
+    storage = get_photo_storage()
     for key in keys:
         storage.delete(key)
     return Response(status_code=204)
