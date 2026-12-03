@@ -23,6 +23,22 @@ Compose veritabanı hazır olunca migration’ı çalıştırır. Backend ve 30 
 
 Backend kodu ve `frontend/src/` konteynerlere bağlanır. Frontend bağımlılıklarını veya Vite yapılandırmasını değiştirdiğinizde `docker compose up --build frontend` çalıştırın. Ortamı durdurmak için `docker compose down` kullanın. PostgreSQL verileri ve yüklenen fotoğraflar ayrı Compose volume’larında saklanır.
 
+### Backend çalışma modu
+
+Normal kullanımda backend hot reload kapalıdır.
+
+```powershell
+docker compose up -d
+```
+
+Geliştirme sırasında backend kaynak değişikliklerini otomatik uygulamak için:
+
+```powershell
+docker compose -f compose.yaml -f compose.dev.yaml up -d
+```
+
+Dev modu yalnızca konteynerdeki `/app/app` kaynak dizinini izler. Production’da kod güncellemeleri yeni imajın dağıtılması ve konteynerin yeniden oluşturulmasıyla devreye girer.
+
 ## Yerel admin erişimi
 
 Depo kökünde yerel ortamı hazırlayın ve admin şifresinin scrypt özetini oluşturun. Komut şifreyi terminalde gizli olarak sorar ve `ADMIN_PASSWORD_HASH=…` satırını üretir.

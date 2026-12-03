@@ -1,19 +1,18 @@
-import { ApiError, type Place } from './api'
+import { ApiError, type Place, type ScoreDimension } from './api'
 
 export type PlaceStatus = 'draft' | 'published'
-type LegacyFields = 'city' | 'address' | 'overall_rating' | 'last_visit_date'
+type LegacyFields = 'city' | 'address' | 'overall_rating' | 'rating' | 'last_visit_date'
 
 export type AdminPlace = Omit<Place, LegacyFields> & {
   [Key in LegacyFields]: Place[Key] | null
 } & { status: PlaceStatus }
 
-export interface PlaceFields {
+export interface PlaceFields extends Partial<Record<ScoreDimension, number>> {
   name: string
   city: string
   district: string
   address: string
   category?: string
-  overall_rating: number
   last_visit_date: string
   short_review: string | null
   status: PlaceStatus
@@ -33,6 +32,7 @@ class AdminApiError extends ApiError {
 const formLabels: Record<string, string> = {
   name: 'Mekan adı', city: 'Şehir', district: 'İlçe', address: 'Açık adres',
   category: 'Kategori', overall_rating: 'Genel puan', last_visit_date: 'Son ziyaret tarihi',
+  taste_score: 'Lezzet', price_score: 'Fiyat', atmosphere_score: 'Ortam', location_score: 'Konum',
   short_review: 'Kısa yorum', status: 'Yayın durumu', photos: 'Fotoğraflar',
 }
 

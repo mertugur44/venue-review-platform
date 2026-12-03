@@ -1,9 +1,10 @@
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from decimal import Decimal
 
 from sqlalchemy import func
 
 from app.models import Place
+from app.venue_scores import ScoreDimension
 
 
 publication_fields = ("city", "address", "overall_rating", "last_visit_date")
@@ -15,7 +16,8 @@ public_fields = (
 
 def place_filter_conditions(
     *, district: str | None, category: str | None, place_ids: Sequence[int] | None = None,
-    min_rating: Decimal | None = None,
+    min_rating: Decimal | None = None, score_filters: Mapping[ScoreDimension, float] | None = None,
+    exact_scores: frozenset[ScoreDimension] = frozenset(),
 ):
     if district is not None:
         yield func.lower(Place.district) == func.lower(district)
@@ -25,3 +27,7 @@ def place_filter_conditions(
         yield Place.id.in_(place_ids)
     if min_rating is not None:
         yield Place.overall_rating >= min_rating
+    for dimension, score in (score_filters or {}).items():
+        column = getattr(Place, dimension)
+        value = Decimal(str(score))
+        yield column == value if dimension in exact_scores else column >= value

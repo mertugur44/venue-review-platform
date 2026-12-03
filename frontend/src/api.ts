@@ -4,7 +4,15 @@ export interface Photo {
   caption: string | null
 }
 
-export interface Place {
+export const scoreDimensions = ['taste_score', 'price_score', 'atmosphere_score', 'location_score'] as const
+export type ScoreDimension = typeof scoreDimensions[number]
+export const minimumScoreOptions = ['1', '1.5', '2', '2.5', '3', '3.5', '4', '4.5', '5']
+
+export function scoreFilterKey(dimension: ScoreDimension): `min_${ScoreDimension}` {
+  return `min_${dimension}`
+}
+
+export interface Place extends Record<ScoreDimension, number | null> {
   id: number
   name: string
   city: string
@@ -12,6 +20,7 @@ export interface Place {
   address: string
   category: string
   overall_rating: number
+  rating: number
   short_review: string | null
   pros: string | null
   cons: string | null
@@ -22,7 +31,7 @@ export interface Place {
 }
 
 export const filterLimits = { q: 200, district: 120, category: 80 }
-export type Filters = Partial<Record<keyof typeof filterLimits, string>>
+export type Filters = Partial<Record<keyof typeof filterLimits | ReturnType<typeof scoreFilterKey>, string>>
 
 interface PlacePage {
   items: Place[]
@@ -54,11 +63,43 @@ export async function requestJson<T>(url: string, { headers, ...options }: Reque
   return response.json()
 }
 
-export function getPlaces(filters: Filters, limit: number, offset: number, signal: AbortSignal) {
+function getPlacePage(params: URLSearchParams, limit: number, offset: number, signal: AbortSignal) {
+  const page = new URLSearchParams(params)
+  page.set('limit', String(limit))
+  page.set('offset', String(offset))
+  return requestJson<PlacePage>(`${placesUrl}?${page}`, { signal })
+}
+
+export async function getPlaces(filters: Filters, limit: number, offset: number, signal: AbortSignal): Promise<PlacePage> {
   const params = new URLSearchParams(filters)
-  params.set('limit', String(limit))
-  params.set('offset', String(offset))
-  return requestJson<PlacePage>(`${placesUrl}?${params}`, { signal })
+  const minimums = scoreDimensions.flatMap((dimension) => {
+    const key = scoreFilterKey(dimension)
+    const value = params.get(key)
+    params.delete(key)
+    return value === null ? [] : [{ dimension, minimum: Number(value) }]
+  })
+
+  if (!minimums.length) return getPlacePage(params, limit, offset, signal)
+
+  // Public API only filters by text, district and category. Page through those matches
+  // so the offset and limit apply to the scored results rather than one upstream page.
+  const items: Place[] = []
+  let matched = 0
+  let upstreamOffset = 0
+  while (upstreamOffset <= maxApiInteger && items.length < limit) {
+    const page = await getPlacePage(params, 100, upstreamOffset, signal)
+    for (const place of page.items) {
+      if (!minimums.every(({ dimension, minimum }) => {
+        const score = place[dimension]
+        return score != null && score >= minimum
+      })) continue
+      if (matched++ >= offset) items.push(place)
+      if (items.length === limit) break
+    }
+    if (page.items.length < page.limit) break
+    upstreamOffset += page.limit
+  }
+  return { items, limit, offset }
 }
 
 export function getPlace(id: number, signal: AbortSignal) {

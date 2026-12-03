@@ -1,12 +1,18 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
 import { adminError, getAdminCategories, saveAdminPlace, type AdminPlace, type PlaceStatus } from './admin-api'
-import type { Photo } from './api'
+import type { Photo, ScoreDimension } from './api'
 import { PhotoFrame, TadimetreScore } from './components'
 import { Link, navigate } from './navigation'
 import { useRequest } from './pages'
 
 type GalleryEntry = { photo: Photo } | { file: File; id: number }
 const scores = Array.from({ length: 9 }, (_, index) => 1 + index * 0.5)
+const scoreFields = [
+  ['taste_score', 'Lezzet', 'Yemek ve içecek kalitesi'],
+  ['price_score', 'Fiyat', 'Fiyat-performans ve uygunluk. 1 çok pahalı, 5 çok uygun.'],
+  ['atmosphere_score', 'Ortam', 'Temizlik, rahatlık ve ambiyans'],
+  ['location_score', 'Konum', 'Ulaşım, erişilebilirlik ve çevre avantajı'],
+] as const satisfies readonly (readonly [ScoreDimension, string, string])[]
 const categoryPrefix = 'category:'
 const newCategoryOption = 'new'
 const maxPhotos = 30
@@ -26,7 +32,19 @@ function LocalPhoto({ file }: { file: File }) {
 
 export function AdminEditor({ place }: { place?: AdminPlace }) {
   const [gallery, setGallery] = useState<GalleryEntry[]>(() => place?.photos.map((photo) => ({ photo })) ?? [])
-  const [rating, setRating] = useState(place?.overall_rating ?? 0)
+  const [dimensions, setDimensions] = useState<Partial<Record<ScoreDimension, number>>>(() => ({
+    taste_score: place?.taste_score ?? undefined,
+    price_score: place?.price_score ?? undefined,
+    atmosphere_score: place?.atmosphere_score ?? undefined,
+    location_score: place?.location_score ?? undefined,
+  }))
+  const selectedScores = Object.values(dimensions).filter((value) => value !== undefined)
+  const completeScores = selectedScores.length === scoreFields.length
+  const savedRating = place?.overall_rating ?? null
+  const requireScores = savedRating === null || selectedScores.length > 0
+  const previewRating = completeScores
+    ? Math.round(selectedScores.reduce((sum, score) => sum + score, 0) / scoreFields.length * 2) / 2
+    : selectedScores.length === 0 ? savedRating : null
   const { state: categoryState, retry: retryCategories } = useRequest(getAdminCategories)
   const categories = categoryState.status === 'success' ? categoryState.data : []
   const [categoryChoice, setCategoryChoice] = useState(place ? categoryPrefix + place.category : '')
@@ -92,6 +110,10 @@ export function AdminEditor({ place }: { place?: AdminPlace }) {
       setError('Bir kategori seçin veya yeni kategori adını yazın.')
       return
     }
+    if (requireScores && !completeScores) {
+      setError('Tadimetre puanı için dört alt puanı da seçin.')
+      return
+    }
     const files: File[] = []
     const photos = gallery.map((entry) => {
       if ('photo' in entry) return { photo_id: entry.photo.id }
@@ -105,7 +127,7 @@ export function AdminEditor({ place }: { place?: AdminPlace }) {
       await saveAdminPlace(place, {
         name: value('name'), city: value('city'), district: value('district'), address: value('address'),
         category: addingCategory || category !== place?.category ? category : undefined,
-        overall_rating: rating, last_visit_date: value('last_visit_date'),
+        ...dimensions, last_visit_date: value('last_visit_date'),
         short_review: value('short_review') || null, status: value('status') as PlaceStatus,
       }, photos, files)
       navigate('/admin/places')
@@ -161,16 +183,7 @@ export function AdminEditor({ place }: { place?: AdminPlace }) {
             )}
           </div>
           <label>Son ziyaret tarihi<input name="last_visit_date" type="date" defaultValue={place?.last_visit_date ?? ''} required /></label>
-          <div className="admin-field">
-            <label htmlFor="admin-rating">Genel puan</label>
-            <div className="admin-rating-field">
-              <select id="admin-rating" name="overall_rating" required value={rating || ''} onChange={(event) => setRating(Number(event.currentTarget.value))}>
-                <option value="" disabled>Puan seçin</option>
-                {scores.map((score) => <option key={score} value={score}>{scoreLabel(score)}</option>)}
-              </select>
-              {rating > 0 && <TadimetreScore value={rating} />}
-            </div>
-          </div>
+
           <div className="admin-field">
             <label htmlFor="admin-publication">Yayın durumu</label>
             <select id="admin-publication" name="status" defaultValue={place?.status ?? 'draft'}>
@@ -182,6 +195,35 @@ export function AdminEditor({ place }: { place?: AdminPlace }) {
             <label htmlFor="admin-review">Kısa yorum</label>
             <textarea id="admin-review" name="short_review" rows={4} maxLength={2000} defaultValue={place?.short_review ?? ''} />
           </div>
+        </fieldset>
+        <fieldset className="admin-panel admin-fields" aria-labelledby="admin-score-fields" disabled={busy}>
+          <h2 className="admin-full" id="admin-score-fields">Puanlama</h2>
+          {scoreFields.map(([field, label, description]) => (
+            <div className="admin-field" key={field}>
+              <label htmlFor={field}>{label}</label>
+              <select
+                id={field}
+                name={field}
+                aria-describedby={field + '-help'}
+                required={requireScores}
+                value={dimensions[field] ?? ''}
+                onChange={(event) => {
+                  const value = event.currentTarget.value
+                  setDimensions((current) => ({ ...current, [field]: value ? Number(value) : undefined }))
+                }}
+              >
+                <option value="" disabled={!place || place.taste_score !== null}>Puan seçin</option>
+                {scores.map((score) => <option key={score} value={score}>{scoreLabel(score)}</option>)}
+              </select>
+              <p className="admin-help" id={field + '-help'}>{description}</p>
+            </div>
+          ))}
+          <output className="admin-full admin-rating-field" aria-label="Hesaplanan Tadimetre puanı">
+            {previewRating === null
+              ? <span className="admin-help">Hesaplamak için dört alt puanı da seçin.</span>
+              : <TadimetreScore value={previewRating} />}
+            {!requireScores && <span className="admin-help">Dört alt puan girilene kadar mevcut puan korunur.</span>}
+          </output>
         </fieldset>
         <fieldset className="admin-panel admin-stack" aria-labelledby="admin-photo-fields" disabled={busy}>
           <h2 id="admin-photo-fields">Fotoğraflar</h2>

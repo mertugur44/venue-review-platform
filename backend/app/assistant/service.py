@@ -15,9 +15,11 @@ from sqlalchemy.orm import Session
 
 from app.assistant.context import SearchContext, resolve_context
 from app.assistant.generation import GenerationLoader, generate_plan, render_answer
+from app.assistant.preferences import LABELS
 from app.assistant.schemas import (
     MAX_SNIPPET_LENGTH, MAX_SOURCES, ChatRequest, ChatResult, NoEvidence, Retrieved, SourceCard,
 )
+from app.categories import category_key
 from app.models import Photo, Place
 from app.photo_storage import is_managed, managed_photo_url
 from app.place_queries import place_filter_conditions, public_fields
@@ -29,6 +31,7 @@ from app.rag.repository import (
 )
 from app.rag.service import semantic_search
 from app.schemas import PhotoUrl
+from app.venue_scores import ScoreDimension
 
 
 logger = logging.getLogger(__name__)
@@ -38,8 +41,18 @@ photo_url = TypeAdapter(PhotoUrl)
 DEFAULT_MAX_DISTANCE = 0.48
 MIN_DISTANCE_GAP = 0.035
 SENTENCE_BREAK = re.compile(r"(?<=[.!?])\s+")
-AFFORDABLE_NOTE = re.compile(r"(?:fiyat(?:ı|ları)?\s+(?:uygun(?:du)?|makul(?:dü)?)|ucuz(?:du)?|hesaplı(?:ydı)?)[.!]?")
 CARD_SOURCE_TYPES = {"short_review": "short_review", "body": "historical_review", "metadata": "venue_metadata"}
+SCORE_PHRASES: dict[ScoreDimension, tuple[str, str]] = {
+    "taste_score": ("lezzeti iyi", "lezzeti çok iyi"),
+    "price_score": ("fiyatı uygun", "fiyatı çok uygun"),
+    "atmosphere_score": ("ortamı iyi", "ortamı çok iyi"),
+    "location_score": ("konumu iyi", "konumu çok iyi"),
+}
+CATEGORY_NOUNS = {
+    "pizza": "pizzacı", "hamburger": "hamburgerci", "cafe": "kafe", "restoran": "restoran",
+    "firin": "fırın", "pide": "pideci", "kebap": "kebapçı", "döner": "dönerci",
+    "esnaf lokantasi": "esnaf lokantası",
+}
 
 
 class AssistantUnavailable(RuntimeError):
@@ -103,10 +116,6 @@ def _reason_excerpt(db: Session, provider: EmbeddingProvider, question: str, evi
         return evidence
 
 
-def _has_affordable_note(content: str) -> bool:
-    return any(AFFORDABLE_NOTE.fullmatch(sentence.strip().lower()) for sentence in SENTENCE_BREAK.split(content))
-
-
 def _semantic_evidence(db: Session, loader: EmbeddingLoader, context: SearchContext):
     if not inference_slot.acquire(blocking=False):
         raise AssistantUnavailable("inference_busy")
@@ -134,9 +143,7 @@ def _semantic_evidence(db: Session, loader: EmbeddingLoader, context: SearchCont
         if len(hits) == 2 and hits[1].cosine_distance - hits[0].cosine_distance < MIN_DISTANCE_GAP:
             return []
         best = hits[0]
-        if context.affordability and not _has_affordable_note(best.content):
-            return []
-        if context.original_question and not context.affordability:
+        if context.original_question:
             best = _reason_excerpt(db, provider, context.original_question, best)
         return [best]
     finally:
@@ -147,6 +154,8 @@ def _no_matching(context: SearchContext) -> NoEvidence:
     return NoEvidence(
         status="no_matching_venue", answer="Bu filtrelerle eşleşen bir mekan bulamadım.",
         applied_filters=context.applied_filters,
+        score_filters=context.score_filters or None,
+        exact_scores=sorted(context.exact_scores) or None,
     )
 
 
@@ -162,20 +171,67 @@ def _source_cards(db: Session, evidence: Sequence[PlaceEvidence]) -> list[Source
     ]
 
 
-def _metadata_reply(db: Session, context: SearchContext) -> Retrieved | None:
-    if context.affordability or not any((context.category, context.district, context.min_rating)):
+def _recommendation_answer(context: SearchContext, count: int, *, partial: bool = False) -> str:
+    phrases = []
+    for dimension, minimum in context.score_filters.items():
+        threshold = f"{minimum:g}".replace(".", ",")
+        if dimension in context.exact_scores:
+            phrases.append(f"{LABELS[dimension].lower()} puanı {threshold}")
+        elif minimum < 3:
+            phrases.append(f"{LABELS[dimension].lower()} puanı en az {threshold}")
+        else:
+            standard, strong = SCORE_PHRASES[dimension]
+            phrases.append(strong if minimum >= 4 else standard)
+
+    description = ""
+    if len(phrases) == 1:
+        suffix = "" if not context.exact_scores and context.score_filters.get("price_score", 0) >= 3 else " olan"
+        description = f"{phrases[0]}{suffix} "
+    elif len(phrases) == 2:
+        description = f"hem {phrases[0]} hem de {phrases[1]} olan "
+    elif phrases:
+        description = f"{', '.join(phrases[:-1])} ve {phrases[-1]} olan "
+
+    noun = CATEGORY_NOUNS.get(category_key(context.category or ""), "yer")
+    quantity = "bir" if count == 1 else "birkaç"
+    ending = " ama aradığın diğer özellikleri doğrulayamadım." if partial else " 👇"
+    return f"Senin için {description}{quantity} {noun} buldum{ending}"
+
+
+def _metadata_reply(db: Session, context: SearchContext) -> ChatResult | None:
+    if not any((
+        context.category, context.district, context.min_rating, context.score_filters,
+    )):
         return None
-    matches = metadata_place_sources(db, **context.scope, limit=1 if context.query else MAX_SOURCES)
+    filters = {
+        "applied_filters": context.applied_filters, "score_filters": context.score_filters or None,
+        "exact_scores": sorted(context.exact_scores) or None,
+    }
+    grouped = context.confirmed_scores and not (context.category or context.query or context.place_ids)
+    limit = 1 if context.query or context.bare_category else MAX_SOURCES
+    matches = metadata_place_sources(db, **context.scope, limit=limit, group_by_category=grouped)
     if not matches:
         return None
-    answer = "Şu yere bir göz atabilirsin 👇" if len(matches) == 1 else "Şu yerlere bir göz atabilirsin 👇"
-    if context.query:
-        verified = f"{matches[0].category} kategorisinden bir yer önerebilirim." if context.category else (
-            "Filtrelerine uyan bir yer var."
+    if context.can_ask_for_preference and len(matches) > 1:
+        return NoEvidence(
+            status="insufficient_evidence",
+            answer=(
+                "Birkaç yer buldum. Biraz daha daraltalım mı? "
+                "Lezzet, fiyat, ortam, konum, semt veya kategori söyleyebilirsin."
+            ),
+            **filters,
         )
-        answer = f"{verified} Aradığın diğer özellikleri doğrulayamadım."
-    return Retrieved(status="retrieval_only", answer=answer,
-                     applied_filters=context.applied_filters, sources=_source_cards(db, matches))
+    if context.wants_reason and context.score_filters:
+        reasons = [
+            f"{item.place_name} · " + ", ".join(f"{LABELS[key]} {score:g}/5" for key, score in item.scores.items())
+            for item in matches
+        ]
+        answer = "Aradığın puan ölçütlerini karşılıyor.\n" + "\n".join(reasons)
+        if context.query:
+            answer += " Aradığın diğer özellikleri doğrulayamadım."
+    else:
+        answer = _recommendation_answer(context, len(matches), partial=bool(context.query))
+    return Retrieved(status="retrieval_only", answer=answer, sources=_source_cards(db, matches), **filters)
 
 
 def respond(
@@ -186,6 +242,8 @@ def respond(
         return NoEvidence(status="insufficient_evidence", answer=context.clarification, applied_filters=[])
     if not _has_candidates(db, context):
         return _no_matching(context)
+    if (context.score_filters or context.bare_category) and not context.query:
+        return _metadata_reply(db, context) or _no_matching(context)
     if context.query:
         # Release the catalogue read transaction before loading a model or running inference.
         db.rollback()
@@ -205,8 +263,10 @@ def respond(
             # Do not hold the retrieval transaction open during generation.
             db.rollback()
             plan = generate_plan(settings, request.message, evidence)
-            evidence = revalidate_place_sources(db, evidence, district=context.district, category=context.category,
-                                                min_rating=context.min_rating)
+            evidence = revalidate_place_sources(
+                db, evidence, district=context.district, category=context.category,
+                min_rating=context.min_rating, score_filters=context.score_filters, exact_scores=context.exact_scores,
+            )
     if not evidence:
         if not _has_candidates(db, context):
             return _no_matching(context)
@@ -215,10 +275,10 @@ def respond(
             return metadata
         return NoEvidence(
             status="insufficient_evidence",
-            answer="Uygun fiyatı doğrulayacak yeterli bilgim yok." if context.affordability else (
-                "Sorun için yeterli değerlendirme bulamadım."
-            ),
+            answer="Sorun için yeterli değerlendirme bulamadım.",
             applied_filters=context.applied_filters,
+            score_filters=context.score_filters or None,
+            exact_scores=sorted(context.exact_scores) or None,
         )
     answer = None
     if plan is not None:
@@ -229,9 +289,10 @@ def respond(
                 evidence = selected
     return Retrieved(
         status="success" if answer else "retrieval_only",
-        answer=answer or (
-            "Şu yere bir göz atabilirsin 👇" if len(evidence) == 1 else "Şu yerlere bir göz atabilirsin 👇"
-        ),
+        answer=answer or render_answer(None, evidence, wants_reason=context.wants_reason)
+        or _recommendation_answer(context, len(evidence)),
         applied_filters=context.applied_filters,
+        score_filters=context.score_filters or None,
+        exact_scores=sorted(context.exact_scores) or None,
         sources=_source_cards(db, evidence),
     )

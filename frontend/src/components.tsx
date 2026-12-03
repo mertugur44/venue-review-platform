@@ -59,11 +59,10 @@ export function TadimetreScore({ value }: { value: number }) {
   )
 }
 
-export function PhotoFrame({ photo, eager = false, fullSizeLabel, fillBackdrop = false }: {
+export function PhotoFrame({ photo, eager = false, fullSizeLabel }: {
   photo?: Photo
   eager?: boolean
   fullSizeLabel?: string
-  fillBackdrop?: boolean
 }) {
   const [failedUrl, setFailedUrl] = useState<string>()
   const url = photo?.url
@@ -71,7 +70,7 @@ export function PhotoFrame({ photo, eager = false, fullSizeLabel, fillBackdrop =
 
   if (url && !unavailable) {
     const picture = (
-      <div className={fillBackdrop ? 'photo-frame photo-frame--fill' : 'photo-frame'}>
+      <div className="photo-frame">
         <img
           src={url}
           alt=""
@@ -79,7 +78,6 @@ export function PhotoFrame({ photo, eager = false, fullSizeLabel, fillBackdrop =
           decoding="async"
           onError={() => setFailedUrl(url)}
         />
-        {fillBackdrop && <img className="photo-frame-backdrop" src={url} alt="" aria-hidden="true" loading={eager ? 'eager' : 'lazy'} decoding="async" />}
       </div>
     )
 
@@ -113,11 +111,11 @@ export function PlaceCard({ place, from }: { place: Place; from: string }) {
   return (
     <article className="place-card">
       <Link href={detail} className="card-link" aria-labelledby={`place-${place.id}`}>
-        <PhotoFrame photo={cover} fillBackdrop />
+        <PhotoFrame photo={cover} />
         <div className="card-content">
           <p className="category">{displayLabel(place.category)}</p>
           <h3 id={`place-${place.id}`}>{place.name}</h3>
-          <p className="location">{place.district} / {place.city}</p>
+          <p className="location">{displayLabel(place.district)} / {displayLabel(place.city)}</p>
           <TadimetreScore value={place.overall_rating} />
           {place.last_visit_date && <p className="card-visit">Son ziyaret · <VisitDate date={place.last_visit_date} /></p>}
           {review && <p className="card-review">{review}</p>}
