@@ -96,7 +96,10 @@ class LocalPhotoStorage:
 class SupabasePhotoStorage:
     def __init__(self) -> None:
         self.base_url = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
-        self.service_key = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+        self.service_key = (
+            os.getenv("SUPABASE_SECRET_KEY", "").strip()
+            or os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+        )
         self.bucket = os.getenv("SUPABASE_STORAGE_BUCKET", "venue-photos").strip()
         if not self.base_url.startswith("https://") or not self.service_key or not BUCKET.fullmatch(self.bucket):
             raise RuntimeError("Supabase photo storage is not configured")
@@ -108,9 +111,10 @@ class SupabasePhotoStorage:
             "apikey": self.service_key,
         }
 
-    def _url(self, kind: str, key: str) -> str:
+    def _object_url(self, key: str, *, authenticated: bool = False) -> str:
+        auth_path = "authenticated/" if authenticated else ""
         return (
-            f"{self.base_url}/storage/v1/object/{kind}/"
+            f"{self.base_url}/storage/v1/object/{auth_path}"
             f"{quote(self.bucket, safe='')}/{quote(key, safe='')}"
         )
 
@@ -119,7 +123,7 @@ class SupabasePhotoStorage:
         key = f"admin-{uuid4().hex}.webp"
         headers = {**self._headers, "Content-Type": "image/webp", "x-upsert": "false"}
         try:
-            response = httpx.post(self._url("", key).replace("/object//", "/object/"), headers=headers, content=content, timeout=15)
+            response = httpx.post(self._object_url(key), headers=headers, content=content, timeout=15)
         except httpx.HTTPError as exc:
             raise HTTPException(status_code=503, detail="Photo storage unavailable") from exc
         if response.status_code not in {200, 201}:
@@ -131,11 +135,7 @@ class SupabasePhotoStorage:
         if not key or not is_managed(key):
             return
         try:
-            response = httpx.delete(
-                self._url("", key).replace("/object//", "/object/"),
-                headers=self._headers,
-                timeout=15,
-            )
+            response = httpx.delete(self._object_url(key), headers=self._headers, timeout=15)
             if response.status_code not in {200, 204, 404}:
                 logger.warning("Supabase photo delete failed status=%s", response.status_code)
         except httpx.HTTPError:
@@ -145,7 +145,11 @@ class SupabasePhotoStorage:
         if not key or not is_managed(key):
             raise HTTPException(status_code=404, detail="Photo not found")
         try:
-            response = httpx.get(self._url("authenticated", key), headers=self._headers, timeout=15)
+            response = httpx.get(
+                self._object_url(key, authenticated=True),
+                headers=self._headers,
+                timeout=15,
+            )
         except httpx.HTTPError as exc:
             raise HTTPException(status_code=503, detail="Photo storage unavailable") from exc
         if response.status_code == 404:
