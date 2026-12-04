@@ -84,6 +84,7 @@ def _cover_photos(db: Session, place_ids: list[int]) -> dict[int, str]:
 
 def _reason_excerpt(db: Session, provider: EmbeddingProvider, question: str, evidence: PlaceEvidence) -> PlaceEvidence:
     try:
+        db.rollback()
         query = normalize_embedding(provider.embed_query(question))
         chunks = search_chunks(
             db, query, model_id=provider.model_id, place_ids=[evidence.place_id], limit=None,
@@ -92,6 +93,7 @@ def _reason_excerpt(db: Session, provider: EmbeddingProvider, question: str, evi
         if not chunks:
             return evidence
         excerpts = [(chunk, sentence) for chunk in chunks for sentence in SENTENCE_BREAK.split(chunk.content) if sentence]
+        db.rollback()
         vectors = provider.embed_documents([sentence for _, sentence in excerpts])
         ranked = zip(excerpts, vectors, strict=True)
         (chunk, sentence), _ = max(
@@ -105,7 +107,16 @@ def _reason_excerpt(db: Session, provider: EmbeddingProvider, question: str, evi
         return evidence
 
 
-def _semantic_evidence(db: Session, loader: EmbeddingLoader, context: SearchContext):
+def _revalidate_evidence(
+    db: Session, evidence: Sequence[PlaceEvidence], context: SearchContext,
+) -> list[PlaceEvidence]:
+    return revalidate_place_sources(
+        db, evidence, district=context.district, category=context.category,
+        min_rating=context.min_rating, score_filters=context.score_filters, exact_scores=context.exact_scores,
+    )
+
+
+def _semantic_evidence(db: Session, loader: EmbeddingLoader, context: SearchContext) -> list[PlaceEvidence]:
     if not inference_slot.acquire(blocking=False):
         raise AssistantUnavailable("inference_busy")
     start = perf_counter()
@@ -134,6 +145,7 @@ def _semantic_evidence(db: Session, loader: EmbeddingLoader, context: SearchCont
         best = hits[0]
         if context.original_question:
             best = _reason_excerpt(db, provider, context.original_question, best)
+            return _revalidate_evidence(db, [best], context)
         return [best]
     finally:
         inference_slot.release()
@@ -261,10 +273,7 @@ def respond(
             # Do not hold the retrieval transaction open during generation.
             db.rollback()
             plan = generate_plan(settings, request.message, evidence)
-            evidence = revalidate_place_sources(
-                db, evidence, district=context.district, category=context.category,
-                min_rating=context.min_rating, score_filters=context.score_filters, exact_scores=context.exact_scores,
-            )
+            evidence = _revalidate_evidence(db, evidence, context)
     if not evidence:
         if not _has_candidates(db, context):
             return _no_matching(context)

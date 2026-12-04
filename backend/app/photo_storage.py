@@ -68,8 +68,9 @@ class LocalPhotoStorage:
         key = f"admin-{uuid4().hex}.webp"
         self.root.mkdir(parents=True, exist_ok=True)
         path = self.root / key
+        output = path.open("xb")
         try:
-            with path.open("xb") as output:
+            with output:
                 output.write(content)
         except Exception:
             self.delete(key)

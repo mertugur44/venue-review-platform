@@ -10,7 +10,7 @@ x-local-postgres: &local_postgres
   POSTGRES_PASSWORD: ${LOCAL_POSTGRES_PASSWORD:-local-dev-password}
 
 x-embedding-environment: &embedding_environment
-  RAG_MODE: ${RAG_MODE:-local}
+  RAG_MODE: local
   HF_HUB_CACHE: /model-cache
   HF_HUB_OFFLINE: "1"
   RAG_EMBEDDING_MODEL: ${RAG_EMBEDDING_MODEL:-ytu-ce-cosmos/modernbert-tr-embed}

@@ -488,6 +488,25 @@ def test_rationale_reranks_sentences_across_all_verified_chunks(db_api, data, pr
     assert answer["sources"][0]["snippet"] == pizza
 
 
+def test_rationale_revalidates_evidence_changed_during_reranking(db_api, data, provider, generator, monkeypatch):
+    place = add_place(data, short_review="Sessiz bir köşe.")
+    indexed(data, place)
+    data.commit()
+
+    def embed_sentences(texts):
+        place.short_review = "Artık çok gürültülü."
+        data.commit()
+        return [(1, 0, 0) for _ in texts]
+
+    monkeypatch.setattr(provider, "embed_documents", embed_sentences)
+    reply = db_api("POST", CHAT, json={
+        "message": "Burayı neden önerdin?",
+        "history": [{"user_message": "sessiz çalışma", "venue_ids": [place.id]}],
+    }).json()
+    assert reply["status"] == "insufficient_evidence"
+    assert not reply["sources"] and not generator.calls
+
+
 @pytest.mark.parametrize("question, partial", [
     ("bir kafe öner", False),
     ("sakin bi cafe", True),

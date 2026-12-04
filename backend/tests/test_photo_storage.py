@@ -65,3 +65,17 @@ def test_supabase_storage_rejects_bad_configuration(monkeypatch):
     monkeypatch.delenv("SUPABASE_SERVICE_ROLE_KEY", raising=False)
     with pytest.raises(RuntimeError, match="not configured"):
         photo_storage.get_photo_storage()
+
+
+def test_local_upload_collision_preserves_existing_photo(monkeypatch, tmp_path):
+    monkeypatch.setenv("PHOTO_STORAGE_DIR", str(tmp_path))
+    photo_id = photo_storage.uuid4()
+    monkeypatch.setattr(photo_storage, "uuid4", lambda: photo_id)
+    storage = photo_storage.LocalPhotoStorage()
+    key = storage.save(upload())
+    original = storage.response(key).body
+
+    with pytest.raises(FileExistsError):
+        storage.save(upload())
+
+    assert storage.response(key).body == original

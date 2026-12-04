@@ -46,9 +46,12 @@ export function adminError(error: unknown, fallback: string) {
   }
   if (error instanceof AdminApiError && error.status === 422) {
     if (Array.isArray(error.detail)) {
-      const fields = new Set(error.detail.flatMap((item) =>
-        Array.isArray(item.loc) ? item.loc.map((key: string) => formLabels[key]).filter(Boolean) : [],
-      ))
+      const fields = new Set(error.detail.flatMap((item: unknown) => {
+        if (item === null || typeof item !== 'object' || !('loc' in item) || !Array.isArray(item.loc)) return []
+        return item.loc
+          .filter((key): key is string => typeof key === 'string' && Object.hasOwn(formLabels, key))
+          .map((key) => formLabels[key])
+      }))
       if (fields.size) return `Şu alanları kontrol edin: ${[...fields].join(', ')}.`
     }
     if (error.detail === 'Use a valid JPEG, PNG or WebP photo' || error.detail === 'Animated photos are unsupported') {

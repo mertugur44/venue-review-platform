@@ -212,3 +212,39 @@ def test_stale_editor_cannot_republish_a_place(db_api, configure_login, tmp_path
     assert fresh.status_code == 200, fresh.text
     assert fresh.json()["short_review"] == "Fresh review"
     assert fresh.json()["status"] == "draft"
+
+
+
+@pytest.mark.parametrize("unexpected_field", ["attachment", "place"])
+def test_editor_rejects_unexpected_file_parts(db_api, admin_headers, tmp_path, monkeypatch, unexpected_field):
+    monkeypatch.setenv("PHOTO_STORAGE_DIR", str(tmp_path))
+    response = db_api(
+        "POST", f"{MANAGE}/editor", headers=admin_headers,
+        files=[
+            (unexpected_field, ("extra.png", png("blue"), "image/png")),
+            ("place", (None, json.dumps({**PLACE, "photos": [{"upload_index": 0}]}))),
+            ("files", ("cover.png", png("red"), "image/png")),
+        ],
+    )
+    assert response.status_code == 422, response.text
+    assert db_api("GET", MANAGE, headers=admin_headers).json()["items"] == []
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_delete_checks_storage_before_removing_place(db_api, admin_headers, tmp_path, monkeypatch):
+    monkeypatch.setenv("PHOTO_STORAGE_DIR", str(tmp_path))
+    created = db_api(
+        "POST", f"{MANAGE}/editor", headers=admin_headers,
+        data={"place": json.dumps({**PLACE, "photos": [{"upload_index": 0}]})},
+        files=[("files", ("cover.png", png("red"), "image/png"))],
+    )
+    assert created.status_code == 201, created.text
+    place = created.json()
+    path = f"{MANAGE}/{place['id']}"
+    with monkeypatch.context() as configuration:
+        configuration.setenv("PHOTO_STORAGE_BACKEND", "invalid")
+        with pytest.raises(RuntimeError, match="Unsupported photo storage backend"):
+            db_api("DELETE", path, headers=admin_headers)
+
+    assert db_api("GET", path, headers=admin_headers).json() == place
+    assert db_api("GET", place["photos"][0]["url"], headers=admin_headers).status_code == 200

@@ -156,11 +156,16 @@ async def editor_form(request: Request) -> AsyncIterator[tuple[str, list[UploadF
             raise HTTPException(status_code=413, detail="Photo request exceeds 48 MiB") from exc
         raise
     try:
-        payload = form.get("place")
+        payloads = form.getlist("place")
         files = form.getlist("files")
-        if not isinstance(payload, str) or any(not isinstance(file, UploadFile) for file in files):
+        if (
+            len(payloads) != 1
+            or not isinstance(payloads[0], str)
+            or any(name not in {"place", "files"} for name in form)
+            or any(not isinstance(file, UploadFile) for file in files)
+        ):
             raise HTTPException(status_code=422, detail="Expected place data and photo files")
-        yield payload, files
+        yield payloads[0], files
     finally:
         await form.close()
 
@@ -345,9 +350,9 @@ def update_place_with_uploads(form: EditorForm, db: Database, place: Annotated[P
 def delete_place(place_id: PlaceId, db: Database) -> Response:
     place = find_place(db, place_id, lock=True)
     keys = [photo.storage_key for photo in place.photos]
+    storage = get_photo_storage()
     db.delete(place)
     db.commit()
-    storage = get_photo_storage()
     for key in keys:
         storage.delete(key)
     return Response(status_code=204)

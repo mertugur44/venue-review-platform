@@ -700,6 +700,10 @@ button.text-link {
   content: '';
 }
 
+.public-site .detail-header:has(.tadimetre-score[data-level="4"]) :is(.location, .dates dt) {
+  color: color-mix(in srgb, var(--color-muted) 80%, var(--color-text));
+}
+
 .public-site .detail-header:has(.tadimetre-score[data-level="5"]) :is(.location, .dates dt) { color: #e0e0e0; }
 
 .public-site .detail-header:has(.tadimetre-score) .category {

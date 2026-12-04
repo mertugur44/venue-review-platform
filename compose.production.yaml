@@ -34,9 +34,11 @@ services:
     <<: *production_image
     environment:
       <<: [*production_database, *hosted_embedding]
+      ADMIN_COOKIE_SECURE: "true"
       PHOTO_STORAGE_BACKEND: supabase
       SUPABASE_URL: ${SUPABASE_URL:?Set the Supabase project URL}
-      SUPABASE_SECRET_KEY: ${SUPABASE_SECRET_KEY:-}\n      SUPABASE_SERVICE_ROLE_KEY: ${SUPABASE_SERVICE_ROLE_KEY:-}
+      SUPABASE_SECRET_KEY: ${SUPABASE_SECRET_KEY:-}
+      SUPABASE_SERVICE_ROLE_KEY: ${SUPABASE_SERVICE_ROLE_KEY:-}
       SUPABASE_STORAGE_BUCKET: ${SUPABASE_STORAGE_BUCKET:-venue-photos}
       RAG_HOSTED_LLM_BASE_URL: ${RAG_HOSTED_LLM_BASE_URL:-}
       RAG_HOSTED_LLM_API_KEY: ${RAG_HOSTED_LLM_API_KEY:-}

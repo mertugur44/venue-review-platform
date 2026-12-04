@@ -1,4 +1,7 @@
 import json
+from http.client import HTTPResponse
+from io import BytesIO
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import select
@@ -107,6 +110,8 @@ def test_hosted_llm_https_transport_and_format(monkeypatch, status):
     closed = []
 
     class Response:
+        length = None
+
         def __enter__(self):
             self.status = status
             return self
@@ -148,6 +153,23 @@ def test_hosted_llm_https_transport_and_format(monkeypatch, status):
     }
     assert "test-token" not in repr(endpoint)
     assert closed == [True]
+
+
+def test_hosted_http_rejects_truncated_body_even_when_json_parses(monkeypatch):
+    wire = b"HTTP/1.1 200 OK\r\nContent-Length: 12\r\n\r\n{}"
+
+    def getresponse():
+        response = HTTPResponse(SimpleNamespace(makefile=lambda *args: BytesIO(wire)))
+        response.begin()
+        return response
+
+    monkeypatch.setattr(http, "HTTPSConnection", lambda *args, **kwargs: SimpleNamespace(
+        request=lambda *args, **kwargs: None, getresponse=getresponse, close=lambda: None,
+    ))
+
+    endpoint = JsonEndpoint.hosted("https://llm.example/v1", 2, "test-token")
+    with pytest.raises(ValueError, match="incomplete"):
+        endpoint.post("/chat/completions", {}, max_bytes=32)
 
 
 def test_hosted_llm_token_settings_from_environment(monkeypatch, hosted_env):
