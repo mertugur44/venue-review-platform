@@ -45,8 +45,11 @@ class JsonEndpoint:
                 if response.status != 200:
                     raise RuntimeError(f"Provider returned HTTP {response.status}")
                 payload = response.read(max_bytes + 1)
-            if len(payload) > max_bytes:
-                raise ValueError("Provider response exceeded the byte limit")
+                if len(payload) > max_bytes:
+                    raise ValueError("Provider response exceeded the byte limit")
+                # A bounded read may return partial data without raising IncompleteRead.
+                if response.length:
+                    raise ValueError("Provider response body is incomplete")
             result = json.loads(payload)
             if not isinstance(result, dict):
                 raise ValueError("Provider response must be a JSON object")

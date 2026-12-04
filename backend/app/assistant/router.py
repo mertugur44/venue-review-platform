@@ -46,10 +46,10 @@ ERRORS = {
 
 
 def _positive_int(name: str, default: int, maximum: int) -> int:
-    raw = os.getenv(name, "").strip()
-    if raw.isascii() and raw.isdecimal():
-        value = int(raw)
-        if 1 <= value <= maximum:
+    digits = os.getenv(name, "").strip().lstrip("0")
+    if len(digits) <= len(str(maximum)) and digits.isascii() and digits.isdecimal():
+        value = int(digits)
+        if value <= maximum:
             return value
     return default
 
@@ -82,12 +82,13 @@ def enforce_rate_limit(request: Request) -> None:
     key = _client_key(request)
 
     with rate_lock:
-        bucket = client_requests.setdefault(key, deque())
-        _trim(bucket, now, client_window)
+        bucket = client_requests.get(key)
+        if bucket is not None:
+            _trim(bucket, now, client_window)
         _trim(global_requests, now, global_window)
 
         retry_after = 0
-        if len(bucket) >= client_limit:
+        if bucket and len(bucket) >= client_limit:
             retry_after = max(retry_after, int(client_window - (now - bucket[0])) + 1)
         if len(global_requests) >= global_limit:
             retry_after = max(retry_after, int(global_window - (now - global_requests[0])) + 1)
@@ -98,6 +99,8 @@ def enforce_rate_limit(request: Request) -> None:
                 headers={"Retry-After": str(retry_after)},
             )
 
+        if bucket is None:
+            bucket = client_requests[key] = deque()
         bucket.append(now)
         global_requests.append(now)
 

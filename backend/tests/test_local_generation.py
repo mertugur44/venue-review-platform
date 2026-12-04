@@ -23,6 +23,8 @@ def test_llama_cpp_payload_and_transport(monkeypatch, status, origin, expected_h
     closed = []
 
     class Response:
+        length = None
+
         def __init__(self):
             self.status = status
 
