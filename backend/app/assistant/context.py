@@ -6,8 +6,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.assistant.preferences import score_intent, short_preference, standalone_minimum
-from app.assistant.schemas import AppliedFilter, ChatRequest, FilterType, HistoryTurn
-from app.categories import CATEGORY_ALIASES
+from app.assistant.schemas import MAX_SOURCES, AppliedFilter, ChatRequest, FilterType, HistoryTurn
+from app.categories import CATEGORY_ALIASES, category_key
 from app.models import Place
 from app.place_queries import place_filter_conditions, public_fields
 from app.venue_scores import ScoreDimension
@@ -22,6 +22,11 @@ CONTINUATION = re.compile(r"^(?:peki\b|ya (?:daha|bir de)\b)")
 RECOMMENDATION_REASON = re.compile(
     r"(?:(?:burayı|orayı|bunu|bu (?:mekanı|yeri))\s+)?(?:neden|niye)\s+(?:önerdin|seçtin)"
 )
+NAMED_COMPARISON = re.compile(
+    r"(?:peki\s+)?(.+?)\s+karşılaştır(?:ır mısın|abilir misin)?"
+)
+ACCUSATIVE_SUFFIX = re.compile(r"'[ıiuü]$")
+
 MIN_RATING = re.compile(r"\ben az\s+([1-5](?:[.,]\d)?)\s+puan\b")
 HIGH_RATING = re.compile(r"\b(?:puanı|derecelendirmesi)\s+(?:çok\s+)?yüksek\b(?!\s+değil\w*)")
 EXPLICIT = re.compile(r"\b(ilçe|kategori)\s*[:=]\s*([^,;?!\n]*)")
@@ -101,6 +106,34 @@ def _pending_preference(db: Session, history: list[HistoryTurn]) -> SearchContex
         return None
     candidates = db.scalars(select(Place.id).where(*public_fields, *place_filter_conditions(**prior.scope)).limit(2))
     return prior if len(candidates.all()) == 2 else None
+
+
+def comparison_names(message: str) -> list[str]:
+    match = NAMED_COMPARISON.fullmatch(_fold(message.rstrip(" .?!")))
+    if not match:
+        return []
+    names = re.split(r"\s+ile\s+", match[1])
+    if len(names) == 1:
+        names = re.split(r"\s+ve\s+", match[1])
+    return [category_key(name.strip(' "“”').replace("’", "'")) for name in names] if 2 <= len(names) <= MAX_SOURCES else []
+
+
+def resolve_public_comparison(db: Session, names: list[str]) -> list[int] | None:
+    keys = set(names) | {ACCUSATIVE_SUFFIX.sub("", name) for name in names}
+    matches: dict[str, list[int]] = {}
+    for place_id, name in db.execute(select(Place.id, Place.name).where(*public_fields)):
+        key = category_key(name.replace("’", "'"))
+        if key in keys:
+            matches.setdefault(key, []).append(place_id)
+    if not matches:
+        return None
+    ids = []
+    for name in names:
+        candidates = matches.get(name) or matches.get(ACCUSATIVE_SUFFIX.sub("", name), [])
+        if len(candidates) != 1 or candidates[0] in ids:
+            return []
+        ids.append(candidates[0])
+    return ids
 
 
 def resolve_context(db: Session, request: ChatRequest) -> SearchContext:

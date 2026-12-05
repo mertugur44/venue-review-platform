@@ -1,4 +1,5 @@
 import json
+from collections import deque
 from http.client import HTTPResponse
 from io import BytesIO
 from types import SimpleNamespace
@@ -7,6 +8,7 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+import app.assistant.router as assistant_router
 from app.assistant import tools as assistant_tools
 from app.assistant.tools import _execute
 from app.models import ReviewChunk
@@ -23,6 +25,8 @@ from test_semantic_search import add_place
 
 @pytest.fixture
 def hosted_env(monkeypatch):
+    monkeypatch.setattr(assistant_router, "client_requests", {})
+    monkeypatch.setattr(assistant_router, "global_requests", deque())
     for key, value in {
         "RAG_MODE": "production",
         "RAG_HOSTED_EMBEDDING_BASE_URL": "https://embeddings.example/v1",
@@ -295,6 +299,72 @@ def test_tool_loop_rejects_final_response_after_deadline(monkeypatch):
             SimpleNamespace(tool_turn=tool_turn), instructions="rules", data="{}", schema={},
             evidence=[_candidate(1)], deadline=1,
         )
+
+
+@pytest.mark.parametrize("target", [
+    "public", "unknown", "draft", "partial_plan", "out_of_scope", "unpublished_during_generation",
+])
+def test_hosted_named_comparison_resolves_only_public_venues(
+    db_api, postgres_connection, monkeypatch, hosted_env, target,
+):
+    calls = []
+    with Session(postgres_connection, join_transaction_mode="create_savepoint", expire_on_commit=False) as db:
+        grungy = add_place(db, name="The Grungy", district="Şişli", category="Hamburger", short_review=None)
+        barto = add_place(
+            db, name="Barto's Burger Place", district="Üsküdar", category="Hamburger",
+            short_review="Taze ekmek.", status="draft" if target == "draft" else "published",
+        )
+        unrelated = add_place(db, category="Cafe")
+        db.commit()
+        ids = [grungy.id, barto.id]
+
+        def post(self, path, body, **kwargs):
+            calls.append(path)
+            if path == "/embeddings":
+                return {"data": [{"index": 0, "embedding": [1, 0, 0]}]}
+            messages = body["messages"]
+            payload = json.loads(messages[1]["content"])
+            assert [item["venue_id"] for item in payload["evidence"]] == ids
+            assert [item["name"] for item in payload["evidence"]] == [grungy.name, barto.name]
+            if "tools" in body and messages[-1]["role"] == "user":
+                return {"choices": [{"finish_reason": "tool_calls", "message": {
+                    "content": None,
+                    "tool_calls": [_tool_call("compare_places", json.dumps({
+                        "venue_ids": [ids[0], unrelated.id] if target == "out_of_scope" else ids,
+                    })).model_dump()],
+                }}]}
+            if "tools" in body:
+                items = json.loads(messages[-1]["content"])
+                assert [item["district"] for item in items] == ["Şişli", "Üsküdar"]
+            if "tools" not in body and target == "unpublished_during_generation":
+                barto.status = "draft"
+                db.commit()
+            return {"choices": [{"finish_reason": "stop", "message": {
+                "content": json.dumps({"venue_ids": ids[:1] if target == "partial_plan" else ids, "style": "suggestion"}),
+            }}]}
+
+        monkeypatch.setattr(JsonEndpoint, "post", post)
+        other = "Bilinmeyen Mekan" if target == "unknown" else "Barto's Burger Place"
+        prefix = "Peki " if target == "partial_plan" else ""
+        response = db_api("POST", "/api/v1/assistant/chat", json={
+            "message": f"{prefix}The Grungy ile {other}'i karşılaştırır mısın?",
+            "history": [{"user_message": "Kadıköy'de kafe", "filters": {"district": "Kadıköy", "category": "Cafe"},
+                         "venue_ids": [unrelated.id]}] if prefix else [],
+        })
+        assert response.status_code == 200, response.text
+        reply = response.json()
+        if target in {"unknown", "draft"}:
+            assert reply["status"] == "no_matching_venue"
+            assert not reply["sources"] and not calls
+        elif target == "unpublished_during_generation":
+            assert reply["status"] == "no_matching_venue"
+            assert not reply["sources"] and calls == ["/chat/completions"] * 3
+        else:
+            assert reply["status"] == ("retrieval_only" if target in {"partial_plan", "out_of_scope"} else "success")
+            assert reply["applied_filters"] == []
+            assert [card["venue_id"] for card in reply["sources"]] == ids
+            assert "The Grungy" in reply["answer"] and "Barto's Burger Place" in reply["answer"]
+            assert calls == ["/chat/completions"] * (1 if target == "out_of_scope" else 3)
 
 
 def test_production_indexing_and_chat_use_shared_grounding(db_api, postgres_connection, monkeypatch, hosted_env):
