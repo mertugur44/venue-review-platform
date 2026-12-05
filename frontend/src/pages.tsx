@@ -198,8 +198,8 @@ export function HomePage({ search }: { search: string }) {
   return (
     <>
       <section className="intro" aria-labelledby="page-title">
-        <h1 id="page-title">Mekanları keşfet</h1>
-        <p>Fotoğraflara, ziyaret notlarına ve mekan puanlarına göz at.</p>
+        <h1 id="page-title">Gitmeye değer mi?</h1>
+        <p>Lezzet, fiyat, ortam ve konum açısından mekân değerlendirmeleri.</p>
         <FilterForm filters={filters} />
       </section>
       <section className="results" aria-labelledby="results-title">
