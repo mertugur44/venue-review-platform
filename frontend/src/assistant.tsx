@@ -241,7 +241,7 @@ export function Assistant() {
             <div className="assistant-thread" role="log" aria-label="Sohbet geçmişi">
               <p className="assistant-message">
                 <strong>Selam, ben Mert 👋</strong><br />
-                Gittiğim ve değerlendirdiğim yerlerden sana öneriler sunabilirim. Nasıl bir yer arıyorsun?
+                Gittiğim yerlerden sana öneriler sunabilirim. Nasıl bir yer arıyorsun?
               </p>
               {turns.map(({ message, reply, shownVenueIds }, index) => (
                 <Fragment key={index}>
