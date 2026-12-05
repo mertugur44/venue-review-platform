@@ -9,7 +9,8 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.assistant.schemas import MAX_ANSWER_LENGTH, MAX_SOURCES, VenueId
-from app.rag.providers.llm.interface import GenerationSettings
+from app.assistant.tools import run_tools
+from app.rag.providers.llm.interface import GenerationSettings, NativeToolProvider
 from app.rag.repository import PlaceEvidence
 
 
@@ -43,7 +44,15 @@ def generate_plan(
 
     def complete():
         try:
-            future.set_result(settings.provider.complete(instructions=INSTRUCTIONS, data=payload, schema=schema))
+            provider = settings.provider
+            if isinstance(provider, NativeToolProvider):
+                raw = run_tools(
+                    provider, instructions=INSTRUCTIONS, data=payload, schema=schema,
+                    evidence=evidence, deadline=start + settings.timeout,
+                )
+            else:
+                raw = provider.complete(instructions=INSTRUCTIONS, data=payload, schema=schema)
+            future.set_result(raw)
         except Exception as exc:
             future.set_exception(exc)
         finally:

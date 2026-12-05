@@ -1,6 +1,6 @@
 # Mekan Asistanı API sözleşmesi
 
-Doğrulanmış kaynaklar ve geçerli bir yerel model planı olduğunda backend `success` döner. Üretim kapalıysa veya plan kullanılamıyorsa doğrulanmış kartlar `retrieval_only` olarak döner. Backend süreç başına bir generation işi kabul eder. IP bazlı istek sınırı dağıtımda ters proxy üzerinden uygulanabilir.
+Doğrulanmış kaynaklar ve geçerli bir model planı olduğunda backend `success` döner. Üretim kapalıysa veya plan kullanılamıyorsa doğrulanmış kartlar `retrieval_only` olarak döner. Backend süreç başına bir generation işi kabul eder. IP bazlı istek sınırı dağıtımda ters proxy üzerinden uygulanabilir.
 
 V1 için **`POST /api/v1/assistant/chat`** yeterli. Bir çağrı bir kullanıcı mesajını işler ve tek JSON yanıtı döndürür. Widget konuşmayı sekme oturumunda tutar. Backend her istekte gönderilen sınırlı bağlamı okur, önceki sonuçlarla ilgili referansları güncel public veriye karşı çözer ve yalnızca doğrulanmış kaynaklardan yanıt oluşturur.
 
@@ -161,13 +161,26 @@ V1’de mekan başına bir kart, cevap başına en fazla **3 farklı mekan**. Ay
 
 Sorgu vektörü hazırlanırken “olan bir yer” gibi genel son ifadeler çıkarılır. Model yanıtı için kullanıcı sorusu özgün haliyle kullanılır. İndeksleyici uzun yorumları 320 karakteri aşmayan birebir kesitlere böler. Önceden indekslenmiş daha uzun parçalar yeniden indekslenene kadar elenir. Semantik aramada daha düşük cosine mesafesi daha yakın eşleşmedir. Varsayılan üst sınır `0.48` değeridir ve `RAG_ASSISTANT_MAX_DISTANCE` ile değiştirilebilir. En yakın iki farklı mekanın mesafesi arasında `0.035` fark yoksa sistem `insufficient_evidence` döner. Bu fark, ikinci mekan üst sınırın hemen dışında kalsa da kontrol edilir. Semantik arama en fazla bir kart döndürür. Yalnızca SQL filtresi içeren istekler en fazla üç kart döndürebilir. Model değiştiğinde eşiği etiketli geliştirme verisiyle yeniden belirlemek gerekir.
 
-Backend, kullanıcı sorusunu ve retrieval’ın doğruladığı kimlik ile alıntıları ayrı veri alanlarında yerel modele iletir. Model bir JSON planıyla mekan kimliklerini ve iki sabit anlatım biçiminden birini seçer. Backend izinli kimlikleri ve plan şemasını doğrular. Öneri metnini tek kısa cümleyle oluşturur. Mekan adı ve yorum kartta kalır. Kullanıcı gerekçeyi doğrudan sorduğunda backend önceki arama niyetine göre aynı mekanın doğrulanmış parçalarından kısa bir alıntı seçer. Kategori, ilçe veya açık asgari puan filtresi doğrulandığında yorum diğer nitelikleri desteklemese bile `retrieval_only` bir kart ve açık belirsizlik dönebilir. Bu kartlarda `source_type` değeri `venue_metadata` ve `snippet` boş olur. Boş, geçersiz veya zamanında dönmeyen planlarda backend mevcut fallback metnini ve hâlâ geçerli kartları kullanır. Kaynak bulunmadığında generation çağrısı yapılmaz.
+Backend, kullanıcı sorusunu ve retrieval’ın doğruladığı kimlik ile alıntıları ayrı veri alanlarında etkin modele iletir. Model bir JSON planıyla mekan kimliklerini ve iki sabit anlatım biçiminden birini seçer. Backend izinli kimlikleri ve plan şemasını doğrular. Öneri metnini tek kısa cümleyle oluşturur. Mekan adı ve yorum kartta kalır. Kullanıcı gerekçeyi doğrudan sorduğunda backend önceki arama niyetine göre aynı mekanın doğrulanmış parçalarından kısa bir alıntı seçer. Kategori, ilçe veya açık asgari puan filtresi doğrulandığında yorum diğer nitelikleri desteklemese bile `retrieval_only` bir kart ve açık belirsizlik dönebilir. Bu kartlarda `source_type` değeri `venue_metadata` ve `snippet` boş olur. Boş, geçersiz veya zamanında dönmeyen planlarda backend mevcut fallback metnini ve hâlâ geçerli kartları kullanır. Kaynak bulunmadığında generation çağrısı yapılmaz.
 
 Lezzet, fiyat, ortam ve konum tercihleri SQL'de ilgili alt puana uygulanır. Olumlu istek için alt sınır 3, güçlü olumlu istek için 4'tür. Fiyat puanı yükseldikçe fiyat uygunluğu artar. Genel puan isteği `overall_rating` üzerinden çalışır. Sakinlik, manzara ve benzeri özel nitelikler canlı yorum kanıtı gerektirir. Yalnız puan isteyen sorgularda embedding ve LLM çağrısı yapılmaz. “Lezzeti üç buçuk üstü”, “en az”, “minimum”, “ve üstü”, “üzeri” ve “+” gibi açık ifadeler kullanıcı değerini dahil eden bir alt sınır uygular. “Fiyatı 3” ve “Fiyatı 3 puan olan yerler” ilgili puana tam eşitlik uygular. Noktalı, virgüllü ve Türkçe yazıyla belirtilen puanlar kabul edilir. Aralık ya da adım kuralına uymayan puanlar, geçerli bir puan isteyen HTTP 422 yanıtıyla reddedilir.
 
 Tek nitel puan tercihi birden fazla aday bırakırsa yanıt, mevcut `insufficient_evidence` durumuyla kartsız bir ek tercih sorusu döndürür. Sonraki tercih SQL'e AND olarak eklenir. Kullanıcı mevcut tercihlerin yeterli olduğunu söylerse genel öneri için en fazla üç ayrı kategoriden kart döner. Açık kategori filtresinde aynı kategoriden en fazla üç kart dönebilir. Semantik eşik 0.48, mekanlar arası asgari fark 0.035 ve semantik kart sınırı bir olarak kalır.
 
 Inference sırasında veri değişebileceğinden yanıtı biçimlendirmeden önce seçilen kartların public durumu ve canlı kaynak parmak izi tekrar doğrulanır. Artık geçerli olmayan kart ve ona bağlı iddialar elenir. Kalan kanıt yeterli değilse sonuç durumu güncel SQL ve kanıt kümesine göre yeniden belirlenir.
+
+### Hosted model araçları
+
+`RAG_MODE=production` içinde Cloudflare Workers AI Chat Completions, doğrulanmış kanıtla başlayan generation aşamasında `tool_choice=auto` kullanır. Model her turda en fazla bir işlev seçer. Backend çağrı kimliğini ve Pydantic argümanlarını doğrular, sonucu aynı kimlikle `tool` mesajı olarak geri verir. En fazla iki çağrıdan sonra araç sunmadan mevcut JSON cevap planını ister. Bu turlar tek generation zaman bütçesini paylaşır.
+
+| Araç | Sonuç |
+| --- | --- |
+| `search_places` | Mevcut doğrulanmış adayları listeler. İlçe veya kategoriyle bu listeyi daraltabilir. |
+| `get_place_details` | Bir adayın adı, kategorisi, ilçesi, puanı ve kamusal bağlantısı. |
+| `get_review_evidence` | Ortak retrieval’ın aday için seçip doğruladığı yorum alıntısı. |
+| `compare_places` | İki veya üç doğrulanmış aday için aynı kamusal alanlar ve yorum alıntıları. |
+
+Araçlar yalnızca o isteğin retrieval sonucuna erişir. Doğrudan SQL, yeni arama kapsamı, harici ağ, admin verisi veya yazma yetkisi yoktur. Hatalı veya kapsam dışı çağrı generation fallback'ine gider. Son planın mekan kimlikleri ve canlı kaynaklar mevcut grounding kurallarıyla doğrulanır. Kanıt yoksa veya istek mevcut yapılandırılmış yanıt dalında sonuçlanırsa model çalıştırılmaz. `RAG_MODE=local` llama.cpp ile mevcut tek plan çağrısını kullanır. Public HTTP sözleşmesi iki mod için aynıdır.
 
 ## 5. Pydantic model taslağı
 
@@ -215,7 +228,7 @@ Taslak alanları ve invariant’ları tanımlar. Request modellerinde sıkı tip
 
 ## 8. Versiyonlama ve uygulama planı
 
-V1 kapsamı JSON request/response ve tek public chat uç noktasıdır. Streaming, konuşma hesabı veya DB tablosu, konuşma token’ı, idempotency anahtarı, metadata alanları, debug skorları, dosya yükleme, tool calling, prompt seçimi, admin sohbet ekranı ve çok dil desteği bu kapsamın dışında. İstemci ek yanıt alanlarını tolere eder ve tanımadığı durum için genel hata gösterir. Mevcut alanın anlamını veya zorunluluğunu değiştiren değişiklik yeni API versiyonu gerektirir. Enum genişletmeleri istemcinin durum eşlemesiyle birlikte değerlendirilir.
+V1 kapsamı JSON request/response ve tek public chat uç noktasıdır. Streaming, konuşma hesabı veya DB tablosu, konuşma token’ı, idempotency anahtarı, metadata alanları, debug skorları, dosya yükleme, istemciye açık araç çağrıları, prompt seçimi, admin sohbet ekranı ve çok dil desteği bu kapsamın dışında. İstemci ek yanıt alanlarını tolere eder ve tanımadığı durum için genel hata gösterir. Mevcut alanın anlamını veya zorunluluğunu değiştiren değişiklik yeni API versiyonu gerektirir. Enum genişletmeleri istemcinin durum eşlemesiyle birlikte değerlendirilir.
 
 | İlerideki dosya | Sorumluluk |
 | --- | --- |
