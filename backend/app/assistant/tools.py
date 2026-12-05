@@ -65,7 +65,11 @@ def _execute(call: ToolCall, candidates: dict[int, PlaceEvidence]) -> dict | lis
         if len(set(args.venue_ids)) != len(args.venue_ids) or not set(args.venue_ids) <= candidates.keys():
             raise ValueError("Invalid comparison candidates")
         return [
-            {**_metadata(candidates[venue_id]), "snippet": candidates[venue_id].content}
+            {
+                **_metadata(candidates[venue_id]),
+                "scores": {key: float(value) for key, value in candidates[venue_id].scores.items()},
+                "snippet": candidates[venue_id].content,
+            }
             for venue_id in args.venue_ids
         ]
     if not isinstance(args, PlaceLookup) or args.venue_id not in candidates:

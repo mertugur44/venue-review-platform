@@ -302,17 +302,27 @@ def test_tool_loop_rejects_final_response_after_deadline(monkeypatch):
 
 
 @pytest.mark.parametrize("target", [
-    "public", "unknown", "draft", "partial_plan", "out_of_scope", "unpublished_during_generation",
+    "public", "unscored", "unknown", "draft", "partial_plan", "out_of_scope", "unpublished_during_generation",
+    "missing_review",
 ])
 def test_hosted_named_comparison_resolves_only_public_venues(
     db_api, postgres_connection, monkeypatch, hosted_env, target,
 ):
     calls = []
     with Session(postgres_connection, join_transaction_mode="create_savepoint", expire_on_commit=False) as db:
-        grungy = add_place(db, name="The Grungy", district="Şişli", category="Hamburger", short_review=None)
+        grungy_note = "Hamburgeri bol soslu."
+        barto_note = "Taze ekmek. " + "Servis hızlıydı. " * 23
+        grungy = add_place(
+            db, name="The Grungy", district="Şişli", category="Hamburger",
+            short_review=None if target == "missing_review" else grungy_note,
+            taste_score=5, price_score=2, atmosphere_score=4.5, location_score=3.5, overall_rating=4,
+        )
+        barto_scores = {} if target == "unscored" else {
+            "taste_score": 4, "price_score": 4.5, "atmosphere_score": 4.5, "location_score": 4.5,
+        }
         barto = add_place(
-            db, name="Barto's Burger Place", district="Üsküdar", category="Hamburger",
-            short_review="Taze ekmek.", status="draft" if target == "draft" else "published",
+            db, name="Barto's Burger Place", district="Üsküdar", category="Hamburger", overall_rating=4.5,
+            short_review=barto_note, status="draft" if target == "draft" else "published", **barto_scores,
         )
         unrelated = add_place(db, category="Cafe")
         db.commit()
@@ -336,6 +346,8 @@ def test_hosted_named_comparison_resolves_only_public_venues(
             if "tools" in body:
                 items = json.loads(messages[-1]["content"])
                 assert [item["district"] for item in items] == ["Şişli", "Üsküdar"]
+                assert items[0]["scores"] == {"taste_score": 5, "price_score": 2, "atmosphere_score": 4.5, "location_score": 3.5}
+                assert items[1]["scores"] == barto_scores
             if "tools" not in body and target == "unpublished_during_generation":
                 barto.status = "draft"
                 db.commit()
@@ -363,7 +375,28 @@ def test_hosted_named_comparison_resolves_only_public_venues(
             assert reply["status"] == ("retrieval_only" if target in {"partial_plan", "out_of_scope"} else "success")
             assert reply["applied_filters"] == []
             assert [card["venue_id"] for card in reply["sources"]] == ids
-            assert "The Grungy" in reply["answer"] and "Barto's Burger Place" in reply["answer"]
+            answer = reply["answer"]
+            assert "The Grungy" in answer and "Barto's Burger Place" in answer
+            assert "4/5" in answer and "4,5/5" in answer
+            expected_note = "" if target == "missing_review" else grungy_note
+            assert [card["snippet"] for card in reply["sources"]] == [expected_note, barto_note[:320]]
+            assert "Lezzet 5 / " in answer and "Fiyat 2 / " in answer
+            if target == "unscored":
+                assert answer.count("karşılaştırılamıyor") == 4
+                assert "Lezzet 5 / —" in answer
+            else:
+                assert "Lezzet 5 / 4 (1. mekan önde)" in answer
+                assert "Fiyat 2 / 4,5 (2. mekan önde)" in answer
+                assert "Ortam 4,5 / 4,5 (eşit)" in answer
+                assert "Konum 3,5 / 4,5 (2. mekan önde)" in answer
+            if reply["status"] == "success":
+                if target == "missing_review":
+                    assert "1. mekan için doğrulanmış değerlendirme yok." in answer and grungy_note not in answer
+                else:
+                    assert "1. not" in answer and grungy_note in answer
+                assert "2. not" in answer and "Taze ekmek." in answer
+            else:
+                assert grungy_note not in answer and "Taze ekmek." not in answer
             assert calls == ["/chat/completions"] * (1 if target == "out_of_scope" else 3)
 
 

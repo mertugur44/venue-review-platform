@@ -3,6 +3,7 @@ import os
 import re
 from collections.abc import Sequence
 from dataclasses import replace
+from decimal import Decimal
 from math import fsum
 from threading import BoundedSemaphore
 from time import perf_counter
@@ -30,7 +31,7 @@ from app.rag.repository import (
 )
 from app.rag.service import semantic_search
 from app.schemas import PhotoUrl
-from app.venue_scores import ScoreDimension
+from app.venue_scores import SCORE_DIMENSIONS, ScoreDimension
 
 
 logger = logging.getLogger(__name__)
@@ -252,34 +253,72 @@ def _load_generation(loader: GenerationLoader) -> GenerationSettings | None:
         return None
 
 
+def _comparison_sources(
+    ids: list[int], metadata: Sequence[PlaceEvidence], reviews: Sequence[PlaceEvidence],
+) -> list[PlaceEvidence]:
+    by_id = {item.place_id: item for item in [*metadata, *reviews]}
+    scores = {item.place_id: item.scores for item in metadata}
+    return [replace(by_id[place_id], scores=scores[place_id]) for place_id in ids]
+
+
+def _comparison_answer(evidence: Sequence[PlaceEvidence], *, include_notes: bool) -> str:
+    def score(value: Decimal) -> str:
+        return format(value.normalize(), "f").replace(".", ",")
+
+    lines = [
+        f"{index}. {item.place_name} · Tadimetre {score(item.rating)}/5"
+        for index, item in enumerate(evidence, start=1)
+    ]
+    for dimension in SCORE_DIMENSIONS:
+        values = [item.scores.get(dimension) for item in evidence]
+        known = [value for value in values if value is not None]
+        if len(known) != len(values):
+            difference = "karşılaştırılamıyor"
+        elif len(set(known)) == 1:
+            difference = "eşit"
+        else:
+            highest = max(known)
+            leaders = " ve ".join(f"{index}." for index, value in enumerate(values, start=1) if value == highest)
+            difference = f"{leaders} mekan önde"
+        displayed = " / ".join("—" if value is None else score(value) for value in values)
+        lines.append(f"{LABELS[dimension]} {displayed} ({difference})")
+    for index, item in enumerate(evidence, start=1):
+        if not item.content:
+            lines.append(f"{index}. mekan için doğrulanmış değerlendirme yok.")
+        elif include_notes:
+            sentence = SENTENCE_BREAK.split(item.content.strip(), maxsplit=1)[0]
+            excerpt = sentence[:64].rstrip() + ("…" if len(sentence) > 64 else "")
+            lines.append(f"{index}. not · “{excerpt}”")
+    return "\n".join(lines)
+
+
 def _compare_named_places(
     db: Session, question: str, ids: list[int], settings: GenerationSettings,
 ) -> ChatResult:
     context = SearchContext("", None, None, ids)
     if not ids:
         return _no_matching(context)
-    metadata = metadata_place_sources(db, **context.scope, limit=MAX_SOURCES)
+    metadata = metadata_place_sources(db, **context.scope, limit=MAX_SOURCES, include_scores=SCORE_DIMENSIONS)
     if len(metadata) != len(ids):
         return _no_matching(context)
-    reviews = live_place_sources(db, **context.scope, limit=MAX_SOURCES, max_content_length=MAX_SNIPPET_LENGTH)
-    by_id = {item.place_id: item for item in [*metadata, *reviews]}
-    evidence = [by_id[place_id] for place_id in ids]
+    reviews = live_place_sources(
+        db, **context.scope, limit=MAX_SOURCES, max_content_length=MAX_SNIPPET_LENGTH, allow_review_prefix=True,
+    )
+    evidence = _comparison_sources(ids, metadata, reviews)
     db.rollback()
     plan = generate_plan(settings, question, evidence, comparison=True)
 
     # Refresh public metadata even when a candidate never had a usable review.
-    metadata = metadata_place_sources(db, **context.scope, limit=MAX_SOURCES)
+    metadata = metadata_place_sources(db, **context.scope, limit=MAX_SOURCES, include_scores=SCORE_DIMENSIONS)
     if len(metadata) != len(ids):
         return _no_matching(context)
     current_reviews = _revalidate_evidence(db, reviews, context) if reviews else []
-    by_id = {item.place_id: item for item in [*metadata, *current_reviews]}
-    evidence = [by_id[place_id] for place_id in ids]
-    answer = "\n".join(
-        f"{item.place_name} · {item.district} · {item.category} · {item.rating:g}/5" for item in evidence
-    )
+    evidence = _comparison_sources(ids, metadata, current_reviews)
+    generated = plan is not None and len(current_reviews) == len(reviews)
     return Retrieved(
-        status="success" if plan and len(current_reviews) == len(reviews) else "retrieval_only",
-        answer=answer, sources=_source_cards(db, evidence), applied_filters=[],
+        status="success" if generated else "retrieval_only",
+        answer=_comparison_answer(evidence, include_notes=generated),
+        sources=_source_cards(db, evidence), applied_filters=[],
     )
 
 

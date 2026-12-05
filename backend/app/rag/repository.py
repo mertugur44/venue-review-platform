@@ -78,13 +78,17 @@ def live_place_sources(
     place_ids: Sequence[int] | None, limit: int, max_content_length: int, min_rating: Decimal | None = None,
     score_filters: Mapping[ScoreDimension, float] | None = None,
     exact_scores: frozenset[ScoreDimension] = frozenset(),
+    allow_review_prefix: bool = False,
 ) -> list[PlaceEvidence]:
-    """Read complete, current excerpts for a request with only structured criteria."""
+    """Read current excerpts without relying on the vector index."""
     sources = _live_sources(district=district, category=category, place_ids=place_ids, min_rating=min_rating,
                             score_filters=score_filters, exact_scores=exact_scores)
+    content = sources.c.content
+    if allow_review_prefix:
+        content = func.left(content, max_content_length).label("content")
     statement = (
-        select(sources).distinct(sources.c.place_id)
-        .where(sources.c.content.op("~")("[^[:space:]]"), func.char_length(sources.c.content) <= max_content_length)
+        select(*(content if column.key == "content" else column for column in sources.c)).distinct(sources.c.place_id)
+        .where(content.op("~")("[^[:space:]]"), func.char_length(content) <= max_content_length)
         .order_by(sources.c.place_id, sources.c.review_id.desc().nulls_last())
         .limit(limit)
     )
@@ -125,12 +129,14 @@ def metadata_place_sources(
     min_rating: Decimal | None, limit: int, score_filters: Mapping[ScoreDimension, float] | None = None,
     exact_scores: frozenset[ScoreDimension] = frozenset(),
     group_by_category: bool = False,
+    include_scores: Sequence[ScoreDimension] = (),
 ) -> list[PlaceEvidence]:
     score_columns = [getattr(Place, dimension) for dimension in (score_filters or {})]
+    selected_scores = tuple(dict.fromkeys([*(score_filters or {}), *include_scores]))
     order = [Place.overall_rating.desc(), Place.id]
     if score_columns:
         order.insert(0, sum(score_columns).desc())
-    candidates = select(*_place_evidence_columns(), *score_columns).where(
+    candidates = select(*_place_evidence_columns(), *(getattr(Place, dimension) for dimension in selected_scores)).where(
         *public_fields, *place_filter_conditions(
             district=district, category=category, place_ids=place_ids, min_rating=min_rating, score_filters=score_filters, exact_scores=exact_scores,
         ),
@@ -147,7 +153,7 @@ def metadata_place_sources(
     return [
         PlaceEvidence(
             review_id=None, source_fingerprint=None, source_field="metadata", content="",
-            scores={dimension: row[dimension] for dimension in (score_filters or {})},
+            scores={dimension: row[dimension] for dimension in selected_scores if row[dimension] is not None},
             **{name: row[name] for name in ("place_id", "place_name", "district", "category", "rating")},
         )
         for row in db.execute(statement).mappings()
