@@ -36,7 +36,7 @@ class AnswerPlan(BaseModel):
 
 
 def generate_plan(
-    settings: GenerationSettings, question: str, evidence: Sequence[PlaceEvidence],
+    settings: GenerationSettings, question: str, evidence: Sequence[PlaceEvidence], *, comparison: bool = False,
 ) -> AnswerPlan | None:
     if not generation_slot.acquire(blocking=False):
         return None
@@ -60,10 +60,11 @@ def generate_plan(
 
     start = perf_counter()
     try:
-        payload = json.dumps({
-            "question": question,
-            "evidence": [{"venue_id": item.place_id, "snippet": item.content} for item in evidence],
-        }, ensure_ascii=False)
+        candidates = [
+            {"venue_id": item.place_id, "snippet": item.content, **({"name": item.place_name} if comparison else {})}
+            for item in evidence
+        ]
+        payload = json.dumps({"question": question, "evidence": candidates}, ensure_ascii=False)
         schema = AnswerPlan.model_json_schema()
         schema["properties"]["venue_ids"]["items"] = {"type": "integer", "enum": sorted(allowed)}
         future: Future[str] = Future()
@@ -77,7 +78,10 @@ def generate_plan(
         if not isinstance(raw, str) or len(raw) > MAX_PLAN_LENGTH:
             return None
         plan = AnswerPlan.model_validate_json(raw)
-        if not plan.venue_ids or len(set(plan.venue_ids)) != len(plan.venue_ids) or set(plan.venue_ids) - allowed:
+        selected = set(plan.venue_ids)
+        if not selected or len(selected) != len(plan.venue_ids) or selected - allowed:
+            return None
+        if comparison and selected != allowed:
             return None
         return plan
     except Exception as exc:

@@ -12,7 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from app.assistant.context import SearchContext, resolve_context
+from app.assistant.context import SearchContext, comparison_names, resolve_context, resolve_public_comparison
 from app.assistant.generation import generate_plan, render_answer
 from app.assistant.preferences import LABELS
 from app.assistant.schemas import (
@@ -24,7 +24,7 @@ from app.photo_storage import is_managed, managed_photo_url
 from app.place_queries import place_filter_conditions, public_fields
 from app.places import public_router
 from app.rag.embeddings import EmbeddingLoader, EmbeddingProvider, normalize_embedding
-from app.rag.providers.llm.interface import GenerationLoader
+from app.rag.providers.llm.interface import GenerationLoader, GenerationSettings, NativeToolProvider
 from app.rag.repository import (
     PlaceEvidence, live_place_sources, metadata_place_sources, revalidate_place_sources, search_chunks,
 )
@@ -244,9 +244,54 @@ def _metadata_reply(db: Session, context: SearchContext) -> ChatResult | None:
     return Retrieved(status="retrieval_only", answer=answer, sources=_source_cards(db, matches), **filters)
 
 
+def _load_generation(loader: GenerationLoader) -> GenerationSettings | None:
+    try:
+        return loader()
+    except Exception as exc:
+        logger.warning("Assistant generation unavailable kind=%s", type(exc).__name__)
+        return None
+
+
+def _compare_named_places(
+    db: Session, question: str, ids: list[int], settings: GenerationSettings,
+) -> ChatResult:
+    context = SearchContext("", None, None, ids)
+    if not ids:
+        return _no_matching(context)
+    metadata = metadata_place_sources(db, **context.scope, limit=MAX_SOURCES)
+    if len(metadata) != len(ids):
+        return _no_matching(context)
+    reviews = live_place_sources(db, **context.scope, limit=MAX_SOURCES, max_content_length=MAX_SNIPPET_LENGTH)
+    by_id = {item.place_id: item for item in [*metadata, *reviews]}
+    evidence = [by_id[place_id] for place_id in ids]
+    db.rollback()
+    plan = generate_plan(settings, question, evidence, comparison=True)
+
+    # Refresh public metadata even when a candidate never had a usable review.
+    metadata = metadata_place_sources(db, **context.scope, limit=MAX_SOURCES)
+    if len(metadata) != len(ids):
+        return _no_matching(context)
+    current_reviews = _revalidate_evidence(db, reviews, context) if reviews else []
+    by_id = {item.place_id: item for item in [*metadata, *current_reviews]}
+    evidence = [by_id[place_id] for place_id in ids]
+    answer = "\n".join(
+        f"{item.place_name} · {item.district} · {item.category} · {item.rating:g}/5" for item in evidence
+    )
+    return Retrieved(
+        status="success" if plan and len(current_reviews) == len(reviews) else "retrieval_only",
+        answer=answer, sources=_source_cards(db, evidence), applied_filters=[],
+    )
+
+
 def respond(
     db: Session, request: ChatRequest, loader: EmbeddingLoader, generation_loader: GenerationLoader,
 ) -> ChatResult:
+    names = comparison_names(request.message)
+    comparison_settings = _load_generation(generation_loader) if names else None
+    if comparison_settings is not None and isinstance(comparison_settings.provider, NativeToolProvider):
+        ids = resolve_public_comparison(db, names)
+        if ids is not None:
+            return _compare_named_places(db, request.message, ids, comparison_settings)
     context = resolve_context(db, request)
     if context.clarification:
         return NoEvidence(status="insufficient_evidence", answer=context.clarification, applied_filters=[])
@@ -264,11 +309,7 @@ def respond(
         )
     plan = None
     if evidence:
-        try:
-            settings = generation_loader()
-        except Exception as exc:
-            logger.warning("Assistant generation unavailable kind=%s", type(exc).__name__)
-            settings = None
+        settings = comparison_settings if names else _load_generation(generation_loader)
         if settings is not None:
             # Do not hold the retrieval transaction open during generation.
             db.rollback()
