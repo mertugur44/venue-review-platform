@@ -149,7 +149,7 @@ def resolve_public_comparison(db: Session, names: list[str]) -> list[int] | None
     return ids
 
 
-def resolve_context(db: Session, request: ChatRequest) -> SearchContext:
+def resolve_context(db: Session, request: ChatRequest, *, browse_categories: bool = False) -> SearchContext:
     normalized = _fold(request.message)
     rationale = bool(RECOMMENDATION_REASON.fullmatch(normalized.rstrip(" .?!")))
     reference = rationale or bool(REFERENCE.search(normalized))
@@ -216,7 +216,10 @@ def resolve_context(db: Session, request: ChatRequest) -> SearchContext:
             aliases = CATEGORY_ALIASES | {"burger": "Hamburger"}
             catalogue.update({alias: catalogue[_fold(canonical)] for alias, canonical in aliases.items()
                               if _fold(canonical) in catalogue})
-            bare_category = normalized.strip(" .?!") in catalogue
+            category_phrase = normalized.strip(" .?!")
+            if browse_categories and re.fullmatch(r"kahve\s+içmek\s+istiyorum", category_phrase):
+                catalogue[category_phrase] = catalogue.get("cafe") or catalogue.get("kafe") or "Cafe"
+            bare_category = category_phrase in catalogue
         remove = re.search(rf"\b{_fold(label)}\s+(?:fark etmez|önemli değil|filtresini kaldır)\b", free_text)
         if remove:
             spans.append(remove.span())
@@ -266,6 +269,8 @@ def resolve_context(db: Session, request: ChatRequest) -> SearchContext:
     query = re.sub(r"\s+", " ", "".join(message)).strip(" ,;:.?!")
     if intent.minimums:
         query = re.sub(r"^(?:ve|ile)\s+|\s+(?:ve|ile)$", "", query, flags=re.IGNORECASE)
+    if browse_categories and values["category"] and re.fullmatch(r"yemek\s+istiyorum", _fold(query)):
+        query = ""
     residual = FILLER.sub("", REFERENCE.sub("", _fold(query)))
     structured_only = not re.search(r"\w", residual)
     short = short_preference(normalized)
@@ -295,9 +300,12 @@ def resolve_context(db: Session, request: ChatRequest) -> SearchContext:
     query = GENERIC_VENUE_TAIL.sub("", query).rstrip(" ,;:.?!")
     if prior and prior.score_filters and prior.query:
         query = " ve ".join(dict.fromkeys(filter(None, (prior.query, query))))
+    category_only = browse_categories and values["category"] is not None and not (
+        query or values["district"] or ids or min_rating
+    )
     return SearchContext(
         query, **values, place_ids=ids, min_rating=min_rating, score_filters=score_filters,
         exact_scores=exact_scores,
         explicit_scores=explicit_scores,
-        bare_category=bare_category and not score_filters,
+        bare_category=(bare_category or category_only) and not score_filters,
     )
