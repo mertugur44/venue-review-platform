@@ -104,8 +104,11 @@ function ComparisonTable({ rows, sources, dismiss }: {
   sources: AssistantSource[]
   dismiss: () => void
 }) {
+  const [left, right] = sources
+  const highlightedColumn = left.rating > right.rating ? 2 : right.rating > left.rating ? 3 : undefined
+
   return (
-    <table className="assistant-comparison" aria-label="Mekân puan karşılaştırması">
+    <table className="assistant-comparison" aria-label="Mekân puan karşılaştırması" data-highlighted-column={highlightedColumn}>
       <thead>
         <tr>
           <th scope="col">Puan</th>
