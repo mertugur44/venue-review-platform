@@ -18,9 +18,9 @@ def admin_headers(monkeypatch):
 
 @pytest.fixture
 def request_api():
-    def request(method, path, **kwargs):
+    def request(method, path, *, peer="127.0.0.1", **kwargs):
         async def send():
-            transport = httpx.ASGITransport(app=app)
+            transport = httpx.ASGITransport(app=app, client=(peer, 12345))
             async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
                 return await client.request(method, path, **kwargs)
 

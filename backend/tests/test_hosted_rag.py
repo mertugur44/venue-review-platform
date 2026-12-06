@@ -8,7 +8,7 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-import app.assistant.router as assistant_router
+from app.assistant import rate_limit
 from app.assistant import tools as assistant_tools
 from app.assistant.tools import _execute
 from app.models import ReviewChunk
@@ -25,8 +25,8 @@ from test_semantic_search import add_place, add_review
 
 @pytest.fixture
 def hosted_env(monkeypatch):
-    monkeypatch.setattr(assistant_router, "client_requests", {})
-    monkeypatch.setattr(assistant_router, "global_requests", deque())
+    monkeypatch.setattr(rate_limit, "client_requests", {})
+    monkeypatch.setattr(rate_limit, "global_requests", deque())
     for key, value in {
         "RAG_MODE": "production",
         "RAG_HOSTED_EMBEDDING_BASE_URL": "https://embeddings.example/v1",
