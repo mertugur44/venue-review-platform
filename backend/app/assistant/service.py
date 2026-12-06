@@ -300,14 +300,8 @@ def _compare_places(
     if context.place_ids == []:
         return _no_matching(context)
     metadata = metadata_place_sources(db, **context.scope, limit=count, include_scores=SCORE_DIMENSIONS)
-    if len(metadata) < count:
-        if context.place_ids is not None or not metadata:
-            return _no_matching(context)
-        return NoEvidence(
-            status="insufficient_evidence", answer="Bu ölçütlerle karşılaştırma için yeterli mekan bulamadım.",
-            applied_filters=context.applied_filters, score_filters=context.score_filters or None,
-            exact_scores=sorted(context.exact_scores) or None,
-        )
+    if not metadata or (context.place_ids is not None and len(metadata) < count):
+        return _no_matching(context)
     ids = [item.place_id for item in metadata]
     if context.place_ids:
         ids.sort(key=context.place_ids.index)
@@ -316,6 +310,13 @@ def _compare_places(
         db, **context.scope, limit=MAX_SOURCES, max_content_length=MAX_SNIPPET_LENGTH, allow_review_prefix=True,
     )
     evidence = _comparison_sources(ids, metadata, reviews)
+    if len(evidence) == 1:
+        return Retrieved(
+            status="retrieval_only",
+            answer="Bu ölçütlerle yalnızca bir mekan bulabildim. Karşılaştırma için yeterli mekan yok.",
+            sources=_source_cards(db, evidence), applied_filters=context.applied_filters,
+            score_filters=context.score_filters or None, exact_scores=sorted(context.exact_scores) or None,
+        )
     db.rollback()
     plan = generate_plan(settings, question, evidence, comparison=True)
 
