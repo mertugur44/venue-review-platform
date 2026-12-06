@@ -60,7 +60,7 @@ export function PublicPhotoGallery({ photos }: { photos: Photo[] }) {
         {visiblePhotos.map((photo, index) => (
           <figure key={photo.id}>
             <div className="public-gallery-thumbnail-wrap">
-              <PhotoFrame photo={photo} eager={index === 0} />
+              <PhotoFrame photo={photo} eager={index === 0} framed />
               <button
                 className="public-gallery-thumbnail"
                 type="button"

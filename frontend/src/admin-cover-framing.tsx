@@ -1,4 +1,4 @@
-import { useRef, useState, type KeyboardEvent, type PointerEvent } from 'react'
+import { useId, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react'
 import type { FocalPoint, Photo } from './api'
 import { PhotoFrame, photoFramingStyle } from './components'
 
@@ -9,11 +9,14 @@ const arrowOffsets: Record<string, [number, number] | undefined> = {
   ArrowLeft: [5, 0], ArrowRight: [-5, 0], ArrowUp: [0, 5], ArrowDown: [0, -5],
 }
 
-export function CoverFraming({ photo, disabled, onChange }: {
+export function PhotoFraming({ photo, label, disabled, onChange }: {
   photo: Photo
+  label: string
   disabled: boolean
   onChange: (point: FocalPoint | null) => void
 }) {
+  const titleId = useId()
+  const helpId = useId()
   const dialog = useRef<HTMLDialogElement>(null)
   const [draft, setDraft] = useState<FocalPoint | null>(null)
   const [failedUrl, setFailedUrl] = useState<string>()
@@ -59,23 +62,23 @@ export function CoverFraming({ photo, disabled, onChange }: {
     <>
       <div className="admin-cover-trigger">
         <PhotoFrame photo={photo} framed />
-        <button type="button" className="admin-cover-open" aria-haspopup="dialog" disabled={disabled}
+        <button type="button" className="admin-cover-open" aria-haspopup="dialog" aria-label={label + " — Kadrajla"} disabled={disabled}
           onClick={() => { setDraft(photo.focal_point ?? null); dialog.current?.showModal() }}>
-          <span>Kapağı kadrajla</span>
+          <span>Kadrajla</span>
         </button>
       </div>
-      <dialog className="admin-cover-dialog" aria-labelledby="cover-dialog-title" ref={dialog}
+      <dialog className="admin-cover-dialog" aria-labelledby={titleId} ref={dialog}
         onClose={() => { drag.current = null }}>
-        <h3 id="cover-dialog-title">Kapak kadrajı</h3>
-        <p className="admin-help" id="cover-dialog-help">
-          Mekan kartındaki görünümü ayarlamak için fotoğrafı sürükleyin veya ok tuşlarını kullanın.
+        <h3 id={titleId}>{label} kadrajı</h3>
+        <p className="admin-help" id={helpId}>
+          Küçük resimdeki görünümü ayarlamak için fotoğrafı sürükleyin veya ok tuşlarını kullanın.
         </p>
         <div className="photo-frame admin-cover-crop">
           {failedUrl && failedUrl === photo.url ? (
             <span className="photo-placeholder">Fotoğraf yüklenemedi</span>
           ) : (
-            <img src={photo.url ?? undefined} alt="Mekan kartı kapak önizlemesi" draggable={false} tabIndex={0}
-              aria-describedby="cover-dialog-help" style={photoFramingStyle(point)}
+            <img src={photo.url ?? undefined} alt="Fotoğraf kadrajı önizlemesi" loading="lazy" draggable={false} tabIndex={0}
+              aria-describedby={helpId} style={photoFramingStyle(point)}
               onError={() => setFailedUrl(photo.url ?? undefined)}
               onPointerDown={start} onPointerMove={move} onLostPointerCapture={() => { drag.current = null }}
               onKeyDown={keyMove} />
