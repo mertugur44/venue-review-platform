@@ -45,6 +45,15 @@ class User(Base):
 class Place(Base):
     __tablename__ = "places"
     __table_args__ = (
+        CheckConstraint("""
+            CASE WHEN last_visit_date IS NULL THEN true
+            WHEN left(last_visit_date, 4) = '0000'
+                 OR last_visit_date !~ '^[0-9]{4}(-(0[1-9]|1[0-2])(-(0[1-9]|[12][0-9]|3[01]))?)?$'
+               THEN false
+            WHEN length(last_visit_date) = 10
+               THEN to_char(last_visit_date::date, 'YYYY-MM-DD') = last_visit_date
+            ELSE true END
+        """, name="visit_date_precision"),
         CheckConstraint("overall_rating BETWEEN 1 AND 5", name="overall_rating_range"),
         CheckConstraint("mod(overall_rating, 0.5) = 0", name="overall_rating_step"),
         CheckConstraint("status IN ('draft', 'published')", name="status_values"),
@@ -77,7 +86,7 @@ class Place(Base):
     short_review: Mapped[str | None] = mapped_column(Text)
     pros: Mapped[str | None] = mapped_column(Text)
     cons: Mapped[str | None] = mapped_column(Text)
-    last_visit_date: Mapped[date | None] = mapped_column(Date)
+    last_visit_date: Mapped[str | None] = mapped_column(String(10))
     status: Mapped[str] = mapped_column(String(16), server_default=text("'published'"))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
@@ -132,6 +141,11 @@ class Photo(Base):
     __tablename__ = "photos"
     __table_args__ = (
         CheckConstraint("url IS NOT NULL OR storage_key IS NOT NULL", name="has_reference"),
+        CheckConstraint("""
+            (focal_x IS NULL AND focal_y IS NULL) OR
+            (focal_x IS NOT NULL AND focal_y IS NOT NULL
+             AND focal_x BETWEEN 0 AND 100 AND focal_y BETWEEN 0 AND 100)
+        """, name="focal_point"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -145,6 +159,14 @@ class Photo(Base):
     url: Mapped[str | None] = mapped_column(Text)
     caption: Mapped[str | None] = mapped_column(Text)
     position: Mapped[int] = mapped_column(server_default=text("0"))
+    focal_x: Mapped[int | None] = mapped_column(SmallInteger)
+    focal_y: Mapped[int | None] = mapped_column(SmallInteger)
+
+    @property
+    def focal_point(self) -> dict[str, int] | None:
+        if self.focal_x is None or self.focal_y is None:
+            return None
+        return {"x": self.focal_x, "y": self.focal_y}
 
 
 class ReviewChunk(Base):

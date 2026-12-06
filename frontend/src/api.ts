@@ -1,7 +1,10 @@
+export type FocalPoint = { x: number; y: number }
+
 export interface Photo {
   id: number
   url: string | null
   caption: string | null
+  focal_point?: FocalPoint | null
 }
 
 export const scoreDimensions = ['taste_score', 'price_score', 'atmosphere_score', 'location_score'] as const

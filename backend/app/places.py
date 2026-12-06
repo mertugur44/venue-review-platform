@@ -200,8 +200,18 @@ def apply_gallery(
         raise HTTPException(status_code=422, detail="Invalid existing photo selection")
     if sorted(uploads) != list(range(len(files))):
         raise HTTPException(status_code=422, detail="Invalid uploaded photo selection")
+    framing_changed = False
+    for item in items:
+        if isinstance(item, ExistingPhotoInput) and "focal_point" in item.model_fields_set:
+            photo = previous[item.photo_id]
+            point = item.focal_point
+            if photo.focal_point != (point.model_dump() if point is not None else None):
+                photo.focal_x = point.x if point is not None else None
+                photo.focal_y = point.y if point is not None else None
+                framing_changed = True
+
     if len(kept) == len(items) and kept == list(previous):
-        return None
+        return [] if framing_changed else None
 
     gallery = []
     for position, item in enumerate(items):
@@ -213,6 +223,8 @@ def apply_gallery(
             key = storage.save(files[item.upload_index])
             written.append(key)
             photo = Photo(storage_key=key)
+        if not isinstance(item, ExistingPhotoInput) and item.focal_point is not None:
+            photo.focal_x, photo.focal_y = item.focal_point.x, item.focal_point.y
         photo.position = position
         gallery.append(photo)
     place.photos = gallery

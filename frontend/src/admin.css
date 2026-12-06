@@ -206,6 +206,22 @@
 }
 
 .admin-gallery .photo-frame img { object-fit: contain; }
+.admin-gallery .admin-cover-crop img {
+  object-fit: cover;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.admin-gallery .admin-cover-crop img:active { cursor: grabbing; }
+.admin-cover-controls { display: grid; gap: var(--space-2); padding: var(--space-3); }
+.admin-cover-controls > .ui-button { justify-self: start; }
+.ui-fields .admin-cover-controls input[type="range"] {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  accent-color: var(--color-primary);
+}
 .admin-photo-controls { padding: var(--space-2) var(--space-3); border-top: 1px solid var(--color-divider); font-size: var(--text-caption); }
 
 .admin-preview .detail-title { gap: var(--space-2) var(--space-4); margin-block: var(--space-2); }

@@ -1,11 +1,13 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
 import { adminError, getAdminCategories, saveAdminPlace, type AdminPlace, type PlaceStatus } from './admin-api'
-import type { Photo, ScoreDimension } from './api'
+import { CoverFraming } from './admin-cover-framing'
+import { VisitDateField } from './admin-visit-date'
+import type { FocalPoint, Photo, ScoreDimension } from './api'
 import { PhotoFrame, TadimetreScore } from './components'
 import { Link, navigate } from './navigation'
 import { useRequest } from './pages'
 
-type GalleryEntry = { photo: Photo } | { file: File; id: number }
+type GalleryEntry = ({ photo: Photo } | { file: File; id: number }) & { focalPoint?: FocalPoint | null }
 const scores = Array.from({ length: 9 }, (_, index) => 1 + index * 0.5)
 const scoreFields = [
   ['taste_score', 'Lezzet', 'Yemek ve içecek kalitesi'],
@@ -20,14 +22,26 @@ const megabyte = 1024 ** 2
 const supportedTypes = ['image/jpeg', 'image/png', 'image/webp']
 const scoreLabel = (score: number) => `${score.toFixed(1).replace('.', ',')} / 5`
 
-function LocalPhoto({ file }: { file: File }) {
+function GalleryPhoto({ entry, cover, disabled, onChange }: {
+  entry: GalleryEntry
+  cover: boolean
+  disabled: boolean
+  onChange: (point: FocalPoint | null) => void
+}) {
+  const file = 'file' in entry ? entry.file : undefined
   const [url, setUrl] = useState<string>()
   useEffect(() => {
+    if (!file) return
     const objectUrl = URL.createObjectURL(file)
     setUrl(objectUrl)
     return () => URL.revokeObjectURL(objectUrl)
   }, [file])
-  return <PhotoFrame photo={{ id: 0, url: url ?? null, caption: null }} />
+  const photo: Photo = 'photo' in entry ? entry.photo : { id: 0, url: url ?? null, caption: null }
+  const point = entry.focalPoint === undefined ? photo.focal_point : entry.focalPoint
+  if (cover && photo.url) {
+    return <CoverFraming url={photo.url} focalPoint={point} disabled={disabled} onChange={onChange} />
+  }
+  return <PhotoFrame photo={photo} />
 }
 
 export function AdminEditor({ place }: { place?: AdminPlace }) {
@@ -116,10 +130,11 @@ export function AdminEditor({ place }: { place?: AdminPlace }) {
     }
     const files: File[] = []
     const photos = gallery.map((entry) => {
-      if ('photo' in entry) return { photo_id: entry.photo.id }
+      const framing = { focal_point: entry.focalPoint }
+      if ('photo' in entry) return { photo_id: entry.photo.id, ...framing }
       const upload_index = files.length
       files.push(entry.file)
-      return { upload_index }
+      return { upload_index, ...framing }
     })
     setBusy(true)
     setError('')
@@ -182,7 +197,7 @@ export function AdminEditor({ place }: { place?: AdminPlace }) {
               </label>
             )}
           </div>
-          <label>Son ziyaret tarihi<input name="last_visit_date" type="date" defaultValue={place?.last_visit_date ?? ''} required /></label>
+          <VisitDateField initial={place?.last_visit_date} />
 
           <div className="admin-field">
             <label htmlFor="admin-publication">Yayın durumu</label>
@@ -235,7 +250,9 @@ export function AdminEditor({ place }: { place?: AdminPlace }) {
           {gallery.length > 0 && <ol className="admin-gallery">
             {gallery.map((entry, index) => (
               <li key={'photo' in entry ? `photo-${entry.photo.id}` : `file-${entry.id}`} data-cover={index === coverIndex || undefined}>
-                {'photo' in entry ? <PhotoFrame photo={entry.photo} /> : <LocalPhoto file={entry.file} />}
+                <GalleryPhoto entry={entry} cover={index === coverIndex} disabled={busy}
+                  onChange={(focalPoint) => setGallery((current) =>
+                    current.map((item, position) => position === index ? { ...item, focalPoint } : item))} />
                 <div className="admin-photo-controls">
                   {index === coverIndex
                     ? <span className="admin-photo-cover-label">Kapak fotoğrafı</span>
