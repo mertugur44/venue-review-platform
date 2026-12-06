@@ -529,6 +529,66 @@ def test_hosted_finds_and_compares_structured_candidates(
             assert not requests
 
 
+@pytest.mark.parametrize(("message", "category", "count"), [
+    ("Pizza yemek istiyorum", "Pizza", 2),
+    ("Pizza yemek istiyorum", "Pizza", 1),
+    ("Pizza", "Pizza", 4),
+    ("Burger istiyorum", "Hamburger", 2),
+    ("Kahve içmek istiyorum", "Cafe", 2),
+])
+def test_hosted_category_browse_uses_public_catalogue_without_inference(
+    db_api, postgres_connection, monkeypatch, hosted_env, message, category, count,
+):
+    requests = []
+
+    def post(*args, **kwargs):
+        requests.append(args[1])
+        return {"data": [{"index": 0, "embedding": [1, 0, 0]}]}
+
+    monkeypatch.setattr(JsonEndpoint, "post", post)
+    with Session(postgres_connection, join_transaction_mode="create_savepoint", expire_on_commit=False) as db:
+        venues = [
+            add_place(db, name=f"Matching {i}", category=category, short_review=None)
+            for i in range(count)
+        ]
+        add_place(db, category=category, status="draft", overall_rating=5)
+        add_place(db, category="Pide", overall_rating=5)
+        db.commit()
+        response = db_api("POST", "/api/v1/assistant/chat", json={"message": message})
+        assert response.status_code == 200, response.text
+        reply = response.json()
+        assert reply["status"] == "retrieval_only"
+        assert [item["venue_id"] for item in reply["sources"]] == [venue.id for venue in venues[:3]]
+        assert [item["value"] for item in reply["applied_filters"]] == [category]
+        assert all(item["source_type"] == "venue_metadata" for item in reply["sources"])
+        assert "diğer özellikleri doğrulayamadım" not in reply["answer"] and not requests
+        assert ("birkaç" if count > 1 else " bir ") in reply["answer"]
+
+
+def test_hosted_category_with_subjective_constraint_keeps_semantic_retrieval(
+    db_api, postgres_connection, monkeypatch, hosted_env,
+):
+    embedded = []
+
+    def post(self, path, body, **kwargs):
+        assert path == "/embeddings"
+        embedded.extend(body["input"])
+        return {"data": [{"index": 0, "embedding": [1, 0, 0]}]}
+
+    monkeypatch.setattr(JsonEndpoint, "post", post)
+    with Session(postgres_connection, join_transaction_mode="create_savepoint", expire_on_commit=False) as db:
+        venue = add_place(db, category="Pizza", short_review=None)
+        add_place(db, category="Pizza", short_review=None)
+        db.commit()
+        response = db_api("POST", "/api/v1/assistant/chat", json={"message": "Sakin bir pizza yeri istiyorum"})
+        assert response.status_code == 200, response.text
+        reply = response.json()
+        assert reply["status"] == "retrieval_only"
+        assert [item["venue_id"] for item in reply["sources"]] == [venue.id]
+        assert "diğer özellikleri doğrulayamadım" in reply["answer"]
+        assert len(embedded) == 1 and "sakin" in embedded[0].lower()
+
+
 def test_production_indexing_and_chat_use_shared_grounding(db_api, postgres_connection, monkeypatch, hosted_env):
     requests = []
     scenario = "valid"

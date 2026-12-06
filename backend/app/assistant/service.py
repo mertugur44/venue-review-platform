@@ -211,7 +211,7 @@ def _recommendation_answer(context: SearchContext, count: int, *, partial: bool 
     return f"Senin için {description}{quantity} {noun} buldum{ending}"
 
 
-def _metadata_reply(db: Session, context: SearchContext) -> ChatResult | None:
+def _metadata_reply(db: Session, context: SearchContext, *, browse_categories: bool = False) -> ChatResult | None:
     if not any((
         context.category, context.district, context.min_rating, context.score_filters,
     )):
@@ -221,7 +221,7 @@ def _metadata_reply(db: Session, context: SearchContext) -> ChatResult | None:
         "exact_scores": sorted(context.exact_scores) or None,
     }
     grouped = context.confirmed_scores and not (context.category or context.query or context.place_ids)
-    limit = 1 if context.query or context.bare_category else MAX_SOURCES
+    limit = 1 if context.query or (context.bare_category and not browse_categories) else MAX_SOURCES
     matches = metadata_place_sources(db, **context.scope, limit=limit, group_by_category=grouped)
     if not matches:
         return None
@@ -351,13 +351,14 @@ def respond(
                 comparison.district, comparison.category, comparison.score_filters, comparison.min_rating,
             )):
                 return _compare_places(db, request.message, comparison, comparison_settings, count)
-    context = resolve_context(db, request)
+    browse_categories = os.getenv("RAG_MODE", "local").strip() == "production"
+    context = resolve_context(db, request, browse_categories=browse_categories)
     if context.clarification:
         return NoEvidence(status="insufficient_evidence", answer=context.clarification, applied_filters=[])
     if not _has_candidates(db, context):
         return _no_matching(context)
     if (context.score_filters or context.bare_category) and not context.query:
-        return _metadata_reply(db, context) or _no_matching(context)
+        return _metadata_reply(db, context, browse_categories=browse_categories) or _no_matching(context)
     if context.query:
         # Release the catalogue read transaction before loading a model or running inference.
         db.rollback()
