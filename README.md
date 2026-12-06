@@ -35,6 +35,8 @@ docker compose --project-name tadimetre-production --env-file .env.production -f
 
 Bu komut için Compose 2.24.4 veya üstü gerekir. `.env.example` dosyasından başlayıp `.env.production` dosyasında veritabanı ve hosted ayarlarını tamamlayın. Bu dosyayı Git’e eklemeyin. Komut ayrı bir Compose projesi ve veritabanı birimi kullanır. Aynı makinede çalıştırırken yerel ortamı durdurun veya farklı portlar ayırın. İndeksleyici, etkin model kimliğine göre embeddingleri yeniden oluşturur. Model değişiminden sonra önerileri açmadan önce ilk backfill’in tamamlandığını kontrol edin.
 
+Render’da Docker Command alanını boş bırakın. Production imajının varsayılan komutu önce `python -m alembic upgrade head` çalıştırır. Migration başarısız olursa Uvicorn başlamaz. Compose aynı migration’ı ayrı `migrate` servisiyle uygular ve backend’i başarıdan sonra başlatır.
+
 | Değişken | Kullanımı |
 | --- | --- |
 | `RAG_MODE` | `local` veya `production`. |
