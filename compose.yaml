@@ -27,6 +27,11 @@ x-embedding-cache: &embedding_cache
     create_host_path: false
 
 services:
+  redis:
+    image: redis:7.4-alpine
+    profiles: [redis]
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+
   db:
     image: pgvector/pgvector:0.8.7-pg17-bookworm
     environment: *local_postgres
@@ -55,6 +60,12 @@ services:
     <<: *backend_image
     environment:
       <<: [*local_database_client, *embedding_environment]
+      REDIS_URL: ${REDIS_URL:-}
+      FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-127.0.0.1,::1}
+      RAG_ASSISTANT_RATE_LIMIT_REQUESTS: ${RAG_ASSISTANT_RATE_LIMIT_REQUESTS:-}
+      RAG_ASSISTANT_RATE_LIMIT_WINDOW_SECONDS: ${RAG_ASSISTANT_RATE_LIMIT_WINDOW_SECONDS:-}
+      RAG_ASSISTANT_GLOBAL_RATE_LIMIT_REQUESTS: ${RAG_ASSISTANT_GLOBAL_RATE_LIMIT_REQUESTS:-}
+      RAG_ASSISTANT_GLOBAL_RATE_LIMIT_WINDOW_SECONDS: ${RAG_ASSISTANT_GLOBAL_RATE_LIMIT_WINDOW_SECONDS:-}
       ADMIN_API_TOKEN: ${ADMIN_API_TOKEN:-}
       ADMIN_USERNAME: ${ADMIN_USERNAME:-}
       ADMIN_PASSWORD_HASH: ${ADMIN_PASSWORD_HASH:-}

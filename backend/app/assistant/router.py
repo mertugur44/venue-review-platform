@@ -1,10 +1,5 @@
 import logging
-import os
-from collections import deque
 from collections.abc import Mapping
-from ipaddress import ip_address
-from threading import Lock
-from time import monotonic
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Request, Response
@@ -13,28 +8,22 @@ from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 
 from app.assistant.context import InvalidFilter
 from app.assistant.preferences import InvalidScoreFilter
+from app.assistant.rate_limit import enforce_rate_limit
 from app.assistant.schemas import ChatError, ChatErrorResponse, ChatRequest, ChatResult
 from app.assistant.service import AssistantUnavailable, respond
 from app.db import get_db
 from app.rag.embeddings import EmbeddingLoader
 from app.rag.factory import get_embedding_loader, get_generation_loader
 from app.rag.providers.llm.interface import GenerationLoader
-from app.runtime import production_mode
 
 
 logger = logging.getLogger(__name__)
 MAX_BODY_BYTES = 16 * 1024
-DEFAULT_CLIENT_REQUESTS = 10
-DEFAULT_CLIENT_WINDOW = 60
-DEFAULT_GLOBAL_REQUESTS = 120
-DEFAULT_GLOBAL_WINDOW = 24 * 60 * 60
-rate_lock = Lock()
-client_requests: dict[str, deque[float]] = {}
-global_requests: deque[float] = deque()
 ERRORS = {
     413: ("payload_too_large", "Mesajı veya konuşma geçmişini kısaltıp tekrar dene."),
     415: ("unsupported_media_type", "İstek JSON biçiminde gönderilmeli."),
@@ -43,72 +32,6 @@ ERRORS = {
     503: ("assistant_unavailable", "Mekan Asistanı şu anda kullanılamıyor. Biraz sonra tekrar deneyebilirsin."),
     500: ("internal_error", "Mekan Asistanı isteği işleyemedi."),
 }
-
-
-def _positive_int(name: str, default: int, maximum: int) -> int:
-    digits = os.getenv(name, "").strip().lstrip("0")
-    if len(digits) <= len(str(maximum)) and digits.isascii() and digits.isdecimal():
-        value = int(digits)
-        if value <= maximum:
-            return value
-    return default
-
-
-def _trim(bucket: deque[float], now: float, window: int) -> None:
-    while bucket and now - bucket[0] >= window:
-        bucket.popleft()
-
-
-def _client_key(request: Request) -> str:
-    forwarded = request.headers.get("x-forwarded-for", "")
-    if forwarded:
-        candidate = forwarded.rsplit(",", 1)[-1].strip()
-        try:
-            return str(ip_address(candidate))
-        except ValueError:
-            pass
-    return request.client.host if request.client is not None else "unknown"
-
-
-def enforce_rate_limit(request: Request) -> None:
-    if not production_mode():
-        return
-
-    client_limit = _positive_int("RAG_ASSISTANT_RATE_LIMIT_REQUESTS", DEFAULT_CLIENT_REQUESTS, 10_000)
-    client_window = _positive_int("RAG_ASSISTANT_RATE_LIMIT_WINDOW_SECONDS", DEFAULT_CLIENT_WINDOW, 86_400)
-    global_limit = _positive_int("RAG_ASSISTANT_GLOBAL_RATE_LIMIT_REQUESTS", DEFAULT_GLOBAL_REQUESTS, 100_000)
-    global_window = _positive_int("RAG_ASSISTANT_GLOBAL_RATE_LIMIT_WINDOW_SECONDS", DEFAULT_GLOBAL_WINDOW, 86_400)
-    now = monotonic()
-    key = _client_key(request)
-
-    with rate_lock:
-        bucket = client_requests.get(key)
-        if bucket is not None:
-            _trim(bucket, now, client_window)
-        _trim(global_requests, now, global_window)
-
-        retry_after = 0
-        if bucket and len(bucket) >= client_limit:
-            retry_after = max(retry_after, int(client_window - (now - bucket[0])) + 1)
-        if len(global_requests) >= global_limit:
-            retry_after = max(retry_after, int(global_window - (now - global_requests[0])) + 1)
-        if retry_after:
-            raise HTTPException(
-                status_code=429,
-                detail="Assistant rate limit exceeded",
-                headers={"Retry-After": str(retry_after)},
-            )
-
-        if bucket is None:
-            bucket = client_requests[key] = deque()
-        bucket.append(now)
-        global_requests.append(now)
-
-        if len(client_requests) > 4096:
-            for stale_key, stale_bucket in list(client_requests.items()):
-                _trim(stale_bucket, now, client_window)
-                if not stale_bucket:
-                    del client_requests[stale_key]
 
 
 def _error(
@@ -146,7 +69,7 @@ class AssistantRoute(APIRoute):
                 digits = declared.lstrip("0")
                 if len(digits) > 5 or int(digits or "0") > MAX_BODY_BYTES:
                     raise HTTPException(413)
-                enforce_rate_limit(request)
+                await run_in_threadpool(enforce_rate_limit, request)
                 response = await handler(Request(request.scope, receive=limited_receive))
             except RequestValidationError:
                 response = _error(422)

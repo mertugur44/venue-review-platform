@@ -49,6 +49,16 @@ Render’da Docker Command alanını boş bırakın. Production imajının varsa
 
 Base URL örneği `https://provider.example/v1`. Adaptörler bu öneke `/embeddings` veya `/chat/completions` ekler. Hosted modda indekslenen yorum parçaları ve semantik sorgular embedding sağlayıcısına, kullanıcı sorusu ve doğrulanmış kaynak parçaları LLM sağlayıcısına gönderilebilir. API anahtarlarını yalnız backend ve indeksleyiciye sağlayın.
 
+### Mekan Asistanı istek sınırı
+
+Production’da her backend örneğine aynı `REDIS_URL` değerini verin. Render Key Value ve Redis uyumlu sağlayıcıların `redis://` veya `rediss://` adresleri kullanılabilir. Varsayılan sınırlar istemci başına 60 saniyede 10, tüm istemciler için 24 saatte 1.000 istektir. `.env.example` içindeki `RAG_ASSISTANT_*RATE_LIMIT*` değişkenleri bu sınırları ve pencereleri ayarlar. Redis penceresi ilk kabul edilen istekle başlar. Sınır aşılırsa chat HTTP 429 ve `Retry-After` döner.
+
+Chat, Uvicorn’un belirlediği istemci IP’sini kullanır. IPv6 adresleri /64 ağına göre gruplanır. Proxy arkasında `FORWARDED_ALLOW_IPS` yalnız doğrulanmış proxy IP veya CIDR aralıklarını içermeli. Joker değeri kullanmayın. Güvenilir proxy ayarı yoksa aynı ingress bağlantısından gelen istemciler kotayı paylaşabilir.
+
+Redis yapılandırılmış fakat erişilemiyorsa yalnız chat geçici olarak HTTP 503 ve `Retry-After` döndürür. Böylece istekler ücretli AI sağlayıcısına ulaşmaz. Production’da `REDIS_URL` boşsa önceki süreç içi sınırlar uygulanır. Bu durumda her backend örneğinin kotası ayrıdır.
+
+Yerelde mevcut Compose komutu çalışmaya devam eder. Redis’i denemek için `.env` içinde `REDIS_URL=redis://redis:6379/0` ayarlayıp `docker compose --profile redis up -d --build` çalıştırın. Redis portu host’a açılmaz.
+
 ### Backend çalışma modu
 
 Normal kullanımda backend hot reload kapalıdır.
