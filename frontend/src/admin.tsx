@@ -120,7 +120,7 @@ function AdminPlaceCard({ place, deleting, onDelete }: {
   const placePath = `${placesPath}/${place.id}`
   return (
     <article className="admin-place-card" aria-labelledby={titleId}>
-      <PhotoFrame photo={place.photos[0]} framed />
+      <PhotoFrame photo={place.photos[0]} />
       <div className="admin-place-info">
         <div className="admin-place-meta">
           <p className="category">{place.category}</p>
