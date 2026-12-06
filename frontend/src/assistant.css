@@ -213,15 +213,23 @@
   overflow-wrap: anywhere;
 }
 
-.assistant-comparison thead th {
-  background: var(--color-primary-soft);
-  vertical-align: middle;
-}
+.assistant-comparison thead th { vertical-align: middle; }
 
 .assistant-comparison th:first-child {
   width: 30%;
   text-align: start;
+  background: var(--color-canvas);
 }
+
+.assistant-comparison tr > * + * { border-inline-start: 1px solid var(--color-divider); }
+
+.assistant-comparison[data-highlighted-column="2"] tr > :nth-child(2),
+.assistant-comparison[data-highlighted-column="3"] tr > :nth-child(3) {
+  background: var(--tadimetre-yellow-soft);
+}
+
+.assistant-comparison tbody tr:last-child th:first-child { border-end-start-radius: var(--radius-control); }
+.assistant-comparison tbody tr:last-child td:last-child { border-end-end-radius: var(--radius-control); }
 
 .assistant-comparison thead th:first-child { border-start-start-radius: var(--radius-control); }
 .assistant-comparison thead th:last-child { border-start-end-radius: var(--radius-control); }
