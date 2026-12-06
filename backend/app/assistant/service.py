@@ -13,7 +13,9 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from app.assistant.context import SearchContext, comparison_names, resolve_context, resolve_public_comparison
+from app.assistant.context import (
+    SearchContext, comparison_names, resolve_context, resolve_public_comparison, structured_comparison,
+)
 from app.assistant.generation import generate_plan, render_answer
 from app.assistant.preferences import LABELS
 from app.assistant.schemas import (
@@ -292,15 +294,24 @@ def _comparison_answer(evidence: Sequence[PlaceEvidence], *, include_notes: bool
     return "\n".join(lines)
 
 
-def _compare_named_places(
-    db: Session, question: str, ids: list[int], settings: GenerationSettings,
+def _compare_places(
+    db: Session, question: str, context: SearchContext, settings: GenerationSettings, count: int,
 ) -> ChatResult:
-    context = SearchContext("", None, None, ids)
-    if not ids:
+    if context.place_ids == []:
         return _no_matching(context)
-    metadata = metadata_place_sources(db, **context.scope, limit=MAX_SOURCES, include_scores=SCORE_DIMENSIONS)
-    if len(metadata) != len(ids):
-        return _no_matching(context)
+    metadata = metadata_place_sources(db, **context.scope, limit=count, include_scores=SCORE_DIMENSIONS)
+    if len(metadata) < count:
+        if context.place_ids is not None or not metadata:
+            return _no_matching(context)
+        return NoEvidence(
+            status="insufficient_evidence", answer="Bu ölçütlerle karşılaştırma için yeterli mekan bulamadım.",
+            applied_filters=context.applied_filters, score_filters=context.score_filters or None,
+            exact_scores=sorted(context.exact_scores) or None,
+        )
+    ids = [item.place_id for item in metadata]
+    if context.place_ids:
+        ids.sort(key=context.place_ids.index)
+    context = replace(context, place_ids=ids)
     reviews = live_place_sources(
         db, **context.scope, limit=MAX_SOURCES, max_content_length=MAX_SNIPPET_LENGTH, allow_review_prefix=True,
     )
@@ -318,7 +329,8 @@ def _compare_named_places(
     return Retrieved(
         status="success" if generated else "retrieval_only",
         answer=_comparison_answer(evidence, include_notes=generated),
-        sources=_source_cards(db, evidence), applied_filters=[],
+        sources=_source_cards(db, evidence), applied_filters=context.applied_filters,
+        score_filters=context.score_filters or None, exact_scores=sorted(context.exact_scores) or None,
     )
 
 
@@ -326,11 +338,18 @@ def respond(
     db: Session, request: ChatRequest, loader: EmbeddingLoader, generation_loader: GenerationLoader,
 ) -> ChatResult:
     names = comparison_names(request.message)
-    comparison_settings = _load_generation(generation_loader) if names else None
+    workflow = structured_comparison(request.message)
+    comparison_settings = _load_generation(generation_loader) if names or workflow else None
     if comparison_settings is not None and isinstance(comparison_settings.provider, NativeToolProvider):
-        ids = resolve_public_comparison(db, names)
-        if ids is not None:
-            return _compare_named_places(db, request.message, ids, comparison_settings)
+        if names and (ids := resolve_public_comparison(db, names)) is not None:
+            return _compare_places(db, request.message, SearchContext("", None, None, ids), comparison_settings, len(ids))
+        if workflow:
+            criteria, count = workflow
+            comparison = resolve_context(db, request.model_copy(update={"message": criteria}))
+            if not (comparison.query or comparison.clarification) and any((
+                comparison.district, comparison.category, comparison.score_filters, comparison.min_rating,
+            )):
+                return _compare_places(db, request.message, comparison, comparison_settings, count)
     context = resolve_context(db, request)
     if context.clarification:
         return NoEvidence(status="insufficient_evidence", answer=context.clarification, applied_filters=[])
@@ -348,7 +367,7 @@ def respond(
         )
     plan = None
     if evidence:
-        settings = comparison_settings if names else _load_generation(generation_loader)
+        settings = comparison_settings if names or workflow else _load_generation(generation_loader)
         if settings is not None:
             # Do not hold the retrieval transaction open during generation.
             db.rollback()

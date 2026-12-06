@@ -171,7 +171,7 @@ Inference sırasında veri değişebileceğinden yanıtı biçimlendirmeden önc
 
 ### Hosted model araçları
 
-`RAG_MODE=production` içinde Cloudflare Workers AI Chat Completions, doğrulanmış kanıtla başlayan generation aşamasında `tool_choice=auto` kullanır. Model her turda en fazla bir işlev seçer. Backend çağrı kimliğini ve Pydantic argümanlarını doğrular, sonucu aynı kimlikle `tool` mesajı olarak geri verir. En fazla iki çağrıdan sonra araç sunmadan mevcut JSON cevap planını ister. Bu turlar tek generation zaman bütçesini paylaşır.
+`RAG_MODE=production` içinde Cloudflare Workers AI Chat Completions, doğrulanmış kanıtla başlayan generation aşamasında `tool_choice=auto` kullanır. Model her turda en fazla bir işlev seçer. Backend çağrı kimliğini ve Pydantic argümanlarını doğrular, sonucu aynı kimlikle `tool` mesajı olarak geri verir. Model bir JSON cevap planı döndürdüğünde araç döngüsü biter. En fazla üç araç çağrısından sonra backend yalnızca mevcut JSON cevap planını ister. Aynı çağrı kimliği veya eşdeğer argümanlarla tekrarlanan araç çağrısı fallback'e gider. Bu turlar tek generation zaman bütçesini paylaşır.
 
 | Araç | Sonuç |
 | --- | --- |
@@ -180,7 +180,7 @@ Inference sırasında veri değişebileceğinden yanıtı biçimlendirmeden önc
 | `get_review_evidence` | Ortak retrieval’ın aday için seçip doğruladığı yorum alıntısı. |
 | `compare_places` | İki veya üç doğrulanmış aday için aynı kamusal alanlar ve yorum alıntıları. |
 
-Araçlar yalnızca o isteğin retrieval sonucuna erişir. Doğrudan SQL, yeni arama kapsamı, harici ağ, admin verisi veya yazma yetkisi yoktur. Hatalı veya kapsam dışı çağrı generation fallback'ine gider. Son planın mekan kimlikleri ve canlı kaynaklar mevcut grounding kurallarıyla doğrulanır. Kanıt yoksa veya istek mevcut yapılandırılmış yanıt dalında sonuçlanırsa model çalıştırılmaz. `RAG_MODE=local` llama.cpp ile mevcut tek plan çağrısını kullanır. Public HTTP sözleşmesi iki mod için aynıdır.
+Araçlar yalnızca o isteğin retrieval sonucuna erişir. Doğrudan SQL, yeni arama kapsamı, harici ağ, admin verisi veya yazma yetkisi yoktur. Hatalı veya kapsam dışı çağrı generation fallback'ine gider. Son planın mekan kimlikleri ve canlı kaynaklar mevcut grounding kurallarıyla doğrulanır. Açık bul ve karşılaştır isteklerinde mevcut SQL filtreleri doğrulanmış adayları iki veya üç mekanla sınırlar. Kanıt yoksa veya istek mevcut yapılandırılmış yanıt dalında sonuçlanırsa model çalıştırılmaz. `RAG_MODE=local` llama.cpp ile mevcut tek plan çağrısını kullanır. Public HTTP sözleşmesi iki mod için aynıdır.
 
 ## 5. Pydantic model taslağı
 
