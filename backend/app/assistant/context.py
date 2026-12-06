@@ -25,6 +25,9 @@ RECOMMENDATION_REASON = re.compile(
 NAMED_COMPARISON = re.compile(
     r"(?:peki\s+)?(.+?)\s+karşılaştır(?:ır mısın|abilir misin)?"
 )
+FIND_AND_COMPARE = re.compile(
+    r"(.*?)\b(iki|üç|2|3)\s+(.+?)\s+bul(?:up| ve)\s+karşılaştır(?:ır mısın|abilir misin)?"
+)
 ACCUSATIVE_SUFFIX = re.compile(r"'[ıiuü]$")
 
 MIN_RATING = re.compile(r"\ben az\s+([1-5](?:[.,]\d)?)\s+puan\b")
@@ -106,6 +109,13 @@ def _pending_preference(db: Session, history: list[HistoryTurn]) -> SearchContex
         return None
     candidates = db.scalars(select(Place.id).where(*public_fields, *place_filter_conditions(**prior.scope)).limit(2))
     return prior if len(candidates.all()) == 2 else None
+
+
+def structured_comparison(message: str) -> tuple[str, int] | None:
+    match = FIND_AND_COMPARE.fullmatch(_fold(message.rstrip(" .?!")))
+    if match:
+        return (match[1] + match[3]).strip(), (2 if match[2] in ("iki", "2") else 3)
+    return None
 
 
 def comparison_names(message: str) -> list[str]:
