@@ -200,20 +200,25 @@
 .admin-gallery li[data-cover] { border-color: var(--color-primary); }
 .admin-gallery li:only-child { width: 100%; max-width: 24rem; }
 .admin-gallery .photo-frame {
-  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
-  aspect-ratio: var(--ratio-cover);
+  aspect-ratio: auto;
   border-radius: calc(var(--radius-media) - 1px) calc(var(--radius-media) - 1px) 0 0;
 }
 
-.admin-gallery .photo-frame img { object-fit: contain; }
+.admin-gallery .photo-frame img {
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: min(58svh, 28rem);
+  object-fit: contain;
+}
+.admin-visit-date { align-content: start; }
 .admin-visit-parts {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr)) minmax(0, 1.25fr);
   gap: var(--space-2);
 }
 .admin-cover-trigger { position: relative; }
-.admin-gallery .admin-cover-trigger img,
-.admin-gallery .admin-cover-crop img { object-fit: cover; }
+
 .admin-cover-open {
   position: absolute;
   inset: 0;
@@ -235,7 +240,7 @@
   font-weight: 650;
 }
 .admin-cover-dialog {
-  width: min(32rem, calc(100% - 2rem));
+  width: min(54rem, calc(100% - 2rem));
   max-height: calc(100dvh - 2rem);
   padding: var(--space-4);
   border: 1px solid var(--color-divider);
@@ -247,18 +252,29 @@
 .admin-cover-dialog[open] { display: grid; gap: var(--space-3); }
 .admin-cover-dialog::backdrop { background: rgb(0 0 0 / .5); }
 .admin-cover-dialog h3 { font: 700 var(--text-card) / var(--leading-tight) var(--font-ui); }
-.admin-gallery .admin-cover-crop {
-  width: min(100%, 66svh);
-  justify-self: center;
+.admin-cover-stage {
+  position: relative;
+  display: grid;
+  place-items: center;
+  height: clamp(12rem, 52dvh, 32rem);
+  overflow: hidden;
   border-radius: var(--radius-control);
-}
-.admin-cover-crop img {
+  background: var(--color-text);
+  color: var(--color-surface);
   cursor: grab;
   touch-action: none;
   user-select: none;
 }
-.admin-cover-crop img:active { cursor: grabbing; }
-.admin-cover-crop img:focus-visible { outline-offset: -3px; }
+.admin-cover-stage:active { cursor: grabbing; }
+.admin-cover-stage img { position: absolute; pointer-events: none; }
+.admin-crop-guide {
+  position: absolute;
+  inset: 50% auto auto 50%;
+  transform: translate(-50%, -50%);
+  outline: 2px solid var(--color-surface);
+  box-shadow: 0 0 0 150vmax rgb(0 0 0 / .55);
+  pointer-events: none;
+}
 .admin-cover-actions, .admin-cover-zoom {
   display: flex;
   align-items: center;

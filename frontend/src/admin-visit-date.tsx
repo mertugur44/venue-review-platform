@@ -20,7 +20,7 @@ export function VisitDateField({ initial }: { initial?: string | null }) {
   }, [day, month, year])
 
   return (
-    <div className="admin-field" role="group" aria-labelledby="visit-date-label" aria-describedby="visit-date-help">
+    <div className="admin-field admin-visit-date" role="group" aria-labelledby="visit-date-label">
       <span id="visit-date-label">Son ziyaret tarihi</span>
       <div className="admin-visit-parts">
         <label htmlFor="visit-day">Gün
@@ -42,7 +42,6 @@ export function VisitDateField({ initial }: { initial?: string | null }) {
             onChange={(event) => setParts([event.currentTarget.value, month, day])} />
         </label>
       </div>
-      <p id="visit-date-help" className="admin-help">Yıl zorunlu. Gün girerseniz ayı da girin.</p>
       <input type="hidden" name="last_visit_date" value={value} />
     </div>
   )
