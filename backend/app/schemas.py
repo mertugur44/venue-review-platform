@@ -13,6 +13,7 @@ from pydantic import (
     StringConstraints,
     WithJsonSchema,
     field_validator,
+    model_serializer,
     with_config,
 )
 
@@ -75,6 +76,14 @@ class FocalPoint(BaseModel):
 
     x: Annotated[int, Field(strict=True, ge=0, le=100)]
     y: Annotated[int, Field(strict=True, ge=0, le=100)]
+    zoom: Annotated[int, Field(strict=True, ge=100, le=200)] | None = None
+
+    @model_serializer(mode="wrap")
+    def omit_default_zoom(self, serialize):
+        data = serialize(self)
+        if self.zoom is None:
+            data.pop("zoom", None)
+        return data
 
 
 class GalleryPhotoInput(BaseModel):

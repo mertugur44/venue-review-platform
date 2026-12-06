@@ -208,6 +208,7 @@ def apply_gallery(
             if photo.focal_point != (point.model_dump() if point is not None else None):
                 photo.focal_x = point.x if point is not None else None
                 photo.focal_y = point.y if point is not None else None
+                photo.focal_zoom = point.zoom if point is not None else None
                 framing_changed = True
 
     if len(kept) == len(items) and kept == list(previous):
@@ -225,6 +226,7 @@ def apply_gallery(
             photo = Photo(storage_key=key)
         if not isinstance(item, ExistingPhotoInput) and item.focal_point is not None:
             photo.focal_x, photo.focal_y = item.focal_point.x, item.focal_point.y
+            photo.focal_zoom = item.focal_point.zoom
         photo.position = position
         gallery.append(photo)
     place.photos = gallery
