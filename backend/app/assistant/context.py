@@ -113,9 +113,12 @@ def _pending_preference(db: Session, history: list[HistoryTurn]) -> SearchContex
 
 def structured_comparison(message: str) -> tuple[str, int] | None:
     match = FIND_AND_COMPARE.fullmatch(_fold(message.rstrip(" .?!")))
-    if match:
-        return (match[1] + match[3]).strip(), (2 if match[2] in ("iki", "2") else 3)
-    return None
+    if not match:
+        return None
+    # A dining-intent phrase before the count does not supply a venue attribute.
+    prefix = re.sub(r"\byemek\s+istiyorum(?=\s*(?:[,;.!?]|$))", "", match[1])
+    criteria = f"{prefix.strip(' ,;.!?')} {match[3]}".strip()
+    return criteria, (2 if match[2] in ("iki", "2") else 3)
 
 
 def comparison_names(message: str) -> list[str]:

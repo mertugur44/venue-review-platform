@@ -20,7 +20,7 @@ from app.rag.providers.http import JsonEndpoint
 from app.rag.providers.llm.hosted import HostedLLMProvider
 from app.rag.providers.llm.interface import ToolCall
 from app.rag.repository import PlaceEvidence
-from test_semantic_search import add_place
+from test_semantic_search import add_place, add_review
 
 
 @pytest.fixture
@@ -456,7 +456,10 @@ def test_hosted_named_comparison_resolves_only_public_venues(
 
 
 @pytest.mark.parametrize("second_eligible", [True, False])
-def test_hosted_finds_and_compares_structured_candidates(db_api, postgres_connection, monkeypatch, hosted_env, second_eligible):
+@pytest.mark.parametrize("plain_category", [True, False])
+def test_hosted_finds_and_compares_structured_candidates(
+    db_api, postgres_connection, monkeypatch, hosted_env, second_eligible, plain_category,
+):
     requests = []
     with Session(postgres_connection, join_transaction_mode="create_savepoint", expire_on_commit=False) as db:
         def pizza(name, *, price=3, district="Kadıköy", status="published"):
@@ -466,10 +469,17 @@ def test_hosted_finds_and_compares_structured_candidates(db_api, postgres_connec
                 overall_rating=4 if price == 3 else 3.5,
             )
 
-        first = pizza("Birinci Pizza")
-        second = pizza("İkinci Pizza", price=3 if second_eligible else 2)
-        pizza("Yanlış ilçe", district="Üsküdar")
+        first = pizza("Bronzo Pizza")
+        if plain_category:
+            second = pizza("Pizza Krema", price=2, district="Üsküdar",
+                           status="published" if second_eligible else "draft")
+        else:
+            second = pizza("Pizza Krema", price=3 if second_eligible else 2)
+            pizza("Yanlış ilçe", district="Üsküdar")
         pizza("Taslak", status="draft")
+        add_place(db, name="Başka kategori", category="Cafe", overall_rating=5)
+        add_review(db, first, "Taze hamur.")
+        add_review(db, first, "Taze hamur.")
         db.commit()
 
         def post(self, path, body, **kwargs):
@@ -498,17 +508,25 @@ def test_hosted_finds_and_compares_structured_candidates(db_api, postgres_connec
 
         monkeypatch.setattr(JsonEndpoint, "post", post)
         response = db_api("POST", "/api/v1/assistant/chat", json={
-            "message": "Kadıköy'de uygun fiyatlı iki pizza yeri bul ve karşılaştır.",
+            "message": (
+                "Pizza yemek istiyorum, 2 yer bul ve karşılaştır"
+                if plain_category else "Kadıköy'de uygun fiyatlı iki pizza yeri bul ve karşılaştır."
+            ),
         })
         assert response.status_code == 200, response.text
         reply = response.json()
+        if plain_category:
+            assert [(item["type"], item["value"]) for item in reply["applied_filters"]] == [("category", "Pizza")]
+            assert reply["score_filters"] is None
         if second_eligible:
             assert reply["status"] == "success"
             assert [source["venue_id"] for source in reply["sources"]] == [first.id, second.id]
             assert len(requests) == 4
         else:
-            assert reply["status"] == "insufficient_evidence"
-            assert not reply["sources"] and not requests
+            assert reply["status"] == "retrieval_only"
+            assert [source["venue_id"] for source in reply["sources"]] == [first.id]
+            assert "Karşılaştırma için yeterli" in reply["answer"]
+            assert not requests
 
 
 def test_production_indexing_and_chat_use_shared_grounding(db_api, postgres_connection, monkeypatch, hosted_env):
