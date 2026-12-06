@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
 import { adminError, getAdminCategories, saveAdminPlace, type AdminPlace, type PlaceStatus } from './admin-api'
-import { CoverFraming } from './admin-cover-framing'
+import { PhotoFraming } from './admin-cover-framing'
 import { VisitDateField } from './admin-visit-date'
 import type { FocalPoint, Photo, ScoreDimension } from './api'
 import { PhotoFrame, TadimetreScore } from './components'
@@ -22,9 +22,9 @@ const megabyte = 1024 ** 2
 const supportedTypes = ['image/jpeg', 'image/png', 'image/webp']
 const scoreLabel = (score: number) => `${score.toFixed(1).replace('.', ',')} / 5`
 
-function GalleryPhoto({ entry, cover, disabled, onChange }: {
+function GalleryPhoto({ entry, label, disabled, onChange }: {
   entry: GalleryEntry
-  cover: boolean
+  label: string
   disabled: boolean
   onChange: (point: FocalPoint | null) => void
 }) {
@@ -38,8 +38,8 @@ function GalleryPhoto({ entry, cover, disabled, onChange }: {
   }, [file])
   const photo: Photo = 'photo' in entry ? entry.photo : { id: 0, url: url ?? null, caption: null }
   const point = entry.focalPoint === undefined ? photo.focal_point : entry.focalPoint
-  if (cover && photo.url) {
-    return <CoverFraming photo={{ ...photo, focal_point: point }} disabled={disabled} onChange={onChange} />
+  if (photo.url) {
+    return <PhotoFraming photo={{ ...photo, focal_point: point }} label={label} disabled={disabled} onChange={onChange} />
   }
   return <PhotoFrame photo={photo} />
 }
@@ -250,7 +250,7 @@ export function AdminEditor({ place }: { place?: AdminPlace }) {
           {gallery.length > 0 && <ol className="admin-gallery">
             {gallery.map((entry, index) => (
               <li key={'photo' in entry ? `photo-${entry.photo.id}` : `file-${entry.id}`} data-cover={index === coverIndex || undefined}>
-                <GalleryPhoto entry={entry} cover={index === coverIndex} disabled={busy}
+                <GalleryPhoto entry={entry} label={index === coverIndex ? "Kapak fotoğrafı" : `Fotoğraf ${index + 1}`} disabled={busy}
                   onChange={(focalPoint) => setGallery((current) =>
                     current.map((item, position) => position === index ? { ...item, focalPoint } : item))} />
                 <div className="admin-photo-controls">

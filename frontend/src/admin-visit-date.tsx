@@ -1,58 +1,48 @@
-import { useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 
-type Precision = 'year' | 'month' | 'day'
-const monthFormat = new Intl.DateTimeFormat('tr-TR', { month: 'long', timeZone: 'UTC' })
-const months = Array.from({ length: 12 }, (_, index) => ({
-  value: String(index + 1).padStart(2, '0'),
-  label: monthFormat.format(new Date(Date.UTC(2020, index, 1))),
-}))
+const monthPattern = '0?[1-9]|1[0-2]'
 
 function daysInMonth(year: string, month: string) {
   const date = new Date(0)
-  date.setUTCFullYear(Number(year) || 2000, Number(month) || 1, 0)
+  date.setUTCFullYear(Number(year) || 2000, Number(month), 0)
   return date.getUTCDate()
 }
 
 export function VisitDateField({ initial }: { initial?: string | null }) {
-  const [precision, setPrecision] = useState<Precision>(
-    initial?.length === 4 ? 'year' : initial?.length === 7 ? 'month' : 'day',
-  )
   const [[year = '', month = '', day = ''], setParts] = useState(() => initial?.split('-') ?? [])
-  const dayCount = daysInMonth(year, month)
-  const value = precision === 'year' ? year : precision === 'month' ? [year, month].join('-') : [year, month, day].join('-')
+  const dayInput = useRef<HTMLInputElement>(null)
+  const value = [year, month && month.padStart(2, '0'), month && day && day.padStart(2, '0')]
+    .filter(Boolean).join('-')
+
+  useLayoutEffect(() => {
+    const invalidDay = day && month && Number(day) > daysInMonth(year, month)
+    dayInput.current?.setCustomValidity(invalidDay ? 'Bu ay için geçerli bir gün girin.' : '')
+  }, [day, month, year])
 
   return (
-    <div className="admin-field">
-      <label htmlFor="visit-precision">Son ziyaret tarihi</label>
-      <select id="visit-precision" value={precision} onChange={(event) => setPrecision(event.currentTarget.value as Precision)}>
-        <option value="year">Yalnız yıl</option>
-        <option value="month">Yıl ve ay</option>
-        <option value="day">Tam tarih</option>
-      </select>
+    <div className="admin-field" role="group" aria-labelledby="visit-date-label" aria-describedby="visit-date-help">
+      <span id="visit-date-label">Son ziyaret tarihi</span>
       <div className="admin-visit-parts">
-        <div className="admin-field">
-          <label htmlFor="visit-year">Yıl</label>
+        <label htmlFor="visit-day">Gün
+          <input ref={dayInput} id="visit-day" inputMode="numeric" pattern="0?[1-9]|[12][0-9]|3[01]"
+            maxLength={2} placeholder="GG" value={day}
+            onChange={(event) => setParts([year, month, event.currentTarget.value])} />
+        </label>
+        <label htmlFor="visit-month">Ay
+          <input id="visit-month" inputMode="numeric" pattern={monthPattern}
+            maxLength={2} placeholder="AA" value={month} required={day !== ''}
+            onChange={(event) => {
+              const next = event.currentTarget.value
+              setParts([year, next, next ? day : ''])
+            }} />
+        </label>
+        <label htmlFor="visit-year">Yıl
           <input id="visit-year" inputMode="numeric" pattern="(?!0000)[0-9]{4}" maxLength={4}
-            placeholder="2026" value={year} required
-            onChange={(event) => setParts([event.currentTarget.value, precision === 'year' ? '' : month])} />
-        </div>
-        {precision !== 'year' && <div className="admin-field">
-          <label htmlFor="visit-month">Ay</label>
-          <select id="visit-month" value={month} onChange={(event) => setParts([year, event.currentTarget.value])} required>
-            <option value="" disabled>Ay seçin</option>
-            {months.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
-          </select>
-        </div>}
-        {precision === 'day' && <div className="admin-field">
-          <label htmlFor="visit-day">Gün</label>
-          <select id="visit-day" value={day} onChange={(event) => setParts([year, month, event.currentTarget.value])} required>
-            <option value="" disabled>Gün seçin</option>
-            {Array.from({ length: dayCount }, (_, index) => (
-              <option key={index} value={String(index + 1).padStart(2, '0')}>{index + 1}</option>
-            ))}
-          </select>
-        </div>}
+            placeholder="YYYY" value={year} required
+            onChange={(event) => setParts([event.currentTarget.value, month, day])} />
+        </label>
       </div>
+      <p id="visit-date-help" className="admin-help">Yıl zorunlu. Gün girerseniz ayı da girin.</p>
       <input type="hidden" name="last_visit_date" value={value} />
     </div>
   )
