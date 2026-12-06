@@ -5,7 +5,7 @@ import {
 } from './admin-api'
 import { AdminEditor } from './admin-editor'
 import { ApiError, maxApiInteger } from './api'
-import { PhotoFrame, StatusPanel, TadimetreScore, TadimetreWordmark } from './components'
+import { PhotoFrame, StatusPanel, TadimetreScore, TadimetreWordmark, VisitDate } from './components'
 import { Link, navigate } from './navigation'
 import { PlaceDetail, useRequest } from './pages'
 import './admin.css'
@@ -13,7 +13,6 @@ import './admin.css'
 const placesPath = '/admin/places'
 const loginPath = '/admin/login'
 const placeRoute = /^\/admin\/places\/([1-9]\d*)\/(edit|preview)$/
-const dateFormat = new Intl.DateTimeFormat('tr-TR', { dateStyle: 'medium', timeZone: 'UTC' })
 
 function loginUrl(pathname: string, search: string) {
   return `${loginPath}?${new URLSearchParams({ next: pathname + search })}`
@@ -135,7 +134,7 @@ function AdminPlaceCard({ place, deleting, onDelete }: {
         <dl className="admin-place-visit">
           <dt>Son ziyaret</dt>
           <dd>{place.last_visit_date ? (
-            <time dateTime={place.last_visit_date}>{dateFormat.format(new Date(place.last_visit_date))}</time>
+            <VisitDate date={place.last_visit_date} compact />
           ) : '—'}</dd>
         </dl>
       </div>

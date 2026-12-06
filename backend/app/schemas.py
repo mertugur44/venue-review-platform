@@ -46,9 +46,17 @@ Score = Annotated[
 ]
 
 
-def iso_date(value: object) -> object:
-    if not isinstance(value, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
-        raise ValueError("Use YYYY-MM-DD")
+def validate_visit_date(value: object) -> str:
+    if (
+        not isinstance(value, str)
+        or not re.fullmatch(r"[0-9]{4}(-[0-9]{2}(-[0-9]{2})?)?", value)
+        or value.startswith("0000")
+    ):
+        raise ValueError("Use YYYY, YYYY-MM or YYYY-MM-DD")
+    if len(value) >= 7 and not 1 <= int(value[5:7]) <= 12:
+        raise ValueError("Invalid month")
+    if len(value) == 10:
+        date.fromisoformat(value)
     return value
 
 
@@ -58,26 +66,33 @@ def photo_url_without_credentials(url: HttpUrl) -> HttpUrl:
     return url
 
 
-VisitDate = Annotated[date, BeforeValidator(iso_date)]
+VisitDate = Annotated[str, BeforeValidator(validate_visit_date)]
 PhotoUrl = Annotated[HttpUrl, AfterValidator(photo_url_without_credentials)]
 
 
-class PhotoInput(BaseModel):
+class FocalPoint(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    x: Annotated[int, Field(strict=True, ge=0, le=100)]
+    y: Annotated[int, Field(strict=True, ge=0, le=100)]
+
+
+class GalleryPhotoInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    focal_point: FocalPoint | None = None
+
+
+class PhotoInput(GalleryPhotoInput):
     url: PhotoUrl
     caption: ReviewText | None = None
 
 
-class ExistingPhotoInput(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
+class ExistingPhotoInput(GalleryPhotoInput):
     photo_id: Annotated[int, Field(strict=True, gt=0, le=2_147_483_647)]
 
 
-class UploadedPhotoInput(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
+class UploadedPhotoInput(GalleryPhotoInput):
     upload_index: Annotated[int, Field(strict=True, ge=0, lt=30)]
 
 
@@ -148,6 +163,7 @@ class PhotoResponse(BaseModel):
     id: int
     url: str | None
     caption: str | None
+    focal_point: FocalPoint | None
 
 
 class PlaceData(BaseModel):
@@ -168,7 +184,7 @@ class PlaceData(BaseModel):
     short_review: str | None
     pros: str | None
     cons: str | None
-    last_visit_date: date | None
+    last_visit_date: str | None
     created_at: datetime
     updated_at: datetime
     photos: list[PhotoResponse]
@@ -183,7 +199,7 @@ class PlaceResponse(PlaceData):
     address: str
     overall_rating: float
     rating: float
-    last_visit_date: date
+    last_visit_date: str
 
 
 PlaceView = TypeVar("PlaceView", bound=PlaceData)

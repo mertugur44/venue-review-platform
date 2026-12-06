@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react'
-import type { Photo, Place } from './api'
+import type { FocalPoint, Photo, Place } from './api'
 import { Link } from './navigation'
 import './tadimetre.css'
 
@@ -59,7 +59,12 @@ export function TadimetreScore({ value }: { value: number }) {
   )
 }
 
-export function PhotoFrame({ photo, eager = false, fullSizeLabel }: {
+export function photoObjectPosition(point?: FocalPoint | null) {
+  return point ? `${point.x}% ${point.y}%` : undefined
+}
+
+export function PhotoFrame({ photo, eager = false, fullSizeLabel, framed = false }: {
+  framed?: boolean
   photo?: Photo
   eager?: boolean
   fullSizeLabel?: string
@@ -74,6 +79,7 @@ export function PhotoFrame({ photo, eager = false, fullSizeLabel }: {
         <img
           src={url}
           alt=""
+          style={framed && photo?.focal_point ? { objectPosition: photoObjectPosition(photo.focal_point) } : undefined}
           loading={eager ? 'eager' : 'lazy'}
           decoding="async"
           onError={() => setFailedUrl(url)}
@@ -99,8 +105,14 @@ export function PhotoFrame({ photo, eager = false, fullSizeLabel }: {
 
 const visitDateFormat = new Intl.DateTimeFormat('tr-TR', { dateStyle: 'long', timeZone: 'UTC' })
 
-export function VisitDate({ date }: { date: string }) {
-  return <time dateTime={date}>{visitDateFormat.format(new Date(date))}</time>
+const visitMonthFormat = new Intl.DateTimeFormat('tr-TR', { month: 'long', year: 'numeric', timeZone: 'UTC' })
+const compactVisitDateFormat = new Intl.DateTimeFormat('tr-TR', { dateStyle: 'medium', timeZone: 'UTC' })
+
+export function VisitDate({ date, compact = false }: { date: string; compact?: boolean }) {
+  const label = date.length === 4 ? date
+    : date.length === 7 ? visitMonthFormat.format(new Date(date + '-01'))
+      : (compact ? compactVisitDateFormat : visitDateFormat).format(new Date(date))
+  return <time dateTime={date}>{label}</time>
 }
 
 export function PlaceCard({ place, from }: { place: Place; from: string }) {
@@ -111,7 +123,7 @@ export function PlaceCard({ place, from }: { place: Place; from: string }) {
   return (
     <article className="place-card">
       <Link href={detail} className="card-link" aria-labelledby={`place-${place.id}`}>
-        <PhotoFrame photo={cover} />
+        <PhotoFrame photo={cover} framed />
         <div className="card-content">
           <p className="category">{displayLabel(place.category)}</p>
           <h3 id={`place-${place.id}`}>{place.name}</h3>

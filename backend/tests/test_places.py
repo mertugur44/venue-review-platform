@@ -66,7 +66,8 @@ def test_create_update_and_delete_place(db_api, admin_headers, place_payload, po
     assert place["cons"] is None
     assert place["updated_at"] == place["created_at"]
     assert [photo["caption"] for photo in place["photos"]] == ["Salon", None]
-    assert set(place["photos"][0]) == {"id", "url", "caption"}
+    assert set(place["photos"][0]) == {"id", "url", "caption", "focal_point"}
+    assert place["photos"][0]["focal_point"] is None
 
     public_path = f"{PUBLIC}/{place['id']}"
     admin_path = f"{ADMIN}/{place['id']}"

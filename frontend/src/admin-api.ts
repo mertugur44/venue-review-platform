@@ -1,4 +1,4 @@
-import { ApiError, type Place, type ScoreDimension } from './api'
+import { ApiError, type FocalPoint, type Place, type ScoreDimension } from './api'
 
 export type PlaceStatus = 'draft' | 'published'
 type LegacyFields = 'city' | 'address' | 'overall_rating' | 'rating' | 'last_visit_date'
@@ -18,7 +18,7 @@ export interface PlaceFields extends Partial<Record<ScoreDimension, number>> {
   status: PlaceStatus
 }
 
-type PhotoSelection = { photo_id: number } | { upload_index: number }
+type PhotoSelection = ({ photo_id: number } | { upload_index: number }) & { focal_point?: FocalPoint | null }
 const adminUrl = '/api/v1/admin'
 export const sessionExpiredEvent = 'admin-session-expired'
 export const adminPageSize = 20
