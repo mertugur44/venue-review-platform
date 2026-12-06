@@ -245,6 +245,13 @@
 .assistant-comparison td { font-variant-numeric: tabular-nums; }
 .assistant-comparison strong { font-weight: 750; }
 
+.assistant-comparison tbody tr:last-child :is(th, td) {
+  border-top: 2px solid var(--color-control-border);
+  font-weight: 775;
+}
+
+.assistant-comparison tbody tr:last-child strong { font-weight: 800; }
+
 .assistant-sources { grid-template-columns: minmax(0, 1fr); }
 
 .assistant-source {

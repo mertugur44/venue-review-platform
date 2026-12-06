@@ -90,12 +90,13 @@ function comparisonRows({ answer, sources }: AssistantReply) {
   const ratings = sources.map(({ rating }) => String(rating).replace('.', ','))
   if (!sources.every(({ name }, index) => lines[index] === (index + 1) + '. ' + name + ' · Tadimetre ' + ratings[index] + '/5')) return null
 
-  const rows = [{ label: 'Tadimetre', scores: ratings }]
+  const rows = []
   for (const [index, pattern] of comparisonLines.entries()) {
     const match = pattern.exec(lines[index + 2] ?? '')
     if (!match) return null
     rows.push({ label: comparisonDimensions[index], scores: [match[1], match[2]] })
   }
+  rows.push({ label: 'Tadimetre', scores: ratings })
   return rows
 }
 
