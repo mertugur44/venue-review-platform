@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useRef, useState, type FormEvent } from 'react'
+import { Fragment, useEffect, useRef, useState, type FormEvent, type MouseEvent } from 'react'
 import { assistantName, describeAssistantError, sendAssistantChat, type AssistantReply, type AssistantSource, type AssistantTurn } from './assistant-api'
 import { displayLabel, TadimetreScore } from './components'
 import { Link } from './navigation'
@@ -45,6 +45,10 @@ function TaxiIcon() {
   return <span className="assistant-taxi" aria-hidden="true"><span /></span>
 }
 
+function dismissOnNavigation(event: MouseEvent<HTMLAnchorElement>, dismiss: () => void) {
+  if (event.button === 0 && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) dismiss()
+}
+
 function SourceCard({ source, showSnippet, dismiss }: {
   source: AssistantSource
   showSnippet: boolean
@@ -52,9 +56,7 @@ function SourceCard({ source, showSnippet, dismiss }: {
 }) {
   return (
     <li>
-      <Link className="assistant-source" href={source.url} aria-label={source.name} onClick={(event) => {
-        if (event.button === 0 && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) dismiss()
-      }}>
+      <Link className="assistant-source" href={source.url} aria-label={source.name} onClick={(event) => dismissOnNavigation(event, dismiss)}>
         <div className="assistant-source-heading">
           {source.cover_photo_url && <img className="assistant-source-photo" src={source.cover_photo_url} alt="" loading="lazy" />}
           <div>
@@ -74,11 +76,72 @@ function SourceCard({ source, showSnippet, dismiss }: {
   )
 }
 
+const comparisonDimensions = ['Lezzet', 'Fiyat', 'Ortam', 'Konum']
+const comparisonScore = '([1-4](?:,5)?|5|—)'
+const comparisonLines = comparisonDimensions.map((label) =>
+  new RegExp('^' + label + ' ' + comparisonScore + ' / ' + comparisonScore + ' \\([^)]*\\)$', 'u'),
+)
+
+function comparisonRows({ answer, sources }: AssistantReply) {
+  if (sources.length !== 2) return null
+
+  // The chat contract serializes comparison dimensions as fixed lines in the answer.
+  const lines = answer.split('\n')
+  const ratings = sources.map(({ rating }) => String(rating).replace('.', ','))
+  if (!sources.every(({ name }, index) => lines[index] === (index + 1) + '. ' + name + ' · Tadimetre ' + ratings[index] + '/5')) return null
+
+  const rows = [{ label: 'Tadimetre', scores: ratings }]
+  for (const [index, pattern] of comparisonLines.entries()) {
+    const match = pattern.exec(lines[index + 2] ?? '')
+    if (!match) return null
+    rows.push({ label: comparisonDimensions[index], scores: [match[1], match[2]] })
+  }
+  return rows
+}
+
+function ComparisonTable({ rows, sources, dismiss }: {
+  rows: NonNullable<ReturnType<typeof comparisonRows>>
+  sources: AssistantSource[]
+  dismiss: () => void
+}) {
+  return (
+    <table className="assistant-comparison" aria-label="Mekân puan karşılaştırması">
+      <thead>
+        <tr>
+          <th scope="col">Puan</th>
+          {sources.map((source) => (
+            <th key={source.venue_id} scope="col">
+              <Link href={source.url} onClick={(event) => dismissOnNavigation(event, dismiss)}>{source.name}</Link>
+            </th>
+          ))}
+        </tr>
+      </thead>
+      <tbody>
+        {rows.map(({ label, scores }) => {
+          const [left, right] = scores.map((score) => Number(score.replace(',', '.')))
+          const winner = left > right ? 0 : right > left ? 1 : -1
+          return (
+            <tr key={label}>
+              <th scope="row">{label}</th>
+              {sources.map(({ venue_id }, index) => (
+                <td key={venue_id}>{index === winner ? <strong>{scores[index]}</strong> : scores[index]}</td>
+              ))}
+            </tr>
+          )
+        })}
+      </tbody>
+    </table>
+  )
+}
+
 function Answer({ reply, shownVenueIds, dismiss }: {
   reply: AssistantReply
   shownVenueIds: number[]
   dismiss: () => void
 }) {
+  const comparison = comparisonRows(reply)
+  if (comparison) return <ComparisonTable rows={comparison} sources={reply.sources} dismiss={dismiss} />
+
   const sources = reply.sources.filter(({ venue_id }) => shownVenueIds.includes(venue_id))
   return (
     <div className="assistant-answer">

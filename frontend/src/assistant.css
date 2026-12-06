@@ -196,6 +196,47 @@
   overflow-wrap: anywhere;
 }
 
+.assistant-comparison {
+  width: 100%;
+  table-layout: fixed;
+  border-spacing: 0;
+  border: 1px solid var(--color-divider);
+  border-radius: var(--radius-control);
+  background: var(--color-surface);
+  font-size: var(--text-label);
+  line-height: var(--leading-label);
+}
+
+.assistant-comparison :is(th, td) {
+  padding: var(--space-2);
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.assistant-comparison thead th {
+  background: var(--color-primary-soft);
+  vertical-align: middle;
+}
+
+.assistant-comparison th:first-child {
+  width: 30%;
+  text-align: start;
+}
+
+.assistant-comparison thead th:first-child { border-start-start-radius: var(--radius-control); }
+.assistant-comparison thead th:last-child { border-start-end-radius: var(--radius-control); }
+
+.assistant-comparison thead a {
+  display: grid;
+  min-height: 44px;
+  align-items: center;
+  text-underline-offset: .15em;
+}
+
+.assistant-comparison tbody :is(th, td) { border-top: 1px solid var(--color-divider); }
+.assistant-comparison td { font-variant-numeric: tabular-nums; }
+.assistant-comparison strong { font-weight: 750; }
+
 .assistant-sources { grid-template-columns: minmax(0, 1fr); }
 
 .assistant-source {
