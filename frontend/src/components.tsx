@@ -59,8 +59,14 @@ export function TadimetreScore({ value }: { value: number }) {
   )
 }
 
-export function photoObjectPosition(point?: FocalPoint | null) {
-  return point ? `${point.x}% ${point.y}%` : undefined
+export function photoFramingStyle(point?: FocalPoint | null) {
+  if (!point) return undefined
+  const position = `${point.x}% ${point.y}%`
+  return {
+    objectPosition: position,
+    transformOrigin: position,
+    transform: point.zoom && point.zoom > 100 ? `scale(${point.zoom / 100})` : undefined,
+  }
 }
 
 export function PhotoFrame({ photo, eager = false, fullSizeLabel, framed = false }: {
@@ -79,7 +85,7 @@ export function PhotoFrame({ photo, eager = false, fullSizeLabel, framed = false
         <img
           src={url}
           alt=""
-          style={framed && photo?.focal_point ? { objectPosition: photoObjectPosition(photo.focal_point) } : undefined}
+          style={framed ? photoFramingStyle(photo?.focal_point) : undefined}
           loading={eager ? 'eager' : 'lazy'}
           decoding="async"
           onError={() => setFailedUrl(url)}

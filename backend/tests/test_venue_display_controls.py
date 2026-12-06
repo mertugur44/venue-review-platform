@@ -32,8 +32,8 @@ def test_invalid_visit_date_is_rejected(db_api, admin_headers, invalid):
     assert response.status_code == 422, response.text
 
 
-def test_framing_follows_photo_and_can_be_reset(db_api, admin_headers):
-    point = {"x": 21, "y": 75}
+def test_framing_follows_photo_and_can_be_reset(db_api, admin_headers, postgres_connection):
+    point = {"x": 21, "y": 75, "zoom": 140}
     urls = ["https://example.test/first.jpg", "https://example.test/second.jpg"]
     created = db_api("POST", ADMIN, headers=admin_headers, json={
         **VENUE, "photos": [{"url": urls[0], "focal_point": point}, {"url": urls[1]}],
@@ -42,6 +42,9 @@ def test_framing_follows_photo_and_can_be_reset(db_api, admin_headers):
     place = created.json()
     first, second = place["photos"]
     assert first["focal_point"] == point
+    config = Config("alembic.ini", attributes={"connection": postgres_connection})
+    with pytest.raises(DBAPIError, match="discard photo zoom"), postgres_connection.begin_nested():
+        command.downgrade(config, "0007_venue_display_controls")
     assert second["focal_point"] is None
     public = f"{PUBLIC}/{place['id']}"
     assert db_api("GET", public).json()["photos"] == [first, second]
@@ -61,7 +64,11 @@ def test_framing_follows_photo_and_can_be_reset(db_api, admin_headers):
     assert reset.json()["updated_at"] != edited.json()["updated_at"]
 
 
-@pytest.mark.parametrize("point", [{"x": -1, "y": 50}, {"x": 50, "y": 101}, {"x": "50", "y": 50}, {"x": 50}])
+@pytest.mark.parametrize("point", [
+    {"x": -1, "y": 50}, {"x": 50, "y": 101}, {"x": "50", "y": 50}, {"x": 50},
+    {"x": 50, "y": 50, "zoom": 99}, {"x": 50, "y": 50, "zoom": 201},
+    {"x": 50, "y": 50, "zoom": "140"},
+])
 def test_invalid_focal_point_is_rejected(db_api, admin_headers, point):
     response = db_api("POST", ADMIN, headers=admin_headers, json={
         **VENUE, "photos": [{"url": "https://example.test/photo.jpg", "focal_point": point}],

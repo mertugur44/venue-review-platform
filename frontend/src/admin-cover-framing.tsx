@@ -1,26 +1,32 @@
-import { useRef, useState, type PointerEvent } from 'react'
-import type { FocalPoint } from './api'
-import { photoObjectPosition } from './components'
+import { useRef, useState, type KeyboardEvent, type PointerEvent } from 'react'
+import type { FocalPoint, Photo } from './api'
+import { PhotoFrame, photoFramingStyle } from './components'
 
 const center = { x: 50, y: 50 }
 const percent = (value: number) => Math.round(Math.max(0, Math.min(100, value)))
+const zoomStep = 10
+const arrowOffsets: Record<string, [number, number] | undefined> = {
+  ArrowLeft: [5, 0], ArrowRight: [-5, 0], ArrowUp: [0, 5], ArrowDown: [0, -5],
+}
 
-export function CoverFraming({ url, focalPoint, onChange, disabled }: {
-  url: string
-  focalPoint?: FocalPoint | null
-  onChange: (point: FocalPoint | null) => void
+export function CoverFraming({ photo, disabled, onChange }: {
+  photo: Photo
   disabled: boolean
+  onChange: (point: FocalPoint | null) => void
 }) {
+  const dialog = useRef<HTMLDialogElement>(null)
+  const [draft, setDraft] = useState<FocalPoint | null>(null)
   const [failedUrl, setFailedUrl] = useState<string>()
-  const point = focalPoint ?? center
+  const point = draft ?? center
+  const zoom = draft?.zoom ?? 100
   const drag = useRef<{ id: number; x: number; y: number; point: FocalPoint; width: number; height: number } | null>(null)
 
   function start(event: PointerEvent<HTMLImageElement>) {
-    if (disabled || !event.isPrimary || event.button !== 0) return
+    if (!event.isPrimary || event.button !== 0) return
     const image = event.currentTarget
     if (!image.naturalWidth || !image.naturalHeight) return
-    const { width, height } = image.getBoundingClientRect()
-    const scale = Math.max(width / image.naturalWidth, height / image.naturalHeight)
+    const { clientWidth: width, clientHeight: height } = image
+    const scale = Math.max(width / image.naturalWidth, height / image.naturalHeight) * zoom / 100
     drag.current = {
       id: event.pointerId, x: event.clientX, y: event.clientY, point,
       width: image.naturalWidth * scale - width,
@@ -31,38 +37,66 @@ export function CoverFraming({ url, focalPoint, onChange, disabled }: {
 
   function move(event: PointerEvent<HTMLImageElement>) {
     const current = drag.current
-    if (disabled || !current || current.id !== event.pointerId) return
+    if (!current || current.id !== event.pointerId) return
     const x = current.width > 1 ? percent(current.point.x - (event.clientX - current.x) / current.width * 100) : current.point.x
     const y = current.height > 1 ? percent(current.point.y - (event.clientY - current.y) / current.height * 100) : current.point.y
-    if (point.x !== x || point.y !== y) onChange({ x, y })
+    setDraft((previous) => (previous ?? center).x === x && (previous ?? center).y === y ? previous : { ...current.point, x, y })
   }
 
-  if (failedUrl === url) {
-    return <div className="photo-frame"><span className="photo-placeholder">Fotoğraf yüklenemedi</span></div>
+  function keyMove(event: KeyboardEvent<HTMLImageElement>) {
+    const offset = arrowOffsets[event.key]
+    if (!offset) return
+    event.preventDefault()
+    setDraft({ ...point, x: percent(point.x + offset[0]), y: percent(point.y + offset[1]) })
+  }
+
+  function changeZoom(delta: number) {
+    const next = Math.min(200, Math.max(100, zoom + delta))
+    setDraft(next === 100 ? { x: point.x, y: point.y } : { ...point, zoom: next })
   }
 
   return (
     <>
-      <div className="photo-frame admin-cover-crop">
-        <img src={url} alt="Mekan kartı kapak önizlemesi" draggable={false}
-          style={{ objectPosition: photoObjectPosition(point) }} onError={() => setFailedUrl(url)}
-          onPointerDown={start} onPointerMove={move} onLostPointerCapture={() => { drag.current = null }} />
+      <div className="admin-cover-trigger">
+        <PhotoFrame photo={photo} framed />
+        <button type="button" className="admin-cover-open" aria-haspopup="dialog" disabled={disabled}
+          onClick={() => { setDraft(photo.focal_point ?? null); dialog.current?.showModal() }}>
+          <span>Kapağı kadrajla</span>
+        </button>
       </div>
-      <div className="admin-cover-controls">
-        <p className="admin-help">Karttaki kırpımı ayarlamak için fotoğrafı sürükleyin veya kaydırıcıları kullanın.</p>
-        <div className="admin-fields">
-          <label>Yatay konum
-            <input type="range" min="0" max="100" value={point.x}
-              onChange={(event) => onChange({ ...point, x: event.currentTarget.valueAsNumber })} />
-          </label>
-          <label>Dikey konum
-            <input type="range" min="0" max="100" value={point.y}
-              onChange={(event) => onChange({ ...point, y: event.currentTarget.valueAsNumber })} />
-          </label>
+      <dialog className="admin-cover-dialog" aria-labelledby="cover-dialog-title" ref={dialog}
+        onClose={() => { drag.current = null }}>
+        <h3 id="cover-dialog-title">Kapak kadrajı</h3>
+        <p className="admin-help" id="cover-dialog-help">
+          Mekan kartındaki görünümü ayarlamak için fotoğrafı sürükleyin veya ok tuşlarını kullanın.
+        </p>
+        <div className="photo-frame admin-cover-crop">
+          {failedUrl && failedUrl === photo.url ? (
+            <span className="photo-placeholder">Fotoğraf yüklenemedi</span>
+          ) : (
+            <img src={photo.url ?? undefined} alt="Mekan kartı kapak önizlemesi" draggable={false} tabIndex={0}
+              aria-describedby="cover-dialog-help" style={photoFramingStyle(point)}
+              onError={() => setFailedUrl(photo.url ?? undefined)}
+              onPointerDown={start} onPointerMove={move} onLostPointerCapture={() => { drag.current = null }}
+              onKeyDown={keyMove} />
+          )}
         </div>
-        <button type="button" className="ui-button ui-button--compact" disabled={!focalPoint}
-          onClick={() => onChange(null)}>Ortala</button>
-      </div>
+        <div className="admin-cover-actions">
+          <div className="admin-cover-zoom" role="group" aria-label="Yakınlaştırma">
+            <button type="button" className="ui-button ui-button--secondary ui-button--compact"
+              aria-label="Uzaklaştır" disabled={zoom === 100} onClick={() => changeZoom(-zoomStep)}>−</button>
+            <output aria-label="Yakınlaştırma düzeyi">%{zoom}</output>
+            <button type="button" className="ui-button ui-button--secondary ui-button--compact"
+              aria-label="Yakınlaştır" disabled={zoom === 200} onClick={() => changeZoom(zoomStep)}>+</button>
+          </div>
+          <button type="button" className="ui-button ui-button--compact" onClick={() => setDraft(null)}>Sıfırla ve ortala</button>
+        </div>
+        <div className="admin-cover-actions admin-cover-submit">
+          <button type="button" className="ui-button ui-button--secondary" onClick={() => dialog.current?.close()}>Vazgeç</button>
+          <button type="button" className="ui-button ui-button--primary"
+            onClick={() => { onChange(draft); dialog.current?.close() }}>Kadrajı uygula</button>
+        </div>
+      </dialog>
     </>
   )
 }

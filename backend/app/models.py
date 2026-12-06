@@ -146,6 +146,10 @@ class Photo(Base):
             (focal_x IS NOT NULL AND focal_y IS NOT NULL
              AND focal_x BETWEEN 0 AND 100 AND focal_y BETWEEN 0 AND 100)
         """, name="focal_point"),
+        CheckConstraint(
+            "focal_zoom IS NULL OR (focal_x IS NOT NULL AND focal_zoom BETWEEN 100 AND 200)",
+            name="focal_zoom",
+        ),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -161,12 +165,16 @@ class Photo(Base):
     position: Mapped[int] = mapped_column(server_default=text("0"))
     focal_x: Mapped[int | None] = mapped_column(SmallInteger)
     focal_y: Mapped[int | None] = mapped_column(SmallInteger)
+    focal_zoom: Mapped[int | None] = mapped_column(SmallInteger)
 
     @property
     def focal_point(self) -> dict[str, int] | None:
         if self.focal_x is None or self.focal_y is None:
             return None
-        return {"x": self.focal_x, "y": self.focal_y}
+        point = {"x": self.focal_x, "y": self.focal_y}
+        if self.focal_zoom is not None:
+            point["zoom"] = self.focal_zoom
+        return point
 
 
 class ReviewChunk(Base):

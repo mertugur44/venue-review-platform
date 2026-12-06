@@ -1,4 +1,4 @@
-export type FocalPoint = { x: number; y: number }
+export type FocalPoint = { x: number; y: number; zoom?: number }
 
 export interface Photo {
   id: number

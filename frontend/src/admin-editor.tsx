@@ -39,7 +39,7 @@ function GalleryPhoto({ entry, cover, disabled, onChange }: {
   const photo: Photo = 'photo' in entry ? entry.photo : { id: 0, url: url ?? null, caption: null }
   const point = entry.focalPoint === undefined ? photo.focal_point : entry.focalPoint
   if (cover && photo.url) {
-    return <CoverFraming url={photo.url} focalPoint={point} disabled={disabled} onChange={onChange} />
+    return <CoverFraming photo={{ ...photo, focal_point: point }} disabled={disabled} onChange={onChange} />
   }
   return <PhotoFrame photo={photo} />
 }
