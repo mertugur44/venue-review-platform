@@ -1,6 +1,7 @@
 import os
 import secrets
 from collections import deque
+from dataclasses import dataclass, field
 from hashlib import scrypt
 from hmac import compare_digest
 from threading import Lock
@@ -8,8 +9,13 @@ from time import monotonic
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, Security
-from pydantic import BaseModel, Field
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.db import get_db
+from app.models import AccountRole, User
 
 
 admin_bearer = HTTPBearer(
@@ -24,7 +30,25 @@ SESSION_SECONDS = 8 * 60 * 60
 LOGIN_WINDOW = 5 * 60
 MAX_LOGIN_FAILURES = 8
 MAX_SESSIONS = 32
-sessions: dict[str, float] = {}
+Database = Annotated[Session, Depends(get_db)]
+OwnerCredentials = tuple[str, bytes, bytes]
+
+
+@dataclass(frozen=True)
+class AccountIdentity:
+    id: int | None
+    display_name: str
+    role: AccountRole
+
+
+@dataclass(frozen=True)
+class BrowserSession:
+    expires_at: float
+    account_id: int | None
+    owner: OwnerCredentials | None = field(default=None, repr=False)
+
+
+sessions: dict[str, BrowserSession] = {}
 login_failures: deque[float] = deque()
 auth_lock = Lock()
 login_lock = Lock()
@@ -40,16 +64,59 @@ def password_digest(password: str, salt: bytes) -> bytes:
     return scrypt(password.encode(), salt=salt, n=2**16, r=8, p=1, dklen=32, maxmem=96 * 1024**2)
 
 
-def configured_credentials() -> tuple[str, bytes, bytes] | None:
-    username = os.getenv("ADMIN_USERNAME", "")
+def hash_password(password: str) -> str:
+    salt = secrets.token_bytes(16)
+    return f"{salt.hex()}:{password_digest(password, salt).hex()}"
+
+
+def _decode_password_hash(value: str) -> tuple[bytes, bytes] | None:
     try:
-        salt_hex, digest_hex = os.getenv("ADMIN_PASSWORD_HASH", "").split(":")
+        salt_hex, digest_hex = value.split(":")
         salt, digest = bytes.fromhex(salt_hex), bytes.fromhex(digest_hex)
     except ValueError:
         return None
-    if username and len(salt) == 16 and len(digest) == 32:
-        return username, salt, digest
+    if len(salt) == 16 and len(digest) == 32:
+        return salt, digest
     return None
+
+
+def configured_credentials() -> OwnerCredentials | None:
+    username = os.getenv("ADMIN_USERNAME", "")
+    stored = _decode_password_hash(os.getenv("ADMIN_PASSWORD_HASH", ""))
+    return (username, *stored) if username and stored is not None else None
+
+
+def _find_account(db: Session, username: str) -> User | None:
+    email = username.strip().lower()
+    if "@" not in email or not email.isprintable():
+        return None
+    return db.scalar(select(User).where(User.email == email))
+
+
+def _active_identity(user: User | None) -> AccountIdentity | None:
+    if user is None or not user.is_active or user.role not in ("admin", "editor"):
+        return None
+    return AccountIdentity(user.id, user.display_name, user.role)
+
+
+def _authenticate(body: LoginInput, db: Session, owner: OwnerCredentials | None) -> AccountIdentity | None:
+    user = _find_account(db, body.username)
+    if user is not None:
+        stored = _decode_password_hash(user.password_hash or "")
+        identity = _active_identity(user)
+    elif owner is not None:
+        username, salt, digest = owner
+        stored = (salt, digest)
+        identity = AccountIdentity(None, username, "admin") if compare_digest(
+            body.username.encode(), username.encode(),
+        ) else None
+    else:
+        stored = identity = None
+
+    # Unknown accounts still pay the same scrypt cost as known accounts.
+    salt, digest = stored if stored is not None else (bytes(16), bytes(32))
+    matches = compare_digest(password_digest(body.password, salt), digest)
+    return identity if stored is not None and matches else None
 
 
 def require_browser_header(request: Request) -> None:
@@ -58,14 +125,47 @@ def require_browser_header(request: Request) -> None:
         raise HTTPException(status_code=403, detail="Admin request header required")
 
 
-def authenticated_session(request: Request) -> str | None:
+def authenticated_session(request: Request, db: Session) -> AccountIdentity | None:
     token = request.cookies.get(COOKIE)
-    if token:
-        with auth_lock:
-            if sessions.get(token, 0) > monotonic():
-                return token
+    if not token:
+        return None
+    with auth_lock:
+        state = sessions.get(token)
+        if state is None or state.expires_at <= monotonic():
             sessions.pop(token, None)
-    return None
+            return None
+
+    if state.account_id is not None:
+        identity = _active_identity(db.get(User, state.account_id))
+    else:
+        identity = None
+        owner = configured_credentials()
+        if owner is not None and owner == state.owner and _find_account(db, owner[0]) is None:
+            identity = AccountIdentity(None, owner[0], "admin")
+
+    with auth_lock:
+        if sessions.get(token) is not state:
+            return None
+        if identity is None or state.expires_at <= monotonic():
+            sessions.pop(token, None)
+            return None
+        return identity
+
+
+def _require_session_header(request: Request) -> None:
+    if request.method not in {"GET", "HEAD", "OPTIONS"}:
+        require_browser_header(request)
+
+
+def require_account(request: Request, db: Database) -> AccountIdentity:
+    account = authenticated_session(request, db)
+    if account is None:
+        raise HTTPException(status_code=401, detail="Admin authentication required")
+    _require_session_header(request)
+    return account
+
+
+AdminOrEditor = Annotated[AccountIdentity, Depends(require_account)]
 
 
 def secure_cookie() -> bool:
@@ -73,13 +173,9 @@ def secure_cookie() -> bool:
 
 
 @session_router.post("/login", status_code=204)
-def login(body: LoginInput, request: Request, response: Response) -> None:
+def login(body: LoginInput, request: Request, response: Response, db: Database) -> None:
     require_browser_header(request)
-    credentials = configured_credentials()
-    if credentials is None:
-        raise HTTPException(status_code=503, detail="Admin login is not configured")
-
-    username, salt, digest = credentials
+    owner = configured_credentials()
     with login_lock:
         now = monotonic()
         while login_failures and now - login_failures[0] >= LOGIN_WINDOW:
@@ -91,21 +187,23 @@ def login(body: LoginInput, request: Request, response: Response) -> None:
                 headers={"Retry-After": str(retry_after)},
             )
 
-        password_matches = compare_digest(password_digest(body.password, salt), digest)
-        if not (compare_digest(body.username.encode(), username.encode()) and password_matches):
+        account = _authenticate(body, db, owner)
+        if account is None:
             login_failures.append(monotonic())
             raise HTTPException(status_code=401, detail="Invalid admin credentials")
 
         login_failures.clear()
     with auth_lock:
         now = monotonic()
-        for expired in [token for token, expires in sessions.items() if expires <= now]:
+        for expired in [token for token, state in sessions.items() if state.expires_at <= now]:
             del sessions[expired]
         sessions.pop(request.cookies.get(COOKIE, ""), None)
         if len(sessions) >= MAX_SESSIONS:
             del sessions[next(iter(sessions))]
         token = secrets.token_urlsafe(32)
-        sessions[token] = now + SESSION_SECONDS
+        sessions[token] = BrowserSession(
+            now + SESSION_SECONDS, account.id, owner if account.id is None else None,
+        )
     response.set_cookie(
         COOKIE, token, max_age=SESSION_SECONDS, path=COOKIE_PATH, httponly=True,
         samesite="strict", secure=secure_cookie(),
@@ -113,9 +211,8 @@ def login(body: LoginInput, request: Request, response: Response) -> None:
 
 
 @session_router.get("/session", status_code=204)
-def session(request: Request) -> None:
-    if authenticated_session(request) is None:
-        raise HTTPException(status_code=401, detail="Admin authentication required")
+def session(account: AdminOrEditor) -> None:
+    return None
 
 
 @session_router.post("/logout", status_code=204, dependencies=[Depends(require_browser_header)])
@@ -128,6 +225,7 @@ def logout(request: Request, response: Response) -> None:
 def require_admin(
     request: Request,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Security(admin_bearer)],
+    db: Database,
 ) -> Literal["bearer", "session"]:
     token = os.getenv("ADMIN_API_TOKEN", "")
     if (
@@ -136,12 +234,14 @@ def require_admin(
         and compare_digest(credentials.credentials.encode(), token.encode())
     ):
         return "bearer"
-    if authenticated_session(request) is not None:
-        if request.method not in {"GET", "HEAD", "OPTIONS"}:
-            require_browser_header(request)
-        return "session"
-    raise HTTPException(
-        status_code=401,
-        detail="Admin authentication required",
-        headers={"WWW-Authenticate": "Bearer"},
-    )
+    account = authenticated_session(request, db)
+    if account is None:
+        raise HTTPException(
+            status_code=401,
+            detail="Admin authentication required",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    if account.role != "admin":
+        raise HTTPException(status_code=403, detail="Admin access required")
+    _require_session_header(request)
+    return "session"

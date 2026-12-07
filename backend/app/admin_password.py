@@ -1,7 +1,6 @@
 import getpass
-import secrets
 
-from app.auth import password_digest
+from app.auth import hash_password
 
 
 def main() -> None:
@@ -10,8 +9,7 @@ def main() -> None:
         raise SystemExit("Use 12 to 512 characters.")
     if password != getpass.getpass("Repeat password: "):
         raise SystemExit("Passwords do not match.")
-    salt = secrets.token_bytes(16)
-    print(f"ADMIN_PASSWORD_HASH={salt.hex()}:{password_digest(password, salt).hex()}")
+    print(f"ADMIN_PASSWORD_HASH={hash_password(password)}")
 
 
 if __name__ == "__main__":

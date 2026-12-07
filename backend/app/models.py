@@ -1,9 +1,10 @@
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Any
+from typing import Any, Literal
 
 from pgvector.sqlalchemy import VECTOR
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     Date,
     DateTime,
@@ -35,11 +36,32 @@ class Base(DeclarativeBase):
     )
 
 
+AccountRole = Literal["admin", "editor"]
+
+
 class User(Base):
     __tablename__ = "users"
+    __table_args__ = (
+        CheckConstraint(
+            "(email IS NULL AND password_hash IS NULL AND role IS NULL AND NOT is_active) OR "
+            "(email IS NOT NULL AND password_hash IS NOT NULL AND role IS NOT NULL "
+            "AND role IN ('admin', 'editor'))",
+            name="account_fields",
+        ),
+        CheckConstraint(
+            "email = lower(email) AND email ~ '^[^@[:space:]]+@[^@[:space:]]+$'",
+            name="email_normalized",
+        ),
+        CheckConstraint("password_hash ~ '^[0-9a-f]{32}:[0-9a-f]{64}$'", name="password_hash_format"),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     display_name: Mapped[str] = mapped_column(String(120))
+    email: Mapped[str | None] = mapped_column(String(120), unique=True)
+    password_hash: Mapped[str | None] = mapped_column(String(97))
+    role: Mapped[AccountRole | None] = mapped_column(String(16))
+    is_active: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class Place(Base):
