@@ -20,6 +20,8 @@ FastAPI OpenAPI şemasını `GET /openapi.json` ve Swagger arayüzünü `GET /do
 
 `POST /api/v1/admin/login` isteği `{username, password}` alır ve başarılı girişte 204 ile HttpOnly, SameSite=Strict çerezi döndürür. `GET /api/v1/admin/session` geçerli oturumda 204, diğer durumlarda 401 döndürür. `POST /api/v1/admin/logout` oturumu sonlandırır ve 204 döndürür. Giriş, çıkış ve çerezle yetkilendirilen yazma istekleri `X-Admin-Request: 1` başlığını gerektirir. Yerel API istemcileri, sunucuda yapılandırılmışsa mekan yönetimi için `Authorization: Bearer <token>` kullanabilir.
 
+Veritabanı hesapları girişte `username` alanına e-posta adresini gönderir. E-posta küçük harfe dönüştürülerek eşleştirilir. Aktif admin ve editör hesapları oturum açabilir. Mekan yönetimi admin yetkisi gerektirir ve editör istekleri 403 döner. Veritabanı hesabının rolü ve aktif durumu her korumalı istekte kontrol edilir. Ortam değişkenleriyle tanımlanan yönetici girişi devam eder. Aynı e-posta için bir veritabanı hesabı varsa giriş yetkisini o hesap belirler.
+
 `POST /api/v1/assistant/chat` herkese açık arama uç noktasıdır. İstek, kaynak kartları ve yanıt durumları Mekan Asistanı sözleşmesinde tanımlıdır. [Mekan Asistanı API sözleşmesi](assistant-api-contract.md)
 
 ## Liste parametreleri
