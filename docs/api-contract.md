@@ -24,6 +24,20 @@ Veritabanı hesapları girişte `username` alanına e-posta adresini gönderir. 
 
 `POST /api/v1/assistant/chat` herkese açık arama uç noktasıdır. İstek, kaynak kartları ve yanıt durumları Mekan Asistanı sözleşmesinde tanımlıdır. [Mekan Asistanı API sözleşmesi](assistant-api-contract.md)
 
+## Editör hesapları
+
+Bu uç noktalar admin yetkisi gerektirir. Çerezle yapılan POST ve PATCH istekleri `X-Admin-Request: 1` başlığını kullanır.
+
+| Yöntem | Yol | İstek ve yanıt |
+| --- | --- | --- |
+| GET | `/api/v1/admin/editors` | 200, aktif ve pasif editör hesaplarının dizisi |
+| POST | `/api/v1/admin/editors` | `{display_name, email, password}` alır ve 201 ile aktif bir editör hesabı döndürür |
+| PATCH | `/api/v1/admin/editors/{editor_id}` | `{is_active: boolean}` alır ve 200 ile güncel hesabı döndürür |
+
+Hesap yanıtı `id`, `display_name`, `email`, `role`, `is_active` ve `created_at` alanlarını içerir. Yeni hesap parolası 12–512 karakter olmalıdır. E-posta çevresindeki boşluklar temizlenir ve küçük harfe çevrilir. Kayıtlı ya da ortam yöneticisine ayrılmış e-posta için 409 döner. Hedef bir editör hesabı değilse PATCH 404 döner.
+
+Pasifleştirme mevcut oturumları iptal eder. Hesap tekrar etkinleştirilirse editör yeniden giriş yapar.
+
 ## Liste parametreleri
 
 Her iki liste aynı parametreleri alır.

@@ -8,6 +8,7 @@ from pydantic import BaseModel
 
 from app.assistant.router import router as assistant_router
 from app.auth import session_router
+from app.editors import router as editors_router
 from app.places import admin_router, public_router
 from app.runtime import production_mode
 
@@ -20,13 +21,17 @@ app = FastAPI(title="Mekan Değerlendirme API", version="0.1.0")
 app.include_router(public_router)
 app.include_router(admin_router)
 app.include_router(session_router)
+app.include_router(editors_router)
 app.include_router(assistant_router)
 
 
 @app.exception_handler(RequestValidationError)
 async def validation_error(request: Request, exc: RequestValidationError):
-    if request.url.path.rstrip("/") == "/api/v1/admin/login":
+    path = request.url.path.rstrip("/")
+    if path == "/api/v1/admin/login":
         return JSONResponse(status_code=422, content={"detail": "Invalid login data"})
+    if path == editors_router.prefix or path.startswith(f"{editors_router.prefix}/"):
+        return JSONResponse(status_code=422, content={"detail": "Invalid editor account data"})
     return await request_validation_exception_handler(request, exc)
 
 
