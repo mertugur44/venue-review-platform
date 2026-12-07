@@ -39,6 +39,7 @@ class AccountIdentity:
     id: int | None
     display_name: str
     role: AccountRole
+    session_version: int | None = None
 
 
 @dataclass(frozen=True)
@@ -46,6 +47,7 @@ class BrowserSession:
     expires_at: float
     account_id: int | None
     owner: OwnerCredentials | None = field(default=None, repr=False)
+    session_version: int | None = None
 
 
 sessions: dict[str, BrowserSession] = {}
@@ -86,8 +88,12 @@ def configured_credentials() -> OwnerCredentials | None:
     return (username, *stored) if username and stored is not None else None
 
 
+def normalize_account_email(value: str) -> str:
+    return value.strip().lower()
+
+
 def _find_account(db: Session, username: str) -> User | None:
-    email = username.strip().lower()
+    email = normalize_account_email(username)
     if "@" not in email or not email.isprintable():
         return None
     return db.scalar(select(User).where(User.email == email))
@@ -96,7 +102,7 @@ def _find_account(db: Session, username: str) -> User | None:
 def _active_identity(user: User | None) -> AccountIdentity | None:
     if user is None or not user.is_active or user.role not in ("admin", "editor"):
         return None
-    return AccountIdentity(user.id, user.display_name, user.role)
+    return AccountIdentity(user.id, user.display_name, user.role, user.session_version)
 
 
 def _authenticate(body: LoginInput, db: Session, owner: OwnerCredentials | None) -> AccountIdentity | None:
@@ -146,7 +152,7 @@ def authenticated_session(request: Request, db: Session) -> AccountIdentity | No
     with auth_lock:
         if sessions.get(token) is not state:
             return None
-        if identity is None or state.expires_at <= monotonic():
+        if identity is None or identity.session_version != state.session_version or state.expires_at <= monotonic():
             sessions.pop(token, None)
             return None
         return identity
@@ -202,7 +208,8 @@ def login(body: LoginInput, request: Request, response: Response, db: Database) 
             del sessions[next(iter(sessions))]
         token = secrets.token_urlsafe(32)
         sessions[token] = BrowserSession(
-            now + SESSION_SECONDS, account.id, owner if account.id is None else None,
+            now + SESSION_SECONDS, account.id,
+            owner=owner if account.id is None else None, session_version=account.session_version,
         )
     response.set_cookie(
         COOKIE, token, max_age=SESSION_SECONDS, path=COOKIE_PATH, httponly=True,
