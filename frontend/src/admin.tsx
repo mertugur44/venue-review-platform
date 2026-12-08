@@ -1,9 +1,10 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import {
   adminError, adminPageSize, checkAdminSession, deleteAdminPlace, getAdminPlace,
-  getAdminPlaces, loginAdmin, logoutAdmin, sessionExpiredEvent, type AdminPlace,
+  getAdminEditors, getAdminPlaces, loginAdmin, logoutAdmin, sessionExpiredEvent, type AdminPlace,
 } from './admin-api'
 import { AdminEditor } from './admin-editor'
+import { EditorDirectory } from './admin-editors'
 import { ApiError, maxApiInteger } from './api'
 import { PhotoFrame, StatusPanel, TadimetreScore, TadimetreWordmark, VisitDate } from './components'
 import { Link, navigate } from './navigation'
@@ -12,6 +13,7 @@ import './admin.css'
 
 const placesPath = '/admin/places'
 const loginPath = '/admin/login'
+const editorsPath = '/admin/editors'
 const placeRoute = /^\/admin\/places\/([1-9]\d*)\/(edit|preview)$/
 
 function loginUrl(pathname: string, search: string) {
@@ -21,7 +23,7 @@ function loginUrl(pathname: string, search: string) {
 function afterLogin(search: string) {
   const next = new URLSearchParams(search).get('next') ?? ''
   const path = next.split('?')[0]
-  return path === placesPath || path === `${placesPath}/new` || placeRoute.test(path) ? next : placesPath
+  return path === editorsPath || path === placesPath || path === `${placesPath}/new` || placeRoute.test(path) ? next : placesPath
 }
 
 function LoginPage({ search }: { search: string }) {
@@ -62,7 +64,7 @@ function LoginPage({ search }: { search: string }) {
   )
 }
 
-function AdminHeader() {
+function AdminHeader({ managingEditors }: { managingEditors: boolean }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
@@ -83,6 +85,10 @@ function AdminHeader() {
     <header className="admin-header">
       <div className="admin-width admin-header-inner">
         <TadimetreWordmark href={placesPath} />
+        <nav className="admin-nav" aria-label="Admin menüsü">
+          <Link className="ui-button ui-button--compact" href={placesPath} aria-current={!managingEditors ? 'true' : undefined}>Mekanlar</Link>
+          <Link className="ui-button ui-button--compact" href={editorsPath} aria-current={managingEditors ? 'page' : undefined}>Editör Yönetimi</Link>
+        </nav>
         <button className="ui-button ui-button--secondary" type="button" disabled={busy} onClick={signOut}>Çıkış yap</button>
       </div>
       {error && <p className="admin-width admin-error" role="alert">{error}</p>}
@@ -90,8 +96,8 @@ function AdminHeader() {
   )
 }
 
-function AdminFrame({ children }: { children: ReactNode }) {
-  return <><AdminHeader /><main className="admin-width admin-main">{children}</main></>
+function AdminFrame({ children, managingEditors = false }: { children: ReactNode; managingEditors?: boolean }) {
+  return <><AdminHeader managingEditors={managingEditors} /><main className="admin-width admin-main">{children}</main></>
 }
 
 function RequestProblem({ error, retry, fallback }: { error: unknown; retry: () => void; fallback: string }) {
@@ -220,6 +226,23 @@ function ExistingPlace({ id, preview }: { id: number; preview: boolean }) {
   )
 }
 
+function EditorsPage() {
+  const { state, retry } = useRequest(getAdminEditors)
+
+  return (
+    <AdminFrame managingEditors>
+      <div className="admin-heading"><h1>Editör Yönetimi</h1></div>
+      {state.status === 'loading' && <StatusPanel>Editör hesapları yükleniyor…</StatusPanel>}
+      {state.status === 'error' && (
+        state.error instanceof ApiError && state.error.status === 403
+          ? <StatusPanel error>Editör hesaplarını yalnızca yöneticiler yönetebilir.</StatusPanel>
+          : <RequestProblem error={state.error} retry={retry} fallback="Editör hesapları yüklenemedi." />
+      )}
+      {state.status === 'success' && <EditorDirectory initialEditors={state.data} />}
+    </AdminFrame>
+  )
+}
+
 function ProtectedPage({ pathname, search }: { pathname: string; search: string }) {
   const { state, retry } = useRequest(checkAdminSession)
   const expired = state.status === 'error' && state.error instanceof ApiError && state.error.status === 401
@@ -243,6 +266,7 @@ function ProtectedPage({ pathname, search }: { pathname: string; search: string 
       <RequestProblem error={state.error} retry={retry} fallback="Oturum kontrol edilemedi." />
     </main>
   }
+  if (pathname === editorsPath) return <EditorsPage />
   if (pathname === placesPath) {
     const raw = new URLSearchParams(search).get('offset') ?? ''
     const offset = /^\d+$/.test(raw) && Number(raw) <= maxApiInteger
@@ -259,7 +283,8 @@ function ProtectedPage({ pathname, search }: { pathname: string; search: string 
 
 export default function AdminApp({ pathname, search }: { pathname: string; search: string }) {
   useEffect(() => {
-    document.title = pathname === loginPath ? 'Admin girişi · Tadimetre' : 'Mekan Yönetimi · Tadimetre'
+    const title = pathname === loginPath ? 'Admin girişi' : pathname === editorsPath ? 'Editör Yönetimi' : 'Mekan Yönetimi'
+    document.title = title + ' · Tadimetre'
   }, [pathname])
   return (
     <div className="admin-shell">
