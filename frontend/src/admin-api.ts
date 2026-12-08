@@ -1,5 +1,13 @@
 import { ApiError, type FocalPoint, type Place, type ScoreDimension } from './api'
 
+export interface EditorAccount {
+  id: number
+  display_name: string
+  email: string
+  is_active: boolean
+  created_at: string
+}
+
 export type PlaceStatus = 'draft' | 'published'
 type LegacyFields = 'city' | 'address' | 'overall_rating' | 'rating' | 'last_visit_date'
 
@@ -84,6 +92,11 @@ export const checkAdminSession = (signal: AbortSignal) => adminRequest<void>('/s
 export const loginAdmin = (username: string, password: string) =>
   adminRequest<void>('/login', { method: 'POST', body: JSON.stringify({ username, password }) })
 export const logoutAdmin = () => adminRequest<void>('/logout', { method: 'POST' })
+export const getAdminEditors = (signal: AbortSignal) => adminRequest<EditorAccount[]>('/editors', { signal })
+export const createAdminEditor = (display_name: string, email: string, password: string) =>
+  adminRequest<EditorAccount>('/editors', { method: 'POST', body: JSON.stringify({ display_name, email, password }) })
+export const setAdminEditorStatus = (id: number, is_active: boolean) =>
+  adminRequest<EditorAccount>('/editors/' + id, { method: 'PATCH', body: JSON.stringify({ is_active }) })
 export const getAdminPlace = (id: number, signal: AbortSignal) =>
   adminRequest<AdminPlace>(`/places/${id}`, { signal })
 export const getAdminPlaces = (offset: number, signal: AbortSignal) =>
