@@ -1,11 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
-import { adminError, getAdminCategories, saveAdminPlace, type AdminPlace, type PlaceStatus } from './admin-api'
+import { adminError, saveAdminPlace, type AdminPlace, type VenueAccess } from './admin-api'
 import { PhotoFraming } from './admin-cover-framing'
 import { VisitDateField } from './admin-visit-date'
 import type { FocalPoint, Photo, ScoreDimension } from './api'
 import { PhotoFrame, TadimetreScore } from './components'
 import { Link, navigate } from './navigation'
-import { useRequest } from './pages'
 
 type GalleryEntry = ({ photo: Photo } | { file: File; id: number }) & { focalPoint?: FocalPoint | null }
 const scores = Array.from({ length: 9 }, (_, index) => 1 + index * 0.5)
@@ -44,7 +43,12 @@ function GalleryPhoto({ entry, label, disabled, onChange }: {
   return <PhotoFrame photo={photo} />
 }
 
-export function AdminEditor({ place }: { place?: AdminPlace }) {
+export function AdminEditor({ place, access, allowPublication = true }: {
+  place?: AdminPlace
+  access: VenueAccess
+  allowPublication?: boolean
+}) {
+  const canSetStatus = access.role === 'admin' && allowPublication && place?.status !== 'pending_review'
   const [gallery, setGallery] = useState<GalleryEntry[]>(() => place?.photos.map((photo) => ({ photo })) ?? [])
   const [dimensions, setDimensions] = useState<Partial<Record<ScoreDimension, number>>>(() => ({
     taste_score: place?.taste_score ?? undefined,
@@ -59,8 +63,7 @@ export function AdminEditor({ place }: { place?: AdminPlace }) {
   const previewRating = completeScores
     ? Math.round(selectedScores.reduce((sum, score) => sum + score, 0) / scoreFields.length * 2) / 2
     : selectedScores.length === 0 ? savedRating : null
-  const { state: categoryState, retry: retryCategories } = useRequest(getAdminCategories)
-  const categories = categoryState.status === 'success' ? categoryState.data : []
+  const categories = access.role === 'admin' ? access.categories : []
   const [categoryChoice, setCategoryChoice] = useState(place ? categoryPrefix + place.category : '')
   const addingCategory = categoryChoice === newCategoryOption
   const [busy, setBusy] = useState(false)
@@ -119,7 +122,8 @@ export function AdminEditor({ place }: { place?: AdminPlace }) {
     event.preventDefault()
     const fields = new FormData(event.currentTarget)
     const value = (name: string) => String(fields.get(name) ?? '').trim()
-    const category = addingCategory ? value('new_category') : categoryChoice.slice(categoryPrefix.length)
+    const category = access.role === 'editor' ? value('category')
+      : addingCategory ? value('new_category') : categoryChoice.slice(categoryPrefix.length)
     if (!category.trim()) {
       setError('Bir kategori seçin veya yeni kategori adını yazın.')
       return
@@ -136,6 +140,9 @@ export function AdminEditor({ place }: { place?: AdminPlace }) {
       files.push(entry.file)
       return { upload_index, ...framing }
     })
+    const selectedStatus = value('status') === 'published' ? 'published' : 'draft'
+    const status = canSetStatus && selectedStatus !== place?.status ? selectedStatus
+      : access.role === 'editor' && !place ? 'draft' : undefined
     setBusy(true)
     setError('')
     try {
@@ -143,7 +150,7 @@ export function AdminEditor({ place }: { place?: AdminPlace }) {
         name: value('name'), city: value('city'), district: value('district'), address: value('address'),
         category: addingCategory || category !== place?.category ? category : undefined,
         ...dimensions, last_visit_date: value('last_visit_date'),
-        short_review: value('short_review') || null, status: value('status') as PlaceStatus,
+        short_review: value('short_review') || null, status,
       }, photos, files)
       navigate('/admin/places')
     } catch (failure) {
@@ -167,13 +174,14 @@ export function AdminEditor({ place }: { place?: AdminPlace }) {
           <label>Şehir<input name="city" maxLength={120} defaultValue={place?.city ?? ''} required /></label>
           <label>İlçe<input name="district" maxLength={120} defaultValue={place?.district} required /></label>
           <label className="admin-full">Açık adres<input name="address" maxLength={500} defaultValue={place?.address ?? ''} required /></label>
-          <div className="admin-field">
+          {access.role === 'editor' ? (
+            <label>Kategori<input name="category" maxLength={80} defaultValue={place?.category} required /></label>
+          ) : <div className="admin-field">
             <label htmlFor="admin-category">Kategori</label>
             <select
               id="admin-category"
               value={categoryChoice}
               onChange={(event) => setCategoryChoice(event.currentTarget.value)}
-              disabled={categoryState.status !== 'success'}
               required
             >
               <option value="" disabled>Kategori seçin</option>
@@ -183,29 +191,31 @@ export function AdminEditor({ place }: { place?: AdminPlace }) {
               {categories.map((name) => <option key={name} value={categoryPrefix + name}>{name}</option>)}
               <option value={newCategoryOption}>+ Yeni kategori ekle</option>
             </select>
-            {categoryState.status === 'loading' && <p className="admin-help" role="status">Kategoriler yükleniyor…</p>}
-            {categoryState.status === 'error' && (
-              <p className="admin-help" role="status">
-                Kategoriler yüklenemedi.{' '}
-                <button className="ui-button ui-button--secondary ui-button--compact" type="button" onClick={retryCategories}>Tekrar dene</button>
-              </p>
-            )}
+
             {addingCategory && (
               <label>Yeni kategori adı
                 <input name="new_category" maxLength={80} required />
                 <span className="admin-help">Eşleşen bir ad varsa mevcut kategori kullanılır.</span>
               </label>
             )}
-          </div>
+          </div>}
           <VisitDateField initial={place?.last_visit_date} />
 
-          <div className="admin-field">
-            <label htmlFor="admin-publication">Yayın durumu</label>
-            <select id="admin-publication" name="status" defaultValue={place?.status ?? 'draft'}>
-              <option value="draft">Taslak</option>
-              <option value="published">Yayında</option>
-            </select>
-          </div>
+          {canSetStatus ? (
+            <div className="admin-field">
+              <label htmlFor="admin-publication">Yayın durumu</label>
+              <select id="admin-publication" name="status" defaultValue={place?.status ?? 'draft'}>
+                <option value="draft">Taslak</option>
+                <option value="published">Yayında</option>
+              </select>
+            </div>
+          ) : (
+            <p className="admin-help admin-full">
+              {place?.status === 'pending_review' ? 'İncelemede. Yayın durumu mekan listesindeki inceleme işlemlerinden değiştirilebilir.'
+                : access.role === 'editor' ? 'Taslak olarak kaydedilir. İncelemeye mekan listesinden gönderebilirsiniz.'
+                  : 'Taslak. Yayınlamak için editörün incelemeye göndermesi gerekir.'}
+            </p>
+          )}
           <div className="admin-full admin-field">
             <label htmlFor="admin-review">Kısa yorum</label>
             <textarea id="admin-review" name="short_review" rows={4} maxLength={2000} defaultValue={place?.short_review ?? ''} />

@@ -8,12 +8,18 @@ export interface EditorAccount {
   created_at: string
 }
 
-export type PlaceStatus = 'draft' | 'published'
+export type PlaceStatus = 'draft' | 'pending_review' | 'published'
+export type ReviewAction = 'submit' | 'approve' | 'reject'
+export type VenueAccess = { role: 'admin'; categories: string[] } | { role: 'editor' }
 type LegacyFields = 'city' | 'address' | 'overall_rating' | 'rating' | 'last_visit_date'
 
 export type AdminPlace = Omit<Place, LegacyFields> & {
   [Key in LegacyFields]: Place[Key] | null
-} & { status: PlaceStatus }
+} & {
+  status: PlaceStatus
+  created_by: number | null
+  updated_by: number | null
+}
 
 export interface PlaceFields extends Partial<Record<ScoreDimension, number>> {
   name: string
@@ -23,7 +29,7 @@ export interface PlaceFields extends Partial<Record<ScoreDimension, number>> {
   category?: string
   last_visit_date: string
   short_review: string | null
-  status: PlaceStatus
+  status?: 'draft' | 'published'
 }
 
 type PhotoSelection = ({ photo_id: number } | { upload_index: number }) & { focal_point?: FocalPoint | null }
@@ -101,7 +107,23 @@ export const getAdminPlace = (id: number, signal: AbortSignal) =>
   adminRequest<AdminPlace>(`/places/${id}`, { signal })
 export const getAdminPlaces = (offset: number, signal: AbortSignal) =>
   adminRequest<{ items: AdminPlace[] }>(`/places?limit=${adminPageSize + 1}&offset=${offset}`, { signal })
-export const getAdminCategories = (signal: AbortSignal) => adminRequest<string[]>('/places/categories', { signal })
+export async function getVenueAccess(signal: AbortSignal): Promise<VenueAccess> {
+  await checkAdminSession(signal)
+  // The session response has no role. The category catalog is admin-only.
+  try {
+    const categories = await adminRequest<string[]>('/places/categories', { signal })
+    return { role: 'admin', categories }
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 403) return { role: 'editor' }
+    throw error
+  }
+}
+
+export const reviewAdminPlace = (place: AdminPlace, action: ReviewAction) =>
+  adminRequest<AdminPlace>('/places/' + place.id + '/' + action, {
+    method: 'POST',
+    headers: { 'X-Place-Version': place.updated_at },
+  })
 export const deleteAdminPlace = (id: number) =>
   adminRequest<void>(`/places/${id}`, { method: 'DELETE' })
 

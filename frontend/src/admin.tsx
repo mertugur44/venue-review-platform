@@ -1,7 +1,8 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import {
-  adminError, adminPageSize, checkAdminSession, deleteAdminPlace, getAdminPlace,
-  getAdminEditors, getAdminPlaces, loginAdmin, logoutAdmin, sessionExpiredEvent, type AdminPlace,
+  adminError, adminPageSize, deleteAdminPlace, getAdminPlace,
+  getAdminEditors, getAdminPlaces, getVenueAccess, loginAdmin, logoutAdmin, reviewAdminPlace, sessionExpiredEvent,
+  type AdminPlace, type ReviewAction, type VenueAccess,
 } from './admin-api'
 import { AdminEditor } from './admin-editor'
 import { EditorDirectory } from './admin-editors'
@@ -14,6 +15,13 @@ import './admin.css'
 const placesPath = '/admin/places'
 const loginPath = '/admin/login'
 const editorsPath = '/admin/editors'
+const statusLabels = { draft: 'Taslak', pending_review: 'İncelemede', published: 'Yayında' } as const
+const reviewLabels = {
+  submit: 'İncelemeye Gönder',
+  approve: 'Onayla ve Yayınla',
+  reject: 'Taslağa Geri Gönder',
+} as const
+const noEditorAccounts = async () => []
 const placeRoute = /^\/admin\/places\/([1-9]\d*)\/(edit|preview)$/
 
 function loginUrl(pathname: string, search: string) {
@@ -64,7 +72,7 @@ function LoginPage({ search }: { search: string }) {
   )
 }
 
-function AdminHeader({ managingEditors }: { managingEditors: boolean }) {
+function AdminHeader({ role, managingEditors }: { role: VenueAccess['role']; managingEditors: boolean }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
@@ -86,8 +94,11 @@ function AdminHeader({ managingEditors }: { managingEditors: boolean }) {
       <div className="admin-width admin-header-inner">
         <TadimetreWordmark href={placesPath} />
         <nav className="admin-nav" aria-label="Admin menüsü">
-          <Link className="ui-button ui-button--compact" href={placesPath} aria-current={!managingEditors ? 'true' : undefined}>Mekanlar</Link>
-          <Link className="ui-button ui-button--compact" href={editorsPath} aria-current={managingEditors ? 'page' : undefined}>Editör Yönetimi</Link>
+          <Link className="ui-button ui-button--compact" href={placesPath} aria-current={!managingEditors ? 'true' : undefined}>
+            {role === 'admin' ? 'Mekanlar' : 'Mekanlarım'}
+          </Link>
+          {role === 'admin' && <Link className="ui-button ui-button--compact" href={editorsPath}
+            aria-current={managingEditors ? 'page' : undefined}>Editör Yönetimi</Link>}
         </nav>
         <button className="ui-button ui-button--secondary" type="button" disabled={busy} onClick={signOut}>Çıkış yap</button>
       </div>
@@ -96,8 +107,12 @@ function AdminHeader({ managingEditors }: { managingEditors: boolean }) {
   )
 }
 
-function AdminFrame({ children, managingEditors = false }: { children: ReactNode; managingEditors?: boolean }) {
-  return <><AdminHeader managingEditors={managingEditors} /><main className="admin-width admin-main">{children}</main></>
+function AdminFrame({ children, role, managingEditors = false }: {
+  children: ReactNode
+  role: VenueAccess['role']
+  managingEditors?: boolean
+}) {
+  return <><AdminHeader role={role} managingEditors={managingEditors} /><main className="admin-width admin-main">{children}</main></>
 }
 
 function RequestProblem({ error, retry, fallback }: { error: unknown; retry: () => void; fallback: string }) {
@@ -110,19 +125,47 @@ function RequestProblem({ error, retry, fallback }: { error: unknown; retry: () 
 }
 
 function StatusLabel({ status }: { status: AdminPlace['status'] }) {
-  return <span className={`admin-status admin-status-${status}`}>{status === 'published' ? 'Yayında' : 'Taslak'}</span>
+  return <span className={`admin-status admin-status-${status}`}>{statusLabels[status]}</span>
+}
+
+function useEditorAccounts(role: VenueAccess['role']) {
+  const { state } = useRequest(role === 'admin' ? getAdminEditors : noEditorAccounts)
+  return state.status === 'success' ? state.data : undefined
+}
+
+function PlaceAudit({ place, accounts }: { place: AdminPlace; accounts: ReturnType<typeof useEditorAccounts> }) {
+  function label(id: number | null) {
+    if (id === null) return '—'
+    return accounts?.find((editor) => editor.id === id)?.display_name ?? (accounts ? 'Hesap #' + id : '—')
+  }
+
+  return (
+    <dl className="admin-audit">
+      <div><dt>Ekleyen</dt><dd>{label(place.created_by)}</dd></div>
+      <div><dt>Son düzenleyen</dt><dd>{label(place.updated_by)}</dd></div>
+    </dl>
+  )
 }
 
 function listPath(offset: number) {
   return offset > 0 ? `${placesPath}?offset=${offset}` : placesPath
 }
 
-function AdminPlaceCard({ place, deleting, onDelete }: {
+function AdminPlaceCard({ place, editor, accounts, busy, removing, onDelete, onReview }: {
   place: AdminPlace
-  deleting?: number
+  editor: boolean
+  accounts: ReturnType<typeof useEditorAccounts>
+  busy: boolean
+  removing: boolean
   onDelete: (place: AdminPlace) => void
+  onReview: (place: AdminPlace, action: ReviewAction) => void
 }) {
+  const readOnly = editor && place.status !== 'draft'
+  const actions: ReviewAction[] = editor
+    ? (readOnly ? [] : ['submit'])
+    : (place.status === 'pending_review' ? ['approve', 'reject'] : [])
   const titleId = `admin-place-${place.id}`
+  const Heading = editor ? 'h3' : 'h2'
   const placePath = `${placesPath}/${place.id}`
   return (
     <article className="admin-place-card" aria-labelledby={titleId}>
@@ -132,7 +175,7 @@ function AdminPlaceCard({ place, deleting, onDelete }: {
           <p className="category">{place.category}</p>
           <StatusLabel status={place.status} />
         </div>
-        <h2 id={titleId}>{place.name}</h2>
+        <Heading id={titleId}>{place.name}</Heading>
         <p className="location">{[place.district, place.city].filter(Boolean).join(' / ')}</p>
         {place.overall_rating === null ? (
           <p className="admin-score-empty">Puan girilmemiş</p>
@@ -143,29 +186,73 @@ function AdminPlaceCard({ place, deleting, onDelete }: {
             <VisitDate date={place.last_visit_date} compact />
           ) : '—'}</dd>
         </dl>
+        {editor ? readOnly && <p className="admin-help">Salt okunur</p> : <PlaceAudit place={place} accounts={accounts} />}
       </div>
       <div className="admin-place-actions">
-        <Link className="ui-button ui-button--secondary ui-button--compact" href={`${placePath}/edit`}>Düzenle</Link>
+        {!readOnly && <Link className="ui-button ui-button--secondary ui-button--compact" href={`${placePath}/edit`}>Düzenle</Link>}
         <Link className="ui-button ui-button--compact" href={`${placePath}/preview`}>Önizle</Link>
-        <button className="ui-button ui-button--destructive ui-button--compact" type="button" disabled={deleting !== undefined} onClick={() => onDelete(place)}>
-          {deleting === place.id ? 'Siliniyor…' : 'Sil'}
-        </button>
+        {!editor && <button className="ui-button ui-button--destructive ui-button--compact" type="button"
+          disabled={busy} onClick={() => onDelete(place)}>
+          {removing ? 'Siliniyor…' : 'Sil'}
+        </button>}
       </div>
+      {actions.length > 0 && <div className="admin-place-actions">
+        {actions.map((action) => (
+          <button key={action} type="button" disabled={busy} onClick={() => onReview(place, action)}
+            className={'ui-button ui-button--compact ' + (action === 'reject' ? 'ui-button--secondary' : 'ui-button--primary')}>
+            {reviewLabels[action]}
+          </button>
+        ))}
+      </div>}
     </article>
   )
 }
 
-function PlacesList({ offset }: { offset: number }) {
+function PlacesList({ offset, role }: { offset: number; role: VenueAccess['role'] }) {
+  const editor = role === 'editor'
+  const accounts = useEditorAccounts(role)
   const [load] = useState(() => (signal: AbortSignal) => getAdminPlaces(offset, signal))
   const { state, retry } = useRequest(load)
   const [deleting, setDeleting] = useState<number>()
+  const [reviewing, setReviewing] = useState(false)
   const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
   const places = state.status === 'success' ? state.data.items.slice(0, adminPageSize) : []
+
+  async function review(place: AdminPlace, action: ReviewAction) {
+    setReviewing(true)
+    setError('')
+    setNotice('')
+    try {
+      const updated = await reviewAdminPlace(place, action)
+      setNotice(updated.name + ' · ' + statusLabels[updated.status])
+      retry()
+    } catch (failure) {
+      setError(action === 'approve' && failure instanceof ApiError && failure.status === 422
+        ? 'Yayınlamak için mekanın zorunlu alanlarını doldurun.'
+        : adminError(failure, 'Mekanın durumu güncellenemedi. Tekrar deneyin.'))
+    } finally {
+      setReviewing(false)
+    }
+  }
+
+  function cards(items: AdminPlace[]) {
+    return (
+      <div className="admin-place-grid">
+        {items.map((place) => (
+          <AdminPlaceCard key={place.id} place={place} editor={editor} accounts={accounts}
+            busy={reviewing || deleting !== undefined} removing={deleting === place.id}
+            onDelete={remove} onReview={review} />
+        ))}
+      </div>
+    )
+  }
 
   async function remove(place: AdminPlace) {
     if (!window.confirm(`“${place.name}” adlı mekanı ve fotoğraflarını kalıcı olarak silmek istiyor musunuz?`)) return
     setDeleting(place.id)
     setError('')
+    setNotice('')
     try {
       await deleteAdminPlace(place.id)
       if (places.length === 1 && offset > 0) navigate(listPath(offset - adminPageSize), true)
@@ -180,19 +267,27 @@ function PlacesList({ offset }: { offset: number }) {
   return (
     <>
       <div className="admin-heading">
-        <h1>Mekanlar</h1>
+        <h1>{editor ? 'Editör çalışma alanı' : 'Mekanlar'}</h1>
         <Link className="ui-button ui-button--primary" href={`${placesPath}/new`}>Yeni Mekan Ekle</Link>
       </div>
       {error && <p className="admin-error" role="alert">{error}</p>}
+      {notice && <div className="admin-heading" role="status">{notice}</div>}
       {state.status === 'loading' && <StatusPanel>Mekanlar yükleniyor…</StatusPanel>}
       {state.status === 'error' && <RequestProblem error={state.error} retry={retry} fallback="Mekanlar yüklenemedi." />}
-      {state.status === 'success' && (places.length ? (
-        <div className="admin-place-grid">
-          {places.map((place) => (
-            <AdminPlaceCard key={place.id} place={place} deleting={deleting} onDelete={remove} />
-          ))}
+      {state.status === 'success' && (editor ? (
+        <div className="admin-stack">
+          {(['draft', 'pending_review'] as const).map((status) => {
+            const items = places.filter((place) => place.status === status)
+            return (
+              <section className="admin-stack" key={status} aria-labelledby={'editor-' + status}>
+                <h2 id={'editor-' + status}>{status === 'draft' ? 'Taslaklar' : statusLabels[status]}</h2>
+                {items.length ? cards(items) : <StatusPanel>Bu sayfada {status === 'draft' ? 'taslak' : 'incelemede olan'} mekan yok.</StatusPanel>}
+              </section>
+            )
+          })}
         </div>
-      ) : <StatusPanel>{offset ? 'Bu sayfada mekan yok.' : 'Henüz mekan eklenmedi.'}</StatusPanel>)}
+      ) : places.length ? cards(places)
+        : <StatusPanel>{offset ? 'Bu sayfada mekan yok.' : 'Henüz mekan eklenmedi.'}</StatusPanel>)}
       {state.status === 'success' && <nav className="pagination" aria-label="Admin liste sayfaları">
         {offset > 0 && <Link href={listPath(offset - adminPageSize)}>← Önceki</Link>}
         {state.data.items.length > adminPageSize && offset + adminPageSize <= maxApiInteger &&
@@ -202,25 +297,31 @@ function PlacesList({ offset }: { offset: number }) {
   )
 }
 
-function ExistingPlace({ id, preview }: { id: number; preview: boolean }) {
+function ExistingPlace({ id, preview, access }: { id: number; preview: boolean; access: VenueAccess }) {
+  const accounts = useEditorAccounts(access.role)
   const [load] = useState(() => (signal: AbortSignal) => getAdminPlace(id, signal))
   const { state, retry } = useRequest(load)
   if (state.status === 'loading') return <StatusPanel>Mekan yükleniyor…</StatusPanel>
   if (state.status === 'error') return <RequestProblem error={state.error} retry={retry} fallback="Mekan yüklenemedi." />
   const place = state.data
-  if (!preview) return <AdminEditor place={place} />
+  const readOnly = access.role === 'editor' && place.status !== 'draft'
+  const allowPublication = place.status !== 'draft' || place.created_by === null ||
+    (accounts !== undefined && !accounts.some((account) => account.id === place.created_by))
+  if (!preview && !readOnly) return <AdminEditor place={place} access={access} allowPublication={allowPublication} />
   return (
     <div className="admin-preview">
       <div className="admin-preview-tools">
         <Link className="ui-button ui-button--compact" href={placesPath}>← Mekanlara dön</Link>
         <div className="admin-preview-actions">
           <StatusLabel status={place.status} />
-          <Link className="ui-button ui-button--secondary" href={`${placesPath}/${id}/edit`}>Düzenle</Link>
+          {!readOnly && <Link className="ui-button ui-button--secondary" href={`${placesPath}/${id}/edit`}>Düzenle</Link>}
           {place.status === 'published' && <Link className="ui-button" href={`/mekanlar/${id}`} target="_blank" rel="noreferrer">
             Yayındaki sayfayı aç
           </Link>}
         </div>
       </div>
+      {readOnly && <p className="admin-help admin-heading">Bu mekan incelemedeyken düzenlenemez.</p>}
+      {access.role === 'admin' && <div className="admin-heading"><PlaceAudit place={place} accounts={accounts} /></div>}
       <PlaceDetail place={place} titleAside={place.overall_rating === null ? null : <TadimetreScore value={place.overall_rating} />} />
     </div>
   )
@@ -230,7 +331,7 @@ function EditorsPage() {
   const { state, retry } = useRequest(getAdminEditors)
 
   return (
-    <AdminFrame managingEditors>
+    <AdminFrame role="admin" managingEditors>
       <div className="admin-heading"><h1>Editör Yönetimi</h1></div>
       {state.status === 'loading' && <StatusPanel>Editör hesapları yükleniyor…</StatusPanel>}
       {state.status === 'error' && (
@@ -244,7 +345,7 @@ function EditorsPage() {
 }
 
 function ProtectedPage({ pathname, search }: { pathname: string; search: string }) {
-  const { state, retry } = useRequest(checkAdminSession)
+  const { state, retry } = useRequest(getVenueAccess)
   const expired = state.status === 'error' && state.error instanceof ApiError && state.error.status === 401
 
   useEffect(() => {
@@ -266,19 +367,22 @@ function ProtectedPage({ pathname, search }: { pathname: string; search: string 
       <RequestProblem error={state.error} retry={retry} fallback="Oturum kontrol edilemedi." />
     </main>
   }
-  if (pathname === editorsPath) return <EditorsPage />
+  const access = state.data
+  if (pathname === editorsPath) return access.role === 'admin' ? <EditorsPage /> : (
+    <AdminFrame role="editor"><StatusPanel error>Editör hesaplarını yalnızca yöneticiler yönetebilir.</StatusPanel></AdminFrame>
+  )
   if (pathname === placesPath) {
     const raw = new URLSearchParams(search).get('offset') ?? ''
     const offset = /^\d+$/.test(raw) && Number(raw) <= maxApiInteger
       ? Math.floor(Number(raw) / adminPageSize) * adminPageSize : 0
-    return <AdminFrame><PlacesList key={offset} offset={offset} /></AdminFrame>
+    return <AdminFrame role={access.role}><PlacesList key={offset} offset={offset} role={access.role} /></AdminFrame>
   }
-  if (pathname === `${placesPath}/new`) return <AdminFrame><AdminEditor /></AdminFrame>
+  if (pathname === `${placesPath}/new`) return <AdminFrame role={access.role}><AdminEditor access={access} /></AdminFrame>
   const match = placeRoute.exec(pathname)
   if (match && Number(match[1]) <= maxApiInteger) {
-    return <AdminFrame><ExistingPlace id={Number(match[1])} preview={match[2] === 'preview'} /></AdminFrame>
+    return <AdminFrame role={access.role}><ExistingPlace id={Number(match[1])} preview={match[2] === 'preview'} access={access} /></AdminFrame>
   }
-  return <AdminFrame><StatusPanel><h1>Sayfa bulunamadı</h1><Link href={placesPath}>Mekanlara dön</Link></StatusPanel></AdminFrame>
+  return <AdminFrame role={access.role}><StatusPanel><h1>Sayfa bulunamadı</h1><Link href={placesPath}>Mekanlara dön</Link></StatusPanel></AdminFrame>
 }
 
 export default function AdminApp({ pathname, search }: { pathname: string; search: string }) {
