@@ -15,24 +15,25 @@ from sqlalchemy.orm import Session
 
 from app.assistant.context import (
     SearchContext, comparison_names, is_follow_up_comparison, resolve_context, resolve_public_comparison,
-    structured_comparison,
+    structured_comparison, structured_multi_search,
 )
 from app.assistant.generation import generate_plan, render_answer
 from app.assistant.preferences import LABELS
 from app.assistant.schemas import (
     MAX_SNIPPET_LENGTH, MAX_SOURCES, ChatRequest, ChatResult, NoEvidence, Retrieved, SourceCard,
 )
-from app.categories import category_key
+from app.categories import TURKISH_LOWER, category_key
 from app.models import Photo, Place
 from app.photo_storage import is_managed, managed_photo_url
-from app.place_queries import place_filter_conditions, public_fields
+from app.place_queries import physical_venue_key, place_filter_conditions, public_fields
 from app.places import public_router
 from app.rag.embeddings import EmbeddingLoader, EmbeddingProvider, normalize_embedding
 from app.rag.providers.llm.interface import GenerationLoader, GenerationSettings, NativeToolProvider
 from app.rag.repository import (
     PlaceEvidence, live_place_sources, metadata_place_sources, revalidate_place_sources, search_chunks,
+    sibling_evaluation_ids,
 )
-from app.rag.service import semantic_search
+from app.rag.service import embed_search_query
 from app.schemas import PhotoUrl
 from app.venue_scores import SCORE_DIMENSIONS, ScoreDimension
 
@@ -111,13 +112,39 @@ def _reason_excerpt(db: Session, provider: EmbeddingProvider, question: str, evi
         return evidence
 
 
+def _with_support(primary: PlaceEvidence, reviews: Sequence[PlaceEvidence]) -> PlaceEvidence:
+    seen = {" ".join(primary.content.translate(TURKISH_LOWER).casefold().split())}
+    supporting = []
+    for review in reviews:
+        text = " ".join(review.content.translate(TURKISH_LOWER).casefold().split())
+        if review.venue_key == primary.venue_key and text not in seen:
+            supporting.append(review)
+            seen.add(text)
+    return replace(primary, supporting_reviews=tuple(supporting))
+
+
+def _live_support(db: Session, primary: PlaceEvidence, context: SearchContext) -> PlaceEvidence:
+    ids = sibling_evaluation_ids(db, primary)
+    if not ids:
+        return primary
+    reviews = live_place_sources(
+        db, **replace(context, place_ids=ids).scope, limit=MAX_SOURCES - 1,
+        max_content_length=MAX_SNIPPET_LENGTH, allow_review_prefix=True, distinct_venues=False,
+    )
+    return _with_support(primary, reviews)
+
+
 def _revalidate_evidence(
     db: Session, evidence: Sequence[PlaceEvidence], context: SearchContext,
 ) -> list[PlaceEvidence]:
-    return revalidate_place_sources(
+    if not evidence:
+        return []
+    original_keys = {item.place_id: item.venue_key for item in evidence}
+    current = revalidate_place_sources(
         db, evidence, district=context.district, category=context.category,
         min_rating=context.min_rating, score_filters=context.score_filters, exact_scores=context.exact_scores,
     )
+    return [item for item in current if item.venue_key == original_keys[item.place_id]]
 
 
 def _semantic_evidence(db: Session, loader: EmbeddingLoader, context: SearchContext) -> list[PlaceEvidence]:
@@ -133,8 +160,9 @@ def _semantic_evidence(db: Session, loader: EmbeddingLoader, context: SearchCont
         except Exception as exc:
             raise AssistantUnavailable("embedding_setup") from exc
         try:
-            hits = semantic_search(
-                db, provider, context.query, **context.scope, limit=2,
+            query = embed_search_query(provider, context.query)
+            hits = search_chunks(
+                db, query, model_id=provider.model_id, **context.scope, limit=2,
                 distinct_places=True, max_content_length=MAX_SNIPPET_LENGTH,
             )
         except Exception as exc:
@@ -150,6 +178,17 @@ def _semantic_evidence(db: Session, loader: EmbeddingLoader, context: SearchCont
         if context.original_question:
             best = _reason_excerpt(db, provider, context.original_question, best)
             return _revalidate_evidence(db, [best], context)
+        ids = sibling_evaluation_ids(db, best)
+        if ids:
+            try:
+                supporting = search_chunks(
+                    db, query, model_id=provider.model_id, **replace(context, place_ids=ids).scope,
+                    limit=MAX_SOURCES - 1, max_distance=cutoff,
+                    distinct_evaluations=True, max_content_length=MAX_SNIPPET_LENGTH,
+                )
+            except Exception as exc:
+                raise AssistantUnavailable("semantic_retrieval") from exc
+            best = _with_support(best, supporting)
         return [best]
     finally:
         inference_slot.release()
@@ -212,7 +251,9 @@ def _recommendation_answer(context: SearchContext, count: int, *, partial: bool 
     return f"Senin için {description}{quantity} {noun} buldum{ending}"
 
 
-def _metadata_reply(db: Session, context: SearchContext, *, browse_categories: bool = False) -> ChatResult | None:
+def _metadata_reply(
+    db: Session, context: SearchContext, *, browse_categories: bool = False, max_results: int = MAX_SOURCES,
+) -> ChatResult | None:
     if not any((
         context.category, context.district, context.min_rating, context.score_filters,
     )):
@@ -222,7 +263,7 @@ def _metadata_reply(db: Session, context: SearchContext, *, browse_categories: b
         "exact_scores": sorted(context.exact_scores) or None,
     }
     grouped = context.confirmed_scores and not (context.category or context.query or context.place_ids)
-    limit = 1 if context.query or (context.bare_category and not browse_categories) else MAX_SOURCES
+    limit = 1 if context.query or (context.bare_category and not browse_categories) else max_results
     matches = metadata_place_sources(db, **context.scope, limit=limit, group_by_category=grouped)
     if not matches:
         return None
@@ -286,10 +327,11 @@ def _comparison_answer(evidence: Sequence[PlaceEvidence], *, include_notes: bool
         displayed = " / ".join("—" if value is None else score(value) for value in values)
         lines.append(f"{LABELS[dimension]} {displayed} ({difference})")
     for index, item in enumerate(evidence, start=1):
-        if not item.content:
+        note = item.content or next((review.content for review in item.supporting_reviews), "")
+        if not note:
             lines.append(f"{index}. mekan için doğrulanmış değerlendirme yok.")
         elif include_notes:
-            sentence = SENTENCE_BREAK.split(item.content.strip(), maxsplit=1)[0]
+            sentence = SENTENCE_BREAK.split(note.strip(), maxsplit=1)[0]
             excerpt = sentence[:64].rstrip() + ("…" if len(sentence) > 64 else "")
             lines.append(f"{index}. not · “{excerpt}”")
     return "\n".join(lines)
@@ -318,6 +360,7 @@ def _compare_places(
             sources=_source_cards(db, evidence), applied_filters=context.applied_filters,
             score_filters=context.score_filters or None, exact_scores=sorted(context.exact_scores) or None,
         )
+    evidence = [_live_support(db, item, context) for item in evidence]
     db.rollback()
     plan = generate_plan(settings, question, evidence, comparison=True)
 
@@ -325,9 +368,13 @@ def _compare_places(
     metadata = metadata_place_sources(db, **context.scope, limit=MAX_SOURCES, include_scores=SCORE_DIMENSIONS)
     if len(metadata) != len(ids):
         return _no_matching(context)
-    current_reviews = _revalidate_evidence(db, reviews, context) if reviews else []
-    evidence = _comparison_sources(ids, metadata, current_reviews)
-    generated = plan is not None and len(current_reviews) == len(reviews)
+    current_reviews = _revalidate_evidence(db, reviews, context)
+    support = [review for item in evidence for review in item.supporting_reviews]
+    current_support = _revalidate_evidence(db, support, context)
+    evidence = [
+        _with_support(item, current_support) for item in _comparison_sources(ids, metadata, current_reviews)
+    ]
+    generated = plan is not None and len(current_reviews) == len(reviews) and len(current_support) == len(support)
     return Retrieved(
         status="success" if generated else "retrieval_only",
         answer=_comparison_answer(evidence, include_notes=generated),
@@ -352,7 +399,17 @@ def respond(
                     status="insufficient_evidence", answer="Karşılaştırmak istediğin mekanları belirtir misin?",
                     applied_filters=[],
                 )
-            return _compare_places(db, request.message, SearchContext("", None, None, ids), comparison_settings, len(ids))
+            context = SearchContext("", None, None, ids)
+            keys = dict(db.execute(select(Place.id, physical_venue_key).where(
+                *public_fields, Place.id.in_(ids),
+            )).all())
+            if len(keys) != len(ids):
+                return _no_matching(context)
+            distinct = {}
+            for evaluation_id in ids:
+                distinct.setdefault(keys[evaluation_id], evaluation_id)
+            ids = list(distinct.values())
+            return _compare_places(db, request.message, replace(context, place_ids=ids), comparison_settings, len(ids))
         if names and (ids := resolve_public_comparison(db, names)) is not None:
             return _compare_places(db, request.message, SearchContext("", None, None, ids), comparison_settings, len(ids))
         if workflow:
@@ -363,6 +420,11 @@ def respond(
             )):
                 return _compare_places(db, request.message, comparison, comparison_settings, count)
     browse_categories = os.getenv("RAG_MODE", "local").strip() == "production"
+    if browse_categories and (multi := structured_multi_search(request.message)):
+        criteria, count = multi
+        context = resolve_context(db, request.model_copy(update={"message": criteria}), browse_categories=True)
+        if not (context.query or context.clarification) and context.category:
+            return _metadata_reply(db, context, browse_categories=True, max_results=count) or _no_matching(context)
     context = resolve_context(db, request, browse_categories=browse_categories)
     if context.clarification:
         return NoEvidence(status="insufficient_evidence", answer=context.clarification, applied_filters=[])
@@ -380,6 +442,8 @@ def respond(
         )
     plan = None
     if evidence:
+        if not context.query:
+            evidence = [_live_support(db, item, context) for item in evidence]
         settings = comparison_settings if comparison_requested else _load_generation(generation_loader)
         if settings is not None:
             # Do not hold the retrieval transaction open during generation.

@@ -9,7 +9,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.assistant.schemas import MAX_ANSWER_LENGTH, MAX_SOURCES, VenueId
-from app.assistant.tools import run_tools
+from app.assistant.tools import review_payload, run_tools
 from app.rag.providers.llm.interface import GenerationSettings, NativeToolProvider
 from app.rag.repository import PlaceEvidence
 
@@ -61,7 +61,7 @@ def generate_plan(
     start = perf_counter()
     try:
         candidates = [
-            {"venue_id": item.place_id, "snippet": item.content, **({"name": item.place_name} if comparison else {})}
+            {"venue_id": item.place_id, **review_payload(item), **({"name": item.place_name} if comparison else {})}
             for item in evidence
         ]
         payload = json.dumps({"question": question, "evidence": candidates}, ensure_ascii=False)

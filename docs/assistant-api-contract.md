@@ -152,12 +152,12 @@ Non-2xx hata gövdesinde yalnızca `status: error` ve `error: {code, message}` b
 
 | Alan | Kural |
 | --- | --- |
-| `venue_id`, `name`, `url` | Kimlik ve ad güncel public mekan kaydından. Link backend’in ürettiği göreli `/mekanlar/{venue_id}` rotası. |
+| `venue_id`, `name`, `url` | Kimlik ve ad, fiziksel mekan için seçilen güncel public değerlendirmeden gelir. Geriye uyumluluk için `venue_id` ve `/mekanlar/{venue_id}` bağlantısı değerlendirme kimliğini kullanır. |
 | `rating`, `category`, `district` | Aynı güncel public kayıttan alınır. `rating` mevcut `overall_rating` değeridir ve JSON sayısıdır. Kullanıcı sorgusuna göre üretilen bir puan değildir. |
 | `cover_photo_url` | Ana görsel için public galerinin ilk kullanılabilir URL’si veya `null`. Mevcut public fotoğraf rotası ve geçerli HTTP(S) medya adresleri kullanılabilir. URL’yi model seçmez. |
 | `source_type`, `snippet` | `short_review` ve `historical_review` kartlarında `snippet`, canlı kaynaktan 1–320 karakterlik birebir alıntıdır. `venue_metadata` kartları yalnız doğrulanmış mekan alanlarını içerir ve `snippet` boş olur. |
 
-V1’de mekan başına bir kart, cevap başına en fazla **3 farklı mekan**. Aynı mekanda birden çok parça varsa o yanıtın gerekçesini en açık destekleyen kesit seçilir. Tek alıntının desteklemediği iddialar yanıta eklenmez. `sources` sırası, öneri sırasıdır. Model sayı dizilerini, teknik cosine skorunu, iç review/chunk kimliğini ve ham top-k listesini public yanıta koymaya gerek yoktur.
+V1’de mekan başına bir kart, cevap başına en fazla **3 farklı mekan**. Aynı fiziksel mekana ait yayınlanmış değerlendirmeler, sonuç sınırı ve semantik mesafe farkı uygulanmadan önce tek aday olarak gruplanır. Karttaki puan ve alıntı, seçilen değerlendirmeye aittir. Farklı değerlendirmelerin puanları birleştirilmez. Tek alıntının desteklemediği iddialar yanıta eklenmez. `sources` sırası, öneri sırasıdır. Model sayı dizilerini, teknik cosine skorunu, iç review/chunk kimliğini ve ham top-k listesini public yanıta koymaya gerek yoktur.
 
 Sorgu vektörü hazırlanırken “olan bir yer” gibi genel son ifadeler çıkarılır. Model yanıtı için kullanıcı sorusu özgün haliyle kullanılır. İndeksleyici uzun yorumları 320 karakteri aşmayan birebir kesitlere böler. Önceden indekslenmiş daha uzun parçalar yeniden indekslenene kadar elenir. Semantik aramada daha düşük cosine mesafesi daha yakın eşleşmedir. Varsayılan üst sınır `0.48` değeridir ve `RAG_ASSISTANT_MAX_DISTANCE` ile değiştirilebilir. En yakın iki farklı mekanın mesafesi arasında `0.035` fark yoksa sistem `insufficient_evidence` döner. Bu fark, ikinci mekan üst sınırın hemen dışında kalsa da kontrol edilir. Semantik arama en fazla bir kart döndürür. Yalnızca SQL filtresi içeren istekler en fazla üç kart döndürebilir. Model değiştiğinde eşiği etiketli geliştirme verisiyle yeniden belirlemek gerekir.
 
@@ -177,7 +177,7 @@ Inference sırasında veri değişebileceğinden yanıtı biçimlendirmeden önc
 | --- | --- |
 | `search_places` | Mevcut doğrulanmış adayları listeler. İlçe veya kategoriyle bu listeyi daraltabilir. |
 | `get_place_details` | Bir adayın adı, kategorisi, ilçesi, puanı ve kamusal bağlantısı. |
-| `get_review_evidence` | Ortak retrieval’ın aday için seçip doğruladığı yorum alıntısı. |
+| `get_review_evidence` | Ortak retrieval’ın aday için doğruladığı alıntı. Başka yayınlanmış değerlendirmeler de destekliyorsa araç sonucu alıntıları değerlendirme bağlantısı, varsa kamusal değerlendirici adı, ziyaret tarihi ve ilgili puanlarıyla ayrı ayrı taşır. |
 | `compare_places` | İki veya üç doğrulanmış aday için aynı kamusal alanlar ve yorum alıntıları. |
 
 Araçlar yalnızca o isteğin retrieval sonucuna erişir. Doğrudan SQL, yeni arama kapsamı, harici ağ, admin verisi veya yazma yetkisi yoktur. Hatalı veya kapsam dışı çağrı generation fallback'ine gider. Son planın mekan kimlikleri ve canlı kaynaklar mevcut grounding kurallarıyla doğrulanır. Açık bul ve karşılaştır isteklerinde mevcut SQL filtreleri doğrulanmış adayları iki veya üç mekanla sınırlar. Kanıt yoksa veya istek mevcut yapılandırılmış yanıt dalında sonuçlanırsa model çalıştırılmaz. `RAG_MODE=local` llama.cpp ile mevcut tek plan çağrısını kullanır. Public HTTP sözleşmesi iki mod için aynıdır.

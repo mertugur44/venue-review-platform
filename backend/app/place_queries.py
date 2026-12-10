@@ -7,6 +7,10 @@ from app.models import Place
 from app.venue_scores import ScoreDimension
 
 
+# Ungrouped legacy evaluations have their own identity, separate from Venue IDs.
+physical_venue_key = func.coalesce(Place.venue_id, -Place.id)
+
+
 publication_fields = ("city", "address", "overall_rating", "last_visit_date")
 public_fields = (
     Place.status == "published",

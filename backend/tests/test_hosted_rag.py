@@ -1,5 +1,6 @@
 import json
 from collections import deque
+from dataclasses import replace
 from http.client import HTTPResponse
 from io import BytesIO
 from types import SimpleNamespace
@@ -11,7 +12,7 @@ from sqlalchemy.orm import Session
 from app.assistant import rate_limit
 from app.assistant import tools as assistant_tools
 from app.assistant.tools import _execute
-from app.models import ReviewChunk
+from app.models import ReviewChunk, User, Venue
 from app.rag import factory, local_pipeline, production_pipeline
 from app.rag.indexing import backfill
 from app.rag.providers import http
@@ -19,7 +20,7 @@ from app.rag.providers.embeddings.hosted import HostedEmbeddingProvider
 from app.rag.providers.http import JsonEndpoint
 from app.rag.providers.llm.hosted import HostedLLMProvider
 from app.rag.providers.llm.interface import ToolCall
-from app.rag.repository import PlaceEvidence
+from app.rag.repository import PlaceEvidence, store_chunk_embedding
 from test_semantic_search import add_place, add_review
 
 
@@ -194,6 +195,15 @@ def test_hosted_llm_token_settings_from_environment(monkeypatch, hosted_env):
     monkeypatch.setattr(JsonEndpoint, "post", post)
     settings = factory.get_generation_loader()()
     assert settings.provider.complete(instructions="rules", data="evidence", schema={}) == "{}"
+
+
+def _link_evaluations(db, first, *others):
+    venue = Venue(name=first.name, district=first.district, category=first.category)
+    db.add(venue)
+    for evaluation in (first, *others):
+        evaluation.venue = venue
+    db.flush()
+    return venue
 
 
 def _tool_call(name, arguments):
@@ -379,6 +389,12 @@ def test_hosted_named_comparison_resolves_only_public_venues(
             db, name="Barto's Burger Place", district="Üsküdar", category="Hamburger", overall_rating=4.5,
             short_review=barto_note, status="draft" if target == "draft" else "published", **barto_scores,
         )
+        if target == "public":
+            grungy_sibling = add_place(
+                db, name=grungy.name, district=grungy.district, category=grungy.category,
+                short_review="Ekmeği çıtır.",
+            )
+            _link_evaluations(db, grungy, grungy_sibling)
         unrelated = add_place(db, category="Cafe")
         db.commit()
         ids = [grungy.id, barto.id]
@@ -403,6 +419,9 @@ def test_hosted_named_comparison_resolves_only_public_venues(
                 assert [item["district"] for item in items] == ["Şişli", "Üsküdar"]
                 assert items[0]["scores"] == {"taste_score": 5, "price_score": 2, "atmosphere_score": 4.5, "location_score": 3.5}
                 assert items[1]["scores"] == barto_scores
+                if target == "public":
+                    assert [entry["evaluation_id"] for entry in items[0]["reviews"]] == [grungy.id, grungy_sibling.id]
+                    assert items[0]["reviews"][1]["snippet"] == "Ekmeği çıtır."
             if target == "unpublished_during_generation":
                 barto.status = "draft"
                 db.commit()
@@ -474,6 +493,7 @@ def test_hosted_finds_and_compares_structured_candidates(
             )
 
         first = pizza("Bronzo Pizza")
+        _link_evaluations(db, first, pizza("Bronzo Pizza"))
         plain_category = not message.startswith("Kadıköy")
         if plain_category:
             second = pizza("Pizza Krema", price=2, district="Üsküdar",
@@ -539,6 +559,8 @@ def test_hosted_comparison_uses_only_the_latest_recommendations(
     with Session(postgres_connection, join_transaction_mode="create_savepoint", expire_on_commit=False) as db:
         barto = add_place(db, name="Barto's Burger Place", category="Hamburger", district="Üsküdar")
         grungy = add_place(db, name="The Grungy", category="Hamburger", district="Şişli")
+        sibling = add_place(db, name=barto.name, category=barto.category, district=barto.district)
+        _link_evaluations(db, barto, sibling)
         pizza = add_place(db, name="Bronzo Pizza", category="Pizza", overall_rating=5)
         db.commit()
         ids = [barto.id, grungy.id]
@@ -568,6 +590,11 @@ def test_hosted_comparison_uses_only_the_latest_recommendations(
         browse = ask("hamburger yemek istiyorum")
         shown = [source["venue_id"] for source in browse["sources"]]
         assert shown == ids and not calls
+        same_venue = ask(follow_up, [{"user_message": "hamburger yemek istiyorum",
+                                      "venue_ids": [barto.id, sibling.id]}])
+        assert [source["venue_id"] for source in same_venue["sources"]] == [barto.id]
+        assert "Karşılaştırma için yeterli" in same_venue["answer"]
+        assert not calls
         history = [{"user_message": "Pizza", "venue_ids": [pizza.id]},
                    {"user_message": "hamburger yemek istiyorum", "venue_ids": shown,
                     "filters": {"category": "Hamburger"}}]
@@ -647,6 +674,88 @@ def test_hosted_category_with_subjective_constraint_keeps_semantic_retrieval(
         assert [item["venue_id"] for item in reply["sources"]] == [venue.id]
         assert "diğer özellikleri doğrulayamadım" in reply["answer"]
         assert len(embedded) == 1 and "sakin" in embedded[0].lower()
+
+
+def test_multi_review_tool_cannot_compare_two_evaluations_of_one_venue():
+    first = replace(_candidate(1), venue_id=10)
+    sibling = replace(_candidate(2), venue_id=10)
+    with pytest.raises(ValueError, match="distinct physical venues"):
+        _execute(_tool_call("compare_places", '{"venue_ids":[1,2]}'), {1: first, 2: sibling})
+
+
+def test_multi_review_grounding_keeps_public_evaluation_provenance(
+    db_api, postgres_connection, monkeypatch, hosted_env,
+):
+    with Session(postgres_connection, join_transaction_mode="create_savepoint", expire_on_commit=False) as db:
+        primary = add_place(db, short_review="Sessiz çalışma masası.")
+        sibling = add_place(
+            db, short_review="Ders çalışmak için ferah.", last_visit_date="2026-03",
+            taste_score=3, price_score=4, atmosphere_score=5, location_score=4,
+        )
+        duplicate = add_place(db, short_review="SESSİZ ÇALIŞMA MASASI.")
+        draft = add_place(db, status="draft", short_review="Gizli taslak.")
+        pending = add_place(db, status="pending_review", short_review="Gizli moderasyon notu.")
+        reviewer = User(display_name="Buğra", email="private@example.com", role="editor",
+                        password_hash="a" * 32 + ":" + "b" * 64, is_active=True)
+        db.add(reviewer)
+        db.flush()
+        sibling.reviewer_id = reviewer.id
+        _link_evaluations(db, primary, sibling, duplicate, draft, pending)
+        model = factory.get_embedding_loader()().model_id
+        for evaluation in (primary, sibling, duplicate, draft, pending):
+            content = evaluation.short_review
+            chunk = ReviewChunk(place_id=evaluation.id, source_field="short_review", position=0, content=content)
+            store_chunk_embedding(chunk, [1, 0, 0], model_id=model, dimensions=3, source_text=content)
+            db.add(chunk)
+        db.commit()
+
+        received = []
+
+        def post(self, path, body, **kwargs):
+            if path == "/embeddings":
+                return {"data": [{"index": 0, "embedding": [1, 0, 0]}]}
+            last = body["messages"][-1]
+            received.append(json.loads(last["content"]))
+            if last["role"] == "user":
+                call = _tool_call("get_review_evidence", json.dumps({"venue_id": primary.id}))
+                return {"choices": [{"finish_reason": "tool_calls", "message": {"tool_calls": [call.model_dump()]}}]}
+            content = json.dumps({"venue_ids": [primary.id], "style": "suggestion"})
+            return {"choices": [{"finish_reason": "stop", "message": {"content": content}}]}
+
+        monkeypatch.setattr(JsonEndpoint, "post", post)
+        response = db_api("POST", "/api/v1/assistant/chat", json={"message": "sessiz çalışma"})
+        assert response.status_code == 200, response.text
+        assert response.json()["status"] == "success"
+        assert [card["venue_id"] for card in response.json()["sources"]] == [primary.id]
+        assert len(received) == 2
+        reviews = received[1]["reviews"]
+        assert received[0]["evidence"][0]["reviews"] == reviews
+        assert [item["evaluation_id"] for item in reviews] == [primary.id, sibling.id]
+        assert reviews[1] == {
+            "evaluation_id": sibling.id, "url": f"/mekanlar/{sibling.id}", "source_type": "short_review",
+            "review_id": None, "reviewer": "Buğra", "visit_date": "2026-03", "rating": 4,
+            "scores": {"taste_score": 3, "price_score": 4, "atmosphere_score": 5, "location_score": 4},
+            "snippet": "Ders çalışmak için ferah.",
+        }
+        assert reviewer.email not in repr(received)
+        assert "Gizli" not in repr(received)
+
+
+def test_multi_review_category_browse_and_explicit_count(db_api, postgres_connection, hosted_env):
+    with Session(postgres_connection, join_transaction_mode="create_savepoint", expire_on_commit=False) as db:
+        first = add_place(db, name="Bronzo Pizza", category="Pizza", overall_rating=5)
+        _link_evaluations(db, first, add_place(db, name=first.name, category="Pizza", overall_rating=4.5))
+        second = add_place(db, name="Pizza Krema", category="Pizza")
+        add_place(db, name="Üçüncü", category="Pizza", overall_rating=3)
+        db.commit()
+
+        def sources(message):
+            response = db_api("POST", "/api/v1/assistant/chat", json={"message": message})
+            assert response.status_code == 200, response.text
+            return [item["venue_id"] for item in response.json()["sources"]]
+
+        assert sources("pizza yemek istiyorum")[:2] == [first.id, second.id]
+        assert sources("2 pizzacı bul") == [first.id, second.id]
 
 
 def test_production_indexing_and_chat_use_shared_grounding(db_api, postgres_connection, monkeypatch, hosted_env):

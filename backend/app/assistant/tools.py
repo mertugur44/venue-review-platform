@@ -6,6 +6,7 @@ from pydantic import Field
 
 from app.assistant.schemas import HistoryFilters, MAX_SOURCES, RequestModel, VenueId
 from app.categories import category_key
+from app.places import public_reviewer_label
 from app.rag.providers.llm.interface import NativeToolProvider, ToolCall
 from app.rag.repository import PlaceEvidence
 
@@ -28,7 +29,7 @@ class PlaceComparison(RequestModel):
 TOOLS = {
     "search_places": (HistoryFilters, "List already verified candidates, optionally narrowed by district or category."),
     "get_place_details": (PlaceLookup, "Get the name, category, district, rating and public URL of one candidate."),
-    "get_review_evidence": (PlaceLookup, "Get the verified review excerpt retrieved for one candidate."),
+    "get_review_evidence": (PlaceLookup, "Get verified review excerpts and their evaluation sources for one candidate."),
     "compare_places": (PlaceComparison, "Return comparable metadata and review excerpts for two or three candidates."),
 }
 
@@ -38,6 +39,22 @@ def _metadata(item: PlaceEvidence) -> dict:
         "venue_id": item.place_id, "name": item.place_name, "category": item.category,
         "district": item.district, "rating": float(item.rating), "url": item.place_url,
     }
+
+
+def review_payload(item: PlaceEvidence) -> dict:
+    result = {"snippet": item.content}
+    if item.supporting_reviews:
+        result["reviews"] = [
+            {
+                "evaluation_id": review.place_id, "url": review.place_url,
+                "source_type": review.source_field, "review_id": review.review_id,
+                "reviewer": public_reviewer_label(review.reviewer_name), "visit_date": review.visit_date,
+                "rating": float(review.rating), "scores": {key: float(value) for key, value in review.scores.items()},
+                "snippet": review.content,
+            }
+            for review in (item, *item.supporting_reviews) if review.content
+        ]
+    return result
 
 
 def _unique_arguments(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -76,19 +93,22 @@ def _execute(
     if isinstance(args, PlaceComparison):
         if len(set(args.venue_ids)) != len(args.venue_ids) or not set(args.venue_ids) <= candidates.keys():
             raise ValueError("Invalid comparison candidates")
+        compared = [candidates[venue_id] for venue_id in args.venue_ids]
+        if len({item.venue_key for item in compared}) != len(compared):
+            raise ValueError("Comparison requires distinct physical venues")
         return [
             {
-                **_metadata(candidates[venue_id]),
-                "scores": {key: float(value) for key, value in candidates[venue_id].scores.items()},
-                "snippet": candidates[venue_id].content,
+                **_metadata(item),
+                "scores": {key: float(value) for key, value in item.scores.items()},
+                **review_payload(item),
             }
-            for venue_id in args.venue_ids
+            for item in compared
         ]
     if not isinstance(args, PlaceLookup) or args.venue_id not in candidates:
         raise ValueError("Venue is outside the verified candidates")
     item = candidates[args.venue_id]
     if name == "get_review_evidence":
-        return {"venue_id": item.place_id, "snippet": item.content}
+        return {"venue_id": item.place_id, **review_payload(item)}
     return _metadata(item)
 
 
