@@ -594,6 +594,80 @@ button.text-link {
 }
 
 .public-site .place-card { border-color: var(--rank-accent); }
+
+.public-home .place-card:has(.card-reviewers) {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  flex-direction: column;
+}
+
+.public-home .place-card:has(.card-reviewers)::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: 12px -5px -5px 10px;
+  border: 1px solid var(--rank-accent);
+  border-radius: inherit;
+  background: var(--color-primary-soft);
+  pointer-events: none;
+}
+
+.public-home .place-card:has(.card-reviewers) .card-link {
+  flex: 1;
+  height: auto;
+  background: var(--color-surface);
+  border-radius: var(--radius-panel) var(--radius-panel) 0 0;
+}
+
+.public-home .card-reviewers {
+  padding: var(--space-2) var(--panel-padding) var(--space-3);
+  border-top: 1px solid var(--color-divider);
+  border-radius: 0 0 var(--radius-panel) var(--radius-panel);
+  background: var(--color-surface);
+}
+
+.public-home .card-reviewers p {
+  margin-bottom: var(--space-1);
+  color: var(--color-muted);
+  font-size: var(--text-caption);
+}
+
+.public-home .card-reviewer-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.public-home .card-reviewer-controls button {
+  max-width: 100%;
+  min-height: 44px;
+  padding: var(--space-1) var(--space-3);
+  border: 1px solid var(--color-control-border);
+  border-radius: var(--radius-control);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font: inherit;
+  font-size: var(--text-caption);
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.public-home .card-reviewer-controls button[aria-pressed='true'] {
+  border-color: var(--color-text);
+  background: var(--color-primary);
+  font-weight: 700;
+}
+
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .public-home .place-card:has(.card-reviewers)::before {
+    transition: transform 150ms ease-out;
+  }
+
+  .public-home .place-card:has(.card-reviewers):hover::before {
+    transform: translate(3px, 2px);
+  }
+}
 .public-site .card-content { box-shadow: inset 0 2px var(--rank-accent); }
 
 .public-site .card-content .category {

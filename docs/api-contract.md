@@ -44,7 +44,7 @@ Aday sorgusu `name`, `city`, `district`, `address` ve `category` alır. İsim, �
 
 Yeni mekan kaydetmeden önce aday sorgusunu çağırın. Kullanıcı bir adayı doğrularsa değerlendirmeyi o `venue_id` ile oluşturun. Mevcut oluşturma uç noktaları yeni fiziksel mekan oluşturur. Ekleme, veritabanı hesabıyla açılmış oturum gerektirir ve konum alanlarını mekandan alır. Aynı hesap aynı mekana yeniden değerlendirme eklerse 409 döner. Editörün eklediği değerlendirme olağan moderasyon akışına tabidir. Birden fazla değerlendirmesi olan mekanın kimlik alanlarını değerlendirme PATCH isteğiyle değiştirme girişimi 409 döndürür.
 
-Genel liste, sayfalama öncesi her mekan için filtrelere uyan en eski yayındaki değerlendirmeyi gösterir. Mevcut liste ve detay alanları korunur. Yeni `reviews` dizisi her değerlendirme için `reviewer_label`, puanlar, yorum, artılar, eksiler, ziyaret tarihi ve fotoğrafları içerir. Fotoğraf girdileri URL, açıklama ve odaklama bilgisi taşır.
+Genel liste, sayfalama öncesi her mekan için filtrelere uyan en eski yayındaki değerlendirmeyi gösterir. Mevcut liste ve detay alanları korunur. Yeni `reviews` dizisi her değerlendirme için mevcut değerlendirme sayfasına giden `detail_path`, `reviewer_label`, puanlar, yorum, artılar, eksiler, ziyaret tarihi ve fotoğrafları içerir. Fotoğraf girdileri URL, açıklama ve odaklama bilgisi taşır.
 
 ## Editör hesapları
 

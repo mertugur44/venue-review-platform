@@ -247,6 +247,7 @@ class PublishedEvaluationPhoto(BaseModel):
 
 
 class PublishedEvaluation(BaseModel):
+    detail_path: str
     reviewer_label: str | None
     overall_rating: float
     taste_score: float | None
