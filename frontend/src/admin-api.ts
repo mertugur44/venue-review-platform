@@ -21,16 +21,28 @@ export type AdminPlace = Omit<Place, LegacyFields> & {
   updated_by: number | null
 }
 
-export interface PlaceFields extends Partial<Record<ScoreDimension, number>> {
+export interface VenueIdentity {
   name: string
   city: string
   district: string
   address: string
-  category?: string
+  category: string
+}
+
+export type VenueCandidate = Omit<VenueIdentity, 'city' | 'address'> & {
+  venue_id: number
+  city: string | null
+  address: string | null
+}
+
+export interface EvaluationFields extends Partial<Record<ScoreDimension, number>> {
   last_visit_date: string
   short_review: string | null
   status?: 'draft' | 'published'
 }
+
+type PlaceFields = EvaluationFields & Omit<VenueIdentity, 'category'> & { category?: string }
+
 
 type PhotoSelection = ({ photo_id: number } | { upload_index: number }) & { focal_point?: FocalPoint | null }
 const adminUrl = '/api/v1/admin'
@@ -50,7 +62,15 @@ const formLabels: Record<string, string> = {
   short_review: 'Kısa yorum', status: 'Yayın durumu', photos: 'Fotoğraflar',
 }
 
+export function isExistingReviewConflict(error: unknown) {
+  return error instanceof AdminApiError && error.status === 409 && error.detail === 'You already reviewed this venue'
+}
+
 export function adminError(error: unknown, fallback: string) {
+  if (error instanceof AdminApiError && error.status === 409 &&
+    error.detail === 'Shared venue identity cannot be changed through an evaluation') {
+    return 'Bu mekanın kimlik bilgileri birden fazla değerlendirmede kullanılıyor. Mekan bilgilerini değiştirmeden kaydedin.'
+  }
   if (error instanceof ApiError) {
     if (error.status === 409) return 'Bu kayıt başka bir yerde değiştirildi. Güncel sürümü açmak için sayfayı yenileyin.'
     if (error.status === 428) return 'Düzenlemeye devam etmek için sayfayı yenileyin.'
@@ -127,11 +147,24 @@ export const reviewAdminPlace = (place: AdminPlace, action: ReviewAction) =>
 export const deleteAdminPlace = (id: number) =>
   adminRequest<void>(`/places/${id}`, { method: 'DELETE' })
 
+export const findVenueCandidates = (identity: VenueIdentity) =>
+  adminRequest<VenueCandidate[]>('/places/venue-candidates', { method: 'POST', body: JSON.stringify(identity) })
+
 export function saveAdminPlace(
   place: Pick<AdminPlace, 'id' | 'updated_at'> | undefined,
   fields: PlaceFields, photos: PhotoSelection[], files: File[],
 ) {
-  let path = place ? `/places/${place.id}` : '/places'
+  const path = place ? `/places/${place.id}` : '/places'
+  return writeEvaluation(path, fields, photos, files, place?.updated_at)
+}
+
+export function attachVenueReview(venueId: number, evaluation: EvaluationFields, photos: PhotoSelection[], files: File[]) {
+  return writeEvaluation('/places/venues/' + venueId + '/reviews', evaluation, photos, files)
+}
+
+function writeEvaluation(
+  path: string, fields: EvaluationFields, photos: PhotoSelection[], files: File[], version?: string,
+) {
   const payload = JSON.stringify({ ...fields, photos })
   let body: string | FormData = payload
   if (files.length) {
@@ -142,8 +175,8 @@ export function saveAdminPlace(
     body = form
   }
   return adminRequest<AdminPlace>(path, {
-    method: place ? 'PATCH' : 'POST',
-    headers: place ? { 'X-Place-Version': place.updated_at } : undefined,
+    method: version ? 'PATCH' : 'POST',
+    headers: version ? { 'X-Place-Version': version } : undefined,
     body,
   })
 }
