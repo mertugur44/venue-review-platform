@@ -1,4 +1,6 @@
 import json
+import re
+import unicodedata
 from collections.abc import AsyncIterator, Sequence
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation, localcontext
@@ -9,7 +11,8 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
 from pydantic import AwareDatetime, TypeAdapter, ValidationError
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, case, func, or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 from starlette.datastructures import UploadFile
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -18,11 +21,12 @@ from starlette.formparsers import MultiPartException
 from app.auth import AdminAreaAccess, require_admin, require_admin_area
 from app.categories import canonical_category, category_options
 from app.db import get_db
-from app.models import Photo, Place, User
+from app.models import Photo, Place, User, Venue
 from app.photo_storage import PhotoStorage, get_photo_storage, is_managed, managed_photo_url
 from app.place_queries import place_filter_conditions, public_fields, publication_fields
 from app.schemas import (
     AdminPlaceResponse,
+    EvaluationCreate,
     ExistingPhotoInput,
     GalleryItem,
     PhotoInput,
@@ -32,7 +36,12 @@ from app.schemas import (
     PlacePatch,
     PlaceResponse,
     PublicPlaceListItem,
+    PublicVenueReviews,
+    PublishedEvaluation,
     UploadedPhotoInput,
+    VenueCandidate,
+    VenueIdentityInput,
+    VenueIdentityOutput,
 )
 from app.venue_scores import SCORE_DIMENSIONS, derive_rating
 
@@ -78,6 +87,7 @@ Filters = Annotated[PlaceFilters, Query()]
 PlaceAccess = Annotated[AdminAreaAccess, Depends(require_admin_area)]
 PlaceVersion = Annotated[AwareDatetime | None, Header(alias="X-Place-Version")]
 MAX_EDITOR_BYTES = 48 * 1024**2
+IDENTITY_FIELDS = tuple(VenueIdentityInput.model_fields)
 
 def venue_visibility(public: bool, access: AdminAreaAccess | None):
     if public:
@@ -127,6 +137,17 @@ def place_view(place: Place, *, public: bool):
     return view
 
 
+def public_reviewer_label(display_name: str | None) -> str | None:
+    label = display_name.strip() if display_name else ""
+    return label if label and "@" not in label else None
+
+
+def with_reviewer(statement):
+    return statement.outerjoin(User, func.coalesce(Place.reviewer_id, Place.created_by) == User.id).add_columns(
+        User.display_name
+    )
+
+
 def list_places(db: Session, filters: PlaceFilters, *, public: bool, access: AdminAreaAccess | None = None):
     statement = select(Place).options(selectinload(Place.photos)).where(*venue_visibility(public, access))
     if filters.q is not None:
@@ -139,16 +160,20 @@ def list_places(db: Session, filters: PlaceFilters, *, public: bool, access: Adm
     statement = statement.where(
         *place_filter_conditions(district=filters.district, category=filters.category)
     )
+    if public:
+        representatives = statement.with_only_columns(func.min(Place.id)).group_by(
+            Place.venue_id, case((Place.venue_id.is_(None), Place.id)),
+        )
+        statement = select(Place).options(selectinload(Place.photos)).where(Place.id.in_(representatives))
     statement = statement.order_by(Place.id).limit(filters.limit).offset(filters.offset)
     if public:
-        with_creator = statement.outerjoin(User, Place.created_by == User.id).add_columns(User.display_name)
-        items = []
-        for place, display_name in db.execute(with_creator):
-            label = display_name.strip() if display_name else ""
-            items.append({
+        items = [
+            {
                 **place_view(place, public=True).model_dump(),
-                "creator_label": label if label and "@" not in label else None,
-            })
+                "creator_label": public_reviewer_label(display_name),
+            }
+            for place, display_name in db.execute(with_reviewer(statement))
+        ]
     else:
         items = [place_view(place, public=False) for place in db.scalars(statement)]
     return {
@@ -283,6 +308,21 @@ def mark_updated(db: Session, place: Place, access: AdminAreaAccess) -> None:
     db.refresh(place, attribute_names=["updated_at"])
 
 
+def update_venue_identity(db: Session, place: Place, fields: dict) -> None:
+    changes = {
+        key: fields[key] for key in IDENTITY_FIELDS
+        if key in fields and getattr(place, key) != fields[key]
+    }
+    if not changes or place.venue_id is None:
+        return
+    venue = db.get(Venue, place.venue_id, with_for_update=True)
+    sibling = select(Place.id).where(Place.venue_id == venue.id, Place.id != place.id).exists()
+    if db.scalar(select(sibling)):
+        raise HTTPException(status_code=409, detail="Shared venue identity cannot be changed through an evaluation")
+    for field, value in changes.items():
+        setattr(venue, field, value)
+
+
 def save_place(
     db: Session, place: Place, fields: dict, gallery: list[GalleryItem] | None,
     files: Sequence[UploadFile] = (), *, access: AdminAreaAccess,
@@ -307,6 +347,7 @@ def save_place(
                 raise HTTPException(status_code=422, detail=[
                     {"loc": ["body", "category"], "msg": "Invalid category", "type": "value_error"},
                 ]) from exc
+        update_venue_identity(db, place, fields)
         for field, value in fields.items():
             setattr(place, field, value)
         if status == "published":
@@ -319,26 +360,77 @@ def save_place(
         elif files:
             raise HTTPException(status_code=422, detail="Missing gallery")
         if place.id is None:
+            if place.venue is None:
+                place.venue = Venue(**{key: fields[key] for key in IDENTITY_FIELDS})
             db.add(place)
         elif removed is not None or db.is_modified(place, include_collections=False):
             mark_updated(db, place, access)
         db.commit()
-    except Exception:
+    except Exception as exc:
         for key in written:
             storage.delete(key)
+        if isinstance(exc, IntegrityError):
+            diagnostics = getattr(exc.orig, "diag", None)
+            if getattr(diagnostics, "constraint_name", None) == "uq_places_venue_reviewer":
+                raise HTTPException(status_code=409, detail="You already reviewed this venue") from exc
         raise
     for key in removed or ():
         storage.delete(key)
     return place_view(place, public=False)
 
 
-def create_venue(db: Session, body: PlaceCreate, access: AdminAreaAccess, files: Sequence[UploadFile] = ()):
+def create_evaluation(
+    db: Session, body: EvaluationCreate, access: AdminAreaAccess,
+    files: Sequence[UploadFile] = (), *, venue: Venue | None = None,
+):
     editor = access.role == "editor"
     fields = body.model_dump(exclude={"photos"})
     if editor and "status" not in body.model_fields_set:
         fields["status"] = "draft"
-    place = Place(created_by=access.account_id, updated_by=access.account_id, requires_review=editor)
+    place = Place(
+        venue=venue, reviewer_id=access.account_id, created_by=access.account_id,
+        updated_by=access.account_id, requires_review=editor,
+    )
+    if venue is not None:
+        for key in IDENTITY_FIELDS:
+            setattr(place, key, getattr(venue, key))
     return save_place(db, place, fields, body.photos, files, access=access)
+
+
+def selectable_venues(access: AdminAreaAccess):
+    links = select(Place.id).where(Place.venue_id == Venue.id)
+    if access.role == "editor":
+        links = links.where(or_(
+            # A venue is selectable via a public review or the editor's own moderation queue.
+            and_(*public_fields), and_(*venue_visibility(False, access)),
+        ))
+    return select(Venue).where(links.exists())
+
+
+def normalized_identity(value: str | None) -> tuple[str, ...]:
+    folded = unicodedata.normalize("NFKD", (value or "").casefold().replace("ı", "i"))
+    return tuple(re.findall(r"[^\W_]+", "".join(c for c in folded if not unicodedata.combining(c))))
+
+
+def venue_key(venue: Venue | VenueIdentityInput):
+    address = tuple(
+        "mah" if part == "mahallesi" else part for part in normalized_identity(venue.address)
+    )
+    return (*(normalized_identity(getattr(venue, field)) for field in ("name", "city", "district")), address)
+
+
+def attach_evaluation(
+    db: Session, venue_id: int, body: EvaluationCreate, access: AdminAreaAccess,
+    files: Sequence[UploadFile] = (),
+):
+    if access.account_id is None:
+        raise HTTPException(status_code=403, detail="A user account is required to review an existing venue")
+    venue = db.scalar(selectable_venues(access).where(Venue.id == venue_id).with_for_update())
+    if venue is None:
+        raise HTTPException(status_code=404, detail="Venue not found")
+    if db.scalar(select(Place.id).where(Place.venue_id == venue.id, Place.reviewer_id == access.account_id)):
+        raise HTTPException(status_code=409, detail="You already reviewed this venue")
+    return create_evaluation(db, body, access, files, venue=venue)
 
 
 def transition_review(
@@ -366,6 +458,28 @@ def transition_review(
 @public_router.get("", response_model=PlacePage[PublicPlaceListItem])
 def public_list(db: Database, filters: Filters):
     return list_places(db, filters, public=True)
+
+
+@public_router.get("/{place_id}/reviews", response_model=PublicVenueReviews)
+def public_reviews(place_id: PlaceId, db: Database):
+    # Scope the anchor and reviews in the same statement so an unpublished ID cannot reveal siblings.
+    anchor = select(Place.venue_id).where(Place.id == place_id, *public_fields).scalar_subquery()
+    reviewers = select(Place).options(selectinload(Place.photos)).where(
+        *public_fields, or_(Place.id == place_id, Place.venue_id == anchor),
+    ).order_by(Place.id)
+    rows = db.execute(with_reviewer(reviewers)).all()
+    if not rows:
+        raise HTTPException(status_code=404, detail="Place not found")
+    return {
+        **VenueIdentityOutput.model_validate(rows[0][0]).model_dump(),
+        "reviews": [
+            PublishedEvaluation.model_validate({
+                **place_view(place, public=True).model_dump(),
+                "reviewer_label": public_reviewer_label(display_name),
+            })
+            for place, display_name in rows
+        ],
+    }
 
 
 @public_router.get("/{place_id}", response_model=PlaceResponse)
@@ -409,9 +523,32 @@ def admin_photo(place_id: PlaceId, photo_id: PlaceId, db: Database, access: Plac
     return photo_response(db, place_id, photo_id, public=False, access=access)
 
 
+@admin_router.post("/venue-candidates", response_model=list[VenueCandidate])
+def venue_candidates(body: VenueIdentityInput, db: Database, access: PlaceAccess):
+    key = venue_key(body)
+    category = normalized_identity(body.category)
+    matches = [venue for venue in db.scalars(selectable_venues(access)) if venue_key(venue) == key]
+    matches.sort(key=lambda venue: (normalized_identity(venue.category) != category, venue.id))
+    return [
+        VenueCandidate(venue_id=venue.id, **VenueIdentityOutput.model_validate(venue).model_dump())
+        for venue in matches
+    ]
+
+
+@admin_router.post("/venues/{venue_id}/reviews", status_code=201, response_model=AdminPlaceResponse)
+def create_venue_review(venue_id: PlaceId, body: EvaluationCreate, db: Database, access: PlaceAccess):
+    return attach_evaluation(db, venue_id, body, access)
+
+
+@admin_router.post("/venues/{venue_id}/reviews/editor", status_code=201, response_model=AdminPlaceResponse)
+def upload_venue_review(venue_id: PlaceId, form: EditorForm, db: Database, access: PlaceAccess):
+    raw, files = form
+    return attach_evaluation(db, venue_id, editor_payload(raw, EvaluationCreate.model_validate), access, files)
+
+
 @admin_router.post("", status_code=201, response_model=AdminPlaceResponse)
 def create_place(body: PlaceCreate, db: Database, access: PlaceAccess):
-    return create_venue(db, body, access)
+    return create_evaluation(db, body, access)
 
 
 @admin_router.patch("/{place_id}", response_model=AdminPlaceResponse)
@@ -423,7 +560,7 @@ def update_place(body: PlacePatch, db: Database, access: PlaceAccess, place: Ann
 @admin_router.post("/editor", status_code=201, response_model=AdminPlaceResponse)
 def create_place_with_uploads(form: EditorForm, db: Database, access: PlaceAccess):
     raw, files = form
-    return create_venue(db, editor_payload(raw, PlaceCreate.model_validate), access, files)
+    return create_evaluation(db, editor_payload(raw, PlaceCreate.model_validate), access, files)
 
 
 @admin_router.patch("/{place_id}/editor", response_model=AdminPlaceResponse)
