@@ -475,6 +475,7 @@ def public_reviews(place_id: PlaceId, db: Database):
         "reviews": [
             PublishedEvaluation.model_validate({
                 **place_view(place, public=True).model_dump(),
+                "detail_path": f"/mekanlar/{place.id}",
                 "reviewer_label": public_reviewer_label(display_name),
             })
             for place, display_name in rows

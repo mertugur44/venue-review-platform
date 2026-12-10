@@ -34,6 +34,12 @@ export interface Place extends Record<ScoreDimension, number | null> {
   photos: Photo[]
 }
 
+export type PublishedEvaluation = Pick<Place, 'overall_rating' | 'short_review' | 'last_visit_date'> & {
+  detail_path: string
+  reviewer_label: string | null
+  photos: Omit<Photo, 'id'>[]
+}
+
 export const filterLimits = { q: 200, district: 120, category: 80 }
 export type Filters = Partial<Record<keyof typeof filterLimits | ReturnType<typeof scoreFilterKey>, string>>
 
@@ -108,6 +114,10 @@ export async function getPlaces(filters: Filters, limit: number, offset: number,
 
 export function getPlace(id: number, signal: AbortSignal) {
   return requestJson<Place>(`${placesUrl}/${id}`, { signal })
+}
+
+export function getPlaceReviews(id: number, signal: AbortSignal) {
+  return requestJson<{ reviews: PublishedEvaluation[] }>(`${placesUrl}/${id}/reviews`, { signal })
 }
 
 export function filterValueKey(value: string) {

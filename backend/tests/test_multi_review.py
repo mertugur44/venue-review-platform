@@ -90,6 +90,9 @@ def test_publish_two_independent_reviews(db_api, actors, postgres_connection):
     assert set(result) == {*IDENTITY, "reviews"}
     first, second = result["reviews"]
     assert [first["overall_rating"], second["overall_rating"]] == [4.5, 3.5]
+    assert [review["detail_path"] for review in result["reviews"]] == [
+        f"/mekanlar/{original['id']}", f"/mekanlar/{draft['id']}",
+    ]
     assert second["short_review"] == REVIEW["short_review"]
     assert second["last_visit_date"] == REVIEW["last_visit_date"]
     assert first["reviewer_label"] and second["reviewer_label"]

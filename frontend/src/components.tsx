@@ -1,5 +1,5 @@
-import { useState, type ReactNode } from 'react'
-import type { FocalPoint, Photo, Place } from './api'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { getPlaceReviews, type FocalPoint, type Photo, type Place, type PublishedEvaluation } from './api'
 import { Link } from './navigation'
 import './tadimetre.css'
 
@@ -71,7 +71,7 @@ export function photoFramingStyle(point?: FocalPoint | null) {
 
 export function PhotoFrame({ photo, eager = false, fullSizeLabel, framed = false }: {
   framed?: boolean
-  photo?: Photo
+  photo?: Omit<Photo, 'id'>
   eager?: boolean
   fullSizeLabel?: string
 }) {
@@ -122,25 +122,76 @@ export function VisitDate({ date, compact = false }: { date: string; compact?: b
 }
 
 export function PlaceCard({ place, from }: { place: Place; from: string }) {
-  const detail = `/mekanlar/${place.id}${from}`
-  const cover = place.photos.find((photo) => photo.url)
-  const review = place.short_review?.trim()
+  const card = useRef<HTMLElement>(null)
+  const [reviews, setReviews] = useState<PublishedEvaluation[]>([])
+  const [selectedPath, setSelectedPath] = useState<string>()
+  const representativePath = `/mekanlar/${place.id}`
+  const activePath = selectedPath ?? representativePath
+  const evaluation = reviews.find((item) => item.detail_path === activePath) ?? place
+  const cover = evaluation.photos.find((photo) => photo.url)
+  const review = evaluation.short_review?.trim()
   const creatorLabel = place.creator_label?.trim()
+  const hasMultipleReviews = reviews.length > 1
+
+  useEffect(() => {
+    const controller = new AbortController()
+
+    function loadReviews() {
+      getPlaceReviews(place.id, controller.signal).then(
+        ({ reviews }) => {
+          if (!controller.signal.aborted) setReviews(reviews)
+        },
+        () => {
+          // The representative remains usable if its review list is unavailable.
+        },
+      )
+    }
+
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting) {
+        observer.disconnect()
+        loadReviews()
+      }
+    }, { rootMargin: '200px' })
+
+    if (card.current) observer.observe(card.current)
+    return () => {
+      observer.disconnect()
+      controller.abort()
+    }
+  }, [place.id])
 
   return (
-    <article className="place-card">
-      <Link href={detail} className="card-link" aria-labelledby={`place-${place.id}`}>
+    <article ref={card} className="place-card">
+      <Link href={activePath + from} className="card-link" aria-labelledby={`place-${place.id}`}>
         <PhotoFrame photo={cover} framed />
         <div className="card-content">
           <p className="category">{displayLabel(place.category)}</p>
           <h3 id={`place-${place.id}`}>{place.name}</h3>
           <p className="location">{displayLabel(place.district)} / {displayLabel(place.city)}</p>
-          <TadimetreScore value={place.overall_rating} />
-          {place.last_visit_date && <p className="card-visit">Son ziyaret · <VisitDate date={place.last_visit_date} /></p>}
-          {creatorLabel && <p className="card-visit">Ekleyen: {creatorLabel}</p>}
+          <TadimetreScore value={evaluation.overall_rating} />
+          {evaluation.last_visit_date && <p className="card-visit">Son ziyaret · <VisitDate date={evaluation.last_visit_date} /></p>}
+          {!hasMultipleReviews && creatorLabel && <p className="card-visit">Ekleyen: {creatorLabel}</p>}
           {review && <p className="card-review">{review}</p>}
         </div>
       </Link>
+      {hasMultipleReviews && (
+        <div className="card-reviewers" role="group" aria-label={`${place.name} değerlendirmeleri`}>
+          <p>{reviews.length} değerlendirme</p>
+          <div className="card-reviewer-controls">
+            {reviews.map(({ detail_path, reviewer_label }, index) => (
+              <button
+                key={detail_path}
+                type="button"
+                aria-pressed={activePath === detail_path}
+                onClick={() => setSelectedPath(detail_path)}
+              >
+                {reviewer_label?.trim() || `Değerlendirme ${index + 1}`}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
     </article>
   )
 }
