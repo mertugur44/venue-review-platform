@@ -183,7 +183,7 @@ def test_list_search_filters_and_pagination(db_api, admin_headers, place_payload
     assert combined["items"][0]["overall_rating"] == 3.5
     admin_list = db_api("GET", ADMIN, headers=admin_headers, params={"q": "Coffee 100%"})
     assert admin_list.status_code == 200, admin_list.text
-    assert [public_fields(place) for place in admin_list.json()["items"]] == combined["items"]
+    assert [public_fields(place) | {"creator_label": None} for place in admin_list.json()["items"]] == combined["items"]
     assert [place["name"] for place in list_page(q="%")["items"]] == ["Coffee 100%"]
     page = list_page(q="coffee", limit=1, offset=1)
     assert (page["limit"], page["offset"]) == (1, 1)

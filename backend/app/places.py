@@ -18,7 +18,7 @@ from starlette.formparsers import MultiPartException
 from app.auth import AdminAreaAccess, require_admin, require_admin_area
 from app.categories import canonical_category, category_options
 from app.db import get_db
-from app.models import Photo, Place
+from app.models import Photo, Place, User
 from app.photo_storage import PhotoStorage, get_photo_storage, is_managed, managed_photo_url
 from app.place_queries import place_filter_conditions, public_fields, publication_fields
 from app.schemas import (
@@ -31,6 +31,7 @@ from app.schemas import (
     PlacePage,
     PlacePatch,
     PlaceResponse,
+    PublicPlaceListItem,
     UploadedPhotoInput,
 )
 from app.venue_scores import SCORE_DIMENSIONS, derive_rating
@@ -139,8 +140,19 @@ def list_places(db: Session, filters: PlaceFilters, *, public: bool, access: Adm
         *place_filter_conditions(district=filters.district, category=filters.category)
     )
     statement = statement.order_by(Place.id).limit(filters.limit).offset(filters.offset)
+    if public:
+        with_creator = statement.outerjoin(User, Place.created_by == User.id).add_columns(User.display_name)
+        items = []
+        for place, display_name in db.execute(with_creator):
+            label = display_name.strip() if display_name else ""
+            items.append({
+                **place_view(place, public=True).model_dump(),
+                "creator_label": label if label and "@" not in label else None,
+            })
+    else:
+        items = [place_view(place, public=False) for place in db.scalars(statement)]
     return {
-        "items": [place_view(place, public=public) for place in db.scalars(statement)],
+        "items": items,
         "limit": filters.limit,
         "offset": filters.offset,
     }
@@ -351,7 +363,7 @@ def transition_review(
     return place_view(place, public=False)
 
 
-@public_router.get("", response_model=PlacePage[PlaceResponse])
+@public_router.get("", response_model=PlacePage[PublicPlaceListItem])
 def public_list(db: Database, filters: Filters):
     return list_places(db, filters, public=True)
 

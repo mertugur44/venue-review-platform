@@ -218,6 +218,10 @@ class PlaceResponse(PlaceData):
     last_visit_date: str
 
 
+class PublicPlaceListItem(PlaceResponse):
+    creator_label: str | None = None
+
+
 PlaceView = TypeVar("PlaceView", bound=PlaceData)
 
 

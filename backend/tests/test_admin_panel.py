@@ -156,7 +156,7 @@ def test_editor_workflow(db_api, configure_login, tmp_path, monkeypatch):
     })
     assert same.json() == updated
     public_result = db_api("GET", PUBLIC).json()["items"][0]
-    assert db_api("GET", public_path).json() == public_result
+    assert public_result == db_api("GET", public_path).json() | {"creator_label": None}
     assert [photo["id"] for photo in public_result["photos"]] == [second["id"], first["id"]]
     cover = db_api("GET", public_result["photos"][0]["url"])
     with Image.open(BytesIO(cover.content)) as image:
