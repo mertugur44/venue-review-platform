@@ -345,7 +345,7 @@ def test_model_and_retrieval_failure_return_unavailable(db_api, data, provider, 
     if component == "embedding":
         monkeypatch.setattr(provider, "embed_query", fail)
     else:
-        monkeypatch.setattr("app.rag.service.search_chunks", fail)
+        monkeypatch.setattr("app.assistant.service.search_chunks", fail)
     response = db_api("POST", CHAT, json={"message": "sessiz bir yer"})
     assert response.status_code == 503
     assert response.json()["error"]["code"] == "assistant_unavailable"

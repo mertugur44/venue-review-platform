@@ -4,13 +4,13 @@ from decimal import Decimal
 from hashlib import sha256
 
 from pgvector import Vector
-from sqlalchemy import and_, case, func, literal, literal_column, or_, select, union_all
+from sqlalchemy import String, and_, case, cast, func, literal, literal_column, or_, select, union_all
 from sqlalchemy.orm import Session
 
-from app.models import Place, Review, ReviewChunk, Visit
-from app.place_queries import place_filter_conditions, public_fields
+from app.models import Place, Review, ReviewChunk, User, Visit
+from app.place_queries import physical_venue_key, place_filter_conditions, public_fields
 from app.rag.embeddings import normalize_embedding, validate_dimensions
-from app.venue_scores import ScoreDimension
+from app.venue_scores import SCORE_DIMENSIONS, ScoreDimension
 
 
 MAX_SNIPPET_LENGTH = 320
@@ -29,6 +29,15 @@ class PlaceEvidence:
     rating: Decimal
     scores: dict[ScoreDimension, Decimal] = field(default_factory=dict, kw_only=True)
 
+    venue_id: int | None = field(default=None, kw_only=True)
+    reviewer_name: str | None = field(default=None, kw_only=True)
+    visit_date: str | None = field(default=None, kw_only=True)
+    supporting_reviews: tuple["PlaceEvidence", ...] = field(default=(), kw_only=True)
+
+    @property
+    def venue_key(self) -> int:
+        return self.venue_id if self.venue_id is not None else -self.place_id
+
     @property
     def place_url(self) -> str:
         return f"/mekanlar/{self.place_id}"
@@ -43,11 +52,38 @@ class SemanticHit(PlaceEvidence):
 def _place_evidence_columns():
     return (
         Place.id.label("place_id"),
+        Place.venue_id,
+        physical_venue_key.label("venue_key"),
         Place.name.label("place_name"),
         Place.district,
         Place.category,
         Place.overall_rating.label("rating"),
     )
+
+
+def _review_provenance(reviewer_id, visit_date):
+    reviewer = select(User.display_name).where(
+        User.id == func.coalesce(reviewer_id, Place.reviewer_id, Place.created_by),
+    ).correlate(Place, Review).scalar_subquery()
+    return (
+        reviewer.label("reviewer_name"), visit_date.label("visit_date"),
+        *(getattr(Place, dimension) for dimension in SCORE_DIMENSIONS),
+    )
+
+
+def _review_evidence(row, evidence_type=PlaceEvidence):
+    values = dict(row)
+    values.pop("venue_key")
+    scores = {key: values.pop(key) for key in SCORE_DIMENSIONS}
+    return evidence_type(**values, scores={key: value for key, value in scores.items() if value is not None})
+
+
+def sibling_evaluation_ids(db: Session, evidence: PlaceEvidence) -> list[int]:
+    if evidence.venue_id is None:
+        return []
+    return list(db.scalars(select(Place.id).where(
+        *public_fields, Place.venue_id == evidence.venue_id, Place.id != evidence.place_id,
+    )))
 
 
 def _fingerprint_sql(source):
@@ -64,11 +100,13 @@ def _live_sources(*, district: str | None, category: str | None, place_ids: Sequ
         *_place_evidence_columns(), literal("short_review").label("source_field"),
         Place.short_review.label("content"), literal(None).label("review_id"),
         _fingerprint_sql(Place.short_review).label("source_fingerprint"),
+        *_review_provenance(Place.reviewer_id, Place.last_visit_date),
     ).where(*filters)
     historical = select(
         *_place_evidence_columns(), literal("body").label("source_field"),
         Review.body.label("content"), Review.id.label("review_id"),
         _fingerprint_sql(Review.body).label("source_fingerprint"),
+        *_review_provenance(Review.author_id, cast(Visit.visited_on, String)),
     ).select_from(Place).join(Visit).join(Review).where(*filters)
     return union_all(current, historical).subquery()
 
@@ -79,6 +117,7 @@ def live_place_sources(
     score_filters: Mapping[ScoreDimension, float] | None = None,
     exact_scores: frozenset[ScoreDimension] = frozenset(),
     allow_review_prefix: bool = False,
+    distinct_venues: bool = True,
 ) -> list[PlaceEvidence]:
     """Read current excerpts without relying on the vector index."""
     sources = _live_sources(district=district, category=category, place_ids=place_ids, min_rating=min_rating,
@@ -86,13 +125,16 @@ def live_place_sources(
     content = sources.c.content
     if allow_review_prefix:
         content = func.left(content, max_content_length).label("content")
-    statement = (
-        select(*(content if column.key == "content" else column for column in sources.c)).distinct(sources.c.place_id)
+    key = sources.c.venue_key if distinct_venues else sources.c.place_id
+    candidates = (
+        select(*(content if column.key == "content" else column for column in sources.c))
+        .distinct(key)
         .where(content.op("~")("[^[:space:]]"), func.char_length(content) <= max_content_length)
-        .order_by(sources.c.place_id, sources.c.review_id.desc().nulls_last())
-        .limit(limit)
+        .order_by(key, sources.c.place_id, sources.c.review_id.desc().nulls_last())
+        .subquery()
     )
-    return [PlaceEvidence(**row) for row in db.execute(statement).mappings()]
+    statement = select(candidates).order_by(candidates.c.place_id).limit(limit)
+    return [_review_evidence(row) for row in db.execute(statement).mappings()]
 
 
 def revalidate_place_sources(
@@ -114,7 +156,7 @@ def revalidate_place_sources(
         for item in evidence
     )))
     current = {
-        (row["place_id"], row["review_id"]): PlaceEvidence(**row)
+        (row["place_id"], row["review_id"]): _review_evidence(row)
         for row in db.execute(statement).mappings()
     }
     return [
@@ -141,20 +183,25 @@ def metadata_place_sources(
             district=district, category=category, place_ids=place_ids, min_rating=min_rating, score_filters=score_filters, exact_scores=exact_scores,
         ),
     )
+    ranked = candidates.add_columns(
+        func.row_number().over(partition_by=physical_venue_key, order_by=order).label("evaluation_rank"),
+        func.row_number().over(order_by=order).label("result_rank"),
+    ).subquery()
+    statement = select(ranked).where(ranked.c.evaluation_rank == 1)
     if group_by_category:
-        ranked = candidates.add_columns(
-            func.row_number().over(partition_by=Place.category, order_by=order).label("category_rank"),
-            func.row_number().over(order_by=order).label("venue_rank"),
-        ).subquery()
-        statement = select(ranked).where(ranked.c.category_rank == 1).order_by(ranked.c.venue_rank).limit(limit)
+        categories = statement.add_columns(func.row_number().over(
+            partition_by=ranked.c.category, order_by=ranked.c.result_rank,
+        ).label("category_rank")).subquery()
+        statement = select(categories).where(categories.c.category_rank == 1).order_by(categories.c.result_rank)
     else:
-        statement = candidates.order_by(*order).limit(limit)
+        statement = statement.order_by(ranked.c.result_rank)
+    statement = statement.limit(limit)
 
     return [
         PlaceEvidence(
             review_id=None, source_fingerprint=None, source_field="metadata", content="",
             scores={dimension: row[dimension] for dimension in selected_scores if row[dimension] is not None},
-            **{name: row[name] for name in ("place_id", "place_name", "district", "category", "rating")},
+            **{name: row[name] for name in ("place_id", "venue_id", "place_name", "district", "category", "rating")},
         )
         for row in db.execute(statement).mappings()
     ]
@@ -198,6 +245,7 @@ def search_chunks(
     max_distance: float | None = None,
     place_ids: Sequence[int] | None = None,
     distinct_places: bool = False,
+    distinct_evaluations: bool = False,
     max_content_length: int | None = None,
     min_rating: Decimal | None = None,
     score_filters: Mapping[ScoreDimension, float] | None = None,
@@ -243,6 +291,7 @@ def search_chunks(
             ReviewChunk.source_fingerprint,
             func.coalesce(ReviewChunk.source_field, "body").label("source_field"),
             *_place_evidence_columns(),
+            *_review_provenance(Review.author_id, func.coalesce(cast(Visit.visited_on, String), Place.last_visit_date)),
             ReviewChunk.content,
             distance,
         )
@@ -263,12 +312,11 @@ def search_chunks(
     )
     rank = candidates.c.cosine_distance
     statement = select(candidates).where(rank.between(0, 2 if max_distance is None else max_distance))
-    if distinct_places:
-        best = statement.distinct(candidates.c.place_id).order_by(
-            candidates.c.place_id, rank, candidates.c.chunk_id,
-        ).subquery()
+    if distinct_places or distinct_evaluations:
+        key = candidates.c.venue_key if distinct_places else candidates.c.place_id
+        best = statement.distinct(key).order_by(key, rank, candidates.c.chunk_id).subquery()
         statement = select(best).order_by(best.c.cosine_distance, best.c.chunk_id)
     else:
         statement = statement.order_by(rank, candidates.c.chunk_id)
     statement = statement.limit(limit)
-    return [SemanticHit(**row) for row in db.execute(statement).mappings()]
+    return [_review_evidence(row, SemanticHit) for row in db.execute(statement).mappings()]

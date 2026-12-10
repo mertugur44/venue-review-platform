@@ -7,7 +7,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session
 
-from app.models import Place, Review, ReviewChunk, User, Visit
+from app.models import Place, Review, ReviewChunk, User, Venue, Visit
 from app.rag.repository import search_chunks, store_chunk_embedding
 from app.rag.service import semantic_search
 
@@ -116,6 +116,18 @@ def test_pgvector_orders_chunks_and_returns_source_links(db):
     assert semantic_search(
         db, provider, "sessiz çalışma", category="Restoran", max_distance=0.5,
     ) == []
+
+
+def test_distinct_semantic_candidates_rank_physical_venues_before_limit(db):
+    venue = Venue(name="Zula", district="Kadıköy", category="Kafe")
+    first = add_place(db, name=venue.name, venue=venue)
+    sibling = add_place(db, name=venue.name, venue=venue)
+    other = add_place(db, short_review="Çalışmaya uygun")
+    for evaluation in (first, sibling, other):
+        add_chunk(db, evaluation.short_review, place_id=evaluation.id, source_field="short_review")
+
+    hits = semantic_search(db, FakeEmbedding(), "sessiz çalışma", limit=2, distinct_places=True)
+    assert [hit.place_id for hit in hits] == [first.id, other.id]
 
 
 def test_search_excludes_ineligible_chunks(db):

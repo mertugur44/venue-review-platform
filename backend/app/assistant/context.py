@@ -9,7 +9,7 @@ from app.assistant.preferences import score_intent, short_preference, standalone
 from app.assistant.schemas import MAX_SOURCES, AppliedFilter, ChatRequest, FilterType, HistoryTurn
 from app.categories import CATEGORY_ALIASES, category_key
 from app.models import Place
-from app.place_queries import place_filter_conditions, public_fields
+from app.place_queries import physical_venue_key, place_filter_conditions, public_fields
 from app.venue_scores import ScoreDimension
 
 
@@ -29,6 +29,7 @@ FIND_AND_COMPARE = re.compile(
     r"(.*?)\b(iki|üç|2|3)\s+(.+?)\s+bul(?:up| ve)\s+"
     r"(?:(?:onları|bunları|ikisini|üçünü)\s+)?karşılaştır(?:ır mısın|abilir misin)?"
 )
+FIND_MULTIPLE = re.compile(r"(iki|üç|2|3)\s+(.+?)\s+bul(?:abilir misin)?")
 FOLLOW_UP_COMPARISON = re.compile(
     r"(?:peki[, ]*\s+)?(?:bunları|onları|(?:her )?ikisini|üçünü|bu (?:iki |üç )?(?:mekanı|yeri|mekanları|yerleri))"
     r"\s+(?:de\s+)?karşılaştır(?:ır mısın|abilir misin)?"
@@ -112,7 +113,9 @@ def _pending_preference(db: Session, history: list[HistoryTurn]) -> SearchContex
     )
     if prior.clarification or not prior.can_ask_for_preference:
         return None
-    candidates = db.scalars(select(Place.id).where(*public_fields, *place_filter_conditions(**prior.scope)).limit(2))
+    candidates = db.scalars(select(physical_venue_key).where(
+        *public_fields, *place_filter_conditions(**prior.scope),
+    ).distinct().limit(2))
     return prior if len(candidates.all()) == 2 else None
 
 
@@ -124,6 +127,12 @@ def structured_comparison(message: str) -> tuple[str, int] | None:
     prefix = re.sub(r"\byemek\s+istiyorum(?=\s*(?:[,;.!?]|$))", "", match[1])
     criteria = f"{prefix.strip(' ,;.!?')} {match[3]}".strip()
     return criteria, (2 if match[2] in ("iki", "2") else 3)
+
+
+def structured_multi_search(message: str) -> tuple[str, int] | None:
+    if match := FIND_MULTIPLE.fullmatch(_fold(message.rstrip(" .?!"))):
+        return match[2], (2 if match[1] in ("iki", "2") else 3)
+    return None
 
 
 def is_follow_up_comparison(message: str) -> bool:
@@ -142,20 +151,22 @@ def comparison_names(message: str) -> list[str]:
 
 def resolve_public_comparison(db: Session, names: list[str]) -> list[int] | None:
     keys = set(names) | {ACCUSATIVE_SUFFIX.sub("", name) for name in names}
-    matches: dict[str, list[int]] = {}
-    for place_id, name in db.execute(select(Place.id, Place.name).where(*public_fields)):
+    matches: dict[str, dict[int, int]] = {}
+    for place_id, name, venue_key in db.execute(
+        select(Place.id, Place.name, physical_venue_key).where(*public_fields).order_by(Place.id),
+    ):
         key = category_key(name.replace("’", "'"))
         if key in keys:
-            matches.setdefault(key, []).append(place_id)
+            matches.setdefault(key, {}).setdefault(venue_key, place_id)
     if not matches:
         return None
-    ids = []
+    resolved = {}
     for name in names:
-        candidates = matches.get(name) or matches.get(ACCUSATIVE_SUFFIX.sub("", name), [])
-        if len(candidates) != 1 or candidates[0] in ids:
+        candidates = matches.get(name) or matches.get(ACCUSATIVE_SUFFIX.sub("", name), {})
+        if len(candidates) != 1 or resolved.keys() & candidates.keys():
             return []
-        ids.append(candidates[0])
-    return ids
+        resolved.update(candidates)
+    return list(resolved.values())
 
 
 def resolve_context(db: Session, request: ChatRequest, *, browse_categories: bool = False) -> SearchContext:

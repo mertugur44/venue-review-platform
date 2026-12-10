@@ -8,6 +8,18 @@ from app.rag.repository import SemanticHit, search_chunks
 from app.venue_scores import ScoreDimension
 
 
+def embed_search_query(provider: EmbeddingProvider, query: str) -> Sequence[float]:
+    query = query.strip()
+    if not query:
+        raise ValueError("Semantic search requires a query")
+    dimensions = provider.dimensions
+    validate_dimensions(dimensions)
+    embedding = provider.embed_query(query)
+    if len(embedding) != dimensions:
+        raise ValueError("Query embedding does not match the provider dimensions")
+    return embedding
+
+
 def semantic_search(
     db: Session,
     provider: EmbeddingProvider,
@@ -24,17 +36,9 @@ def semantic_search(
     score_filters: Mapping[ScoreDimension, float] | None = None,
     exact_scores: frozenset[ScoreDimension] = frozenset(),
 ) -> list[SemanticHit]:
-    query = query.strip()
-    if not query:
-        raise ValueError("Semantic search requires a query")
-    dimensions = provider.dimensions
-    validate_dimensions(dimensions)
-    embedding = provider.embed_query(query)
-    if len(embedding) != dimensions:
-        raise ValueError("Query embedding does not match the provider dimensions")
     return search_chunks(
         db,
-        embedding,
+        embed_search_query(provider, query),
         model_id=provider.model_id,
         district=district.strip() if district is not None else None,
         category=category.strip() if category is not None else None,
