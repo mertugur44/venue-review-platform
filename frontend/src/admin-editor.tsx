@@ -1,10 +1,21 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
-import { adminError, saveAdminPlace, type AdminPlace, type VenueAccess } from './admin-api'
+import {
+  adminError, attachVenueReview, findVenueCandidates, isExistingReviewConflict, saveAdminPlace,
+  type AdminPlace, type EvaluationFields, type VenueAccess, type VenueCandidate, type VenueIdentity,
+} from './admin-api'
+import { ApiError } from './api'
 import { PhotoFraming } from './admin-cover-framing'
 import { VisitDateField } from './admin-visit-date'
 import type { FocalPoint, Photo, ScoreDimension } from './api'
 import { PhotoFrame, TadimetreScore } from './components'
 import { Link, navigate } from './navigation'
+
+type CandidateLookup = {
+  key: string
+  candidates: VenueCandidate[]
+  choice?: number | 'new'
+  conflicts: number[]
+}
 
 type GalleryEntry = ({ photo: Photo } | { file: File; id: number }) & { focalPoint?: FocalPoint | null }
 const scores = Array.from({ length: 9 }, (_, index) => 1 + index * 0.5)
@@ -66,7 +77,12 @@ export function AdminEditor({ place, access, allowPublication = true }: {
   const categories = access.role === 'admin' ? access.categories : []
   const [categoryChoice, setCategoryChoice] = useState(place ? categoryPrefix + place.category : '')
   const addingCategory = categoryChoice === newCategoryOption
-  const [busy, setBusy] = useState(false)
+  const [pending, setPending] = useState<'checking' | 'saving' | null>(null)
+  const busy = pending !== null
+  const [lookup, setLookup] = useState<CandidateLookup>()
+  const [lookupError, setLookupError] = useState('')
+  const candidatePanel = useRef<HTMLElement>(null)
+  const candidates = lookup?.candidates
   const [error, setError] = useState('')
   const [photoError, setPhotoError] = useState('')
   const photoId = useRef(0)
@@ -81,6 +97,45 @@ export function AdminEditor({ place, access, allowPublication = true }: {
       ?? moved.item.querySelector<HTMLButtonElement>('[data-photo-move]:enabled')
     control?.focus()
   }, [gallery])
+
+  useLayoutEffect(() => {
+    if (candidates || lookupError) candidatePanel.current?.focus()
+  }, [candidates, lookupError])
+
+  function resetLookup() {
+    if (place) return
+    setLookup(undefined)
+    setLookupError('')
+  }
+
+  function readIdentity(fields: FormData): VenueIdentity {
+    const value = (name: string) => String(fields.get(name) ?? '').trim()
+    const category = access.role === 'editor' ? value('category')
+      : addingCategory ? value('new_category') : categoryChoice.slice(categoryPrefix.length)
+    return { name: value('name'), city: value('city'), district: value('district'), address: value('address'), category }
+  }
+
+  async function checkVenue(identity: VenueIdentity) {
+    setLookupError('')
+    setLookup(undefined)
+    if (Object.values(identity).some((value) => !value)) {
+      setLookupError('Kontrol etmek için mekan adı, şehir, ilçe, adres ve kategori bilgilerini girin.')
+      return
+    }
+    setPending('checking')
+    try {
+      const matches = await findVenueCandidates(identity)
+      const result: CandidateLookup = {
+        key: JSON.stringify(identity), candidates: matches, choice: matches.length ? undefined : 'new', conflicts: [],
+      }
+      setLookup(result)
+      return result
+    } catch (failure) {
+      setLookupError(adminError(failure, 'Kayıtlı mekanlar kontrol edilemedi. Tekrar deneyin.'))
+    } finally {
+      setPending(null)
+    }
+  }
 
   function addPhotos(event: ChangeEvent<HTMLInputElement>) {
     const files = Array.from(event.currentTarget.files ?? [])
@@ -120,17 +175,23 @@ export function AdminEditor({ place, access, allowPublication = true }: {
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    if (busy) return
     const fields = new FormData(event.currentTarget)
-    const value = (name: string) => String(fields.get(name) ?? '').trim()
-    const category = access.role === 'editor' ? value('category')
-      : addingCategory ? value('new_category') : categoryChoice.slice(categoryPrefix.length)
-    if (!category.trim()) {
+    const identity = readIdentity(fields)
+    if (!identity.category.trim()) {
       setError('Bir kategori seçin veya yeni kategori adını yazın.')
       return
     }
     if (requireScores && !completeScores) {
       setError('Tadimetre puanı için dört alt puanı da seçin.')
       return
+    }
+    setError('')
+    let venueId: number | undefined
+    if (!place) {
+      const result = lookup?.key === JSON.stringify(identity) ? lookup : await checkVenue(identity)
+      if (result?.choice === undefined) return
+      if (typeof result.choice === 'number') venueId = result.choice
     }
     const files: File[] = []
     const photos = gallery.map((entry) => {
@@ -140,23 +201,36 @@ export function AdminEditor({ place, access, allowPublication = true }: {
       files.push(entry.file)
       return { upload_index, ...framing }
     })
-    const selectedStatus = value('status') === 'published' ? 'published' : 'draft'
+    const selectedStatus = fields.get('status') === 'published' ? 'published' : 'draft'
     const status = canSetStatus && selectedStatus !== place?.status ? selectedStatus
       : access.role === 'editor' && !place ? 'draft' : undefined
-    setBusy(true)
-    setError('')
+    const evaluation: EvaluationFields = {
+      ...dimensions, last_visit_date: String(fields.get('last_visit_date') ?? ''),
+      short_review: String(fields.get('short_review') ?? '').trim() || null, status,
+    }
+    setPending('saving')
     try {
-      await saveAdminPlace(place, {
-        name: value('name'), city: value('city'), district: value('district'), address: value('address'),
-        category: addingCategory || category !== place?.category ? category : undefined,
-        ...dimensions, last_visit_date: value('last_visit_date'),
-        short_review: value('short_review') || null, status,
-      }, photos, files)
+      if (venueId === undefined) {
+        await saveAdminPlace(place, {
+          ...evaluation, ...identity,
+          category: addingCategory || identity.category !== place?.category ? identity.category : undefined,
+        }, photos, files)
+      } else {
+        await attachVenueReview(venueId, evaluation, photos, files)
+      }
       navigate('/admin/places')
     } catch (failure) {
-      setError(adminError(failure, 'Kaydedilemedi. Bilgileri kontrol edip tekrar deneyin.'))
+      if (venueId !== undefined && isExistingReviewConflict(failure)) {
+        const conflictId = venueId
+        setLookup((current) => current && { ...current, choice: undefined, conflicts: [...current.conflicts, conflictId] })
+        candidatePanel.current?.focus()
+      } else {
+        setError(venueId !== undefined && access.role === 'admin' && failure instanceof ApiError && failure.status === 403
+          ? 'Kayıtlı bir mekana değerlendirme eklemek için bir kullanıcı hesabıyla giriş yapın.'
+          : adminError(failure, 'Kaydedilemedi. Bilgileri kontrol edip tekrar deneyin.'))
+      }
     } finally {
-      setBusy(false)
+      setPending(null)
     }
   }
 
@@ -170,18 +244,21 @@ export function AdminEditor({ place, access, allowPublication = true }: {
       <form className="admin-stack ui-fields" onSubmit={submit}>
         <fieldset className="admin-panel admin-fields" aria-labelledby="admin-place-fields" disabled={busy}>
           <h2 className="admin-full" id="admin-place-fields">Mekan bilgileri</h2>
-          <label className="admin-full">Mekan adı<input name="name" maxLength={200} defaultValue={place?.name} required /></label>
-          <label>Şehir<input name="city" maxLength={120} defaultValue={place?.city ?? ''} required /></label>
-          <label>İlçe<input name="district" maxLength={120} defaultValue={place?.district} required /></label>
-          <label className="admin-full">Açık adres<input name="address" maxLength={500} defaultValue={place?.address ?? ''} required /></label>
+          <label className="admin-full">Mekan adı<input name="name" maxLength={200} defaultValue={place?.name} onChange={resetLookup} required /></label>
+          <label>Şehir<input name="city" maxLength={120} defaultValue={place?.city ?? ''} onChange={resetLookup} required /></label>
+          <label>İlçe<input name="district" maxLength={120} defaultValue={place?.district} onChange={resetLookup} required /></label>
+          <label className="admin-full">Açık adres<input name="address" maxLength={500} defaultValue={place?.address ?? ''} onChange={resetLookup} required /></label>
           {access.role === 'editor' ? (
-            <label>Kategori<input name="category" maxLength={80} defaultValue={place?.category} required /></label>
+            <label>Kategori<input name="category" maxLength={80} defaultValue={place?.category} onChange={resetLookup} required /></label>
           ) : <div className="admin-field">
             <label htmlFor="admin-category">Kategori</label>
             <select
               id="admin-category"
               value={categoryChoice}
-              onChange={(event) => setCategoryChoice(event.currentTarget.value)}
+              onChange={(event) => {
+                setCategoryChoice(event.currentTarget.value)
+                resetLookup()
+              }}
               required
             >
               <option value="" disabled>Kategori seçin</option>
@@ -194,11 +271,54 @@ export function AdminEditor({ place, access, allowPublication = true }: {
 
             {addingCategory && (
               <label>Yeni kategori adı
-                <input name="new_category" maxLength={80} required />
+                <input name="new_category" maxLength={80} onChange={resetLookup} required />
                 <span className="admin-help">Eşleşen bir ad varsa mevcut kategori kullanılır.</span>
               </label>
             )}
           </div>}
+          {!place && (
+            <section className="admin-venue-lookup admin-full admin-stack" aria-label="Kayıtlı mekan kontrolü"
+              ref={candidatePanel} tabIndex={-1}>
+              {!lookup && <button className="ui-button ui-button--secondary" type="button" disabled={busy}
+                onClick={(event) => {
+                  if (event.currentTarget.form) void checkVenue(readIdentity(new FormData(event.currentTarget.form)))
+                }}>
+                Kayıtlı mekanları kontrol et
+              </button>}
+              {pending === 'checking' && <p className="admin-help" role="status">Kayıtlı mekanlar kontrol ediliyor…</p>}
+              {lookupError && <p className="admin-error" role="alert">{lookupError}</p>}
+              {lookup && !lookup.candidates.length && <p className="admin-help" role="status">Eşleşen mekan bulunamadı.</p>}
+              {lookup && lookup.candidates.length > 0 && (
+                <>
+                  <p><strong>Bu yer zaten kayıtlı olabilir.</strong> Aynı şube ise kayıtlı mekanı seçin.</p>
+                  <ul className="admin-venue-candidates">
+                    {lookup.candidates.map((candidate) => {
+                      const selected = lookup.choice === candidate.venue_id
+                      const conflict = lookup.conflicts.includes(candidate.venue_id)
+                      return (
+                        <li key={candidate.venue_id}>
+                          <div>
+                            <strong>{candidate.name}</strong>
+                            <p>{[candidate.district, candidate.city, candidate.category].filter(Boolean).join(' · ')}</p>
+                            {candidate.address && <p>{candidate.address}</p>}
+                            {conflict && <p className="admin-error" role="alert">Bu mekan için zaten bir değerlendirmeniz var.</p>}
+                          </div>
+                          <button className="ui-button ui-button--secondary" type="button" aria-pressed={selected}
+                            disabled={conflict} onClick={() => setLookup({ ...lookup, choice: candidate.venue_id })}>
+                            {selected ? 'Bu mekan seçildi' : 'Bu yere değerlendirme ekle'}
+                          </button>
+                        </li>
+                      )
+                    })}
+                  </ul>
+                  {!lookup.conflicts.length ? <button className="ui-button ui-button--secondary" type="button"
+                    aria-pressed={lookup.choice === 'new'} onClick={() => setLookup({ ...lookup, choice: 'new' })}>
+                    {lookup.choice === 'new' ? 'Farklı yer seçildi' : 'Farklı bir yer olarak devam et'}
+                  </button> : <p className="admin-help">Başka bir şubeyi kastediyorsanız mekan bilgilerini güncelleyin.</p>}
+                </>
+              )}
+            </section>
+          )}
           <VisitDateField initial={place?.last_visit_date} />
 
           {canSetStatus ? (
@@ -282,7 +402,10 @@ export function AdminEditor({ place, access, allowPublication = true }: {
         </fieldset>
         {error && <p className="admin-error" role="alert">{error}</p>}
         <div className="admin-save">
-          <button className="ui-button ui-button--primary" type="submit" disabled={busy}>{busy ? 'Kaydediliyor…' : 'Kaydet'}</button>
+          <button className="ui-button ui-button--primary" type="submit"
+            disabled={busy || (!!lookup?.candidates.length && lookup.choice === undefined)}>
+            {pending === 'saving' ? 'Kaydediliyor…' : 'Kaydet'}
+          </button>
           <Link className="ui-button" href="/admin/places">Vazgeç</Link>
         </div>
       </form>
