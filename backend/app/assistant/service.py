@@ -14,7 +14,8 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.assistant.context import (
-    SearchContext, comparison_names, resolve_context, resolve_public_comparison, structured_comparison,
+    SearchContext, comparison_names, is_follow_up_comparison, resolve_context, resolve_public_comparison,
+    structured_comparison,
 )
 from app.assistant.generation import generate_plan, render_answer
 from app.assistant.preferences import LABELS
@@ -338,15 +339,25 @@ def _compare_places(
 def respond(
     db: Session, request: ChatRequest, loader: EmbeddingLoader, generation_loader: GenerationLoader,
 ) -> ChatResult:
-    names = comparison_names(request.message)
     workflow = structured_comparison(request.message)
-    comparison_settings = _load_generation(generation_loader) if names or workflow else None
+    follow_up = is_follow_up_comparison(request.message)
+    names = comparison_names(request.message) if not (workflow or follow_up) else []
+    comparison_requested = bool(names or workflow or follow_up)
+    comparison_settings = _load_generation(generation_loader) if comparison_requested else None
     if comparison_settings is not None and isinstance(comparison_settings.provider, NativeToolProvider):
+        if follow_up:
+            ids = request.history[-1].venue_ids if request.history else []
+            if len(ids) < 2:
+                return NoEvidence(
+                    status="insufficient_evidence", answer="Karşılaştırmak istediğin mekanları belirtir misin?",
+                    applied_filters=[],
+                )
+            return _compare_places(db, request.message, SearchContext("", None, None, ids), comparison_settings, len(ids))
         if names and (ids := resolve_public_comparison(db, names)) is not None:
             return _compare_places(db, request.message, SearchContext("", None, None, ids), comparison_settings, len(ids))
         if workflow:
             criteria, count = workflow
-            comparison = resolve_context(db, request.model_copy(update={"message": criteria}))
+            comparison = resolve_context(db, request.model_copy(update={"message": criteria}), browse_categories=True)
             if not (comparison.query or comparison.clarification) and any((
                 comparison.district, comparison.category, comparison.score_filters, comparison.min_rating,
             )):
@@ -369,7 +380,7 @@ def respond(
         )
     plan = None
     if evidence:
-        settings = comparison_settings if names or workflow else _load_generation(generation_loader)
+        settings = comparison_settings if comparison_requested else _load_generation(generation_loader)
         if settings is not None:
             # Do not hold the retrieval transaction open during generation.
             db.rollback()

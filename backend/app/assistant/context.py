@@ -26,7 +26,12 @@ NAMED_COMPARISON = re.compile(
     r"(?:peki\s+)?(.+?)\s+karşılaştır(?:ır mısın|abilir misin)?"
 )
 FIND_AND_COMPARE = re.compile(
-    r"(.*?)\b(iki|üç|2|3)\s+(.+?)\s+bul(?:up| ve)\s+karşılaştır(?:ır mısın|abilir misin)?"
+    r"(.*?)\b(iki|üç|2|3)\s+(.+?)\s+bul(?:up| ve)\s+"
+    r"(?:(?:onları|bunları|ikisini|üçünü)\s+)?karşılaştır(?:ır mısın|abilir misin)?"
+)
+FOLLOW_UP_COMPARISON = re.compile(
+    r"(?:peki[, ]*\s+)?(?:bunları|onları|(?:her )?ikisini|üçünü|bu (?:iki |üç )?(?:mekanı|yeri|mekanları|yerleri))"
+    r"\s+(?:de\s+)?karşılaştır(?:ır mısın|abilir misin)?"
 )
 ACCUSATIVE_SUFFIX = re.compile(r"'[ıiuü]$")
 
@@ -119,6 +124,10 @@ def structured_comparison(message: str) -> tuple[str, int] | None:
     prefix = re.sub(r"\byemek\s+istiyorum(?=\s*(?:[,;.!?]|$))", "", match[1])
     criteria = f"{prefix.strip(' ,;.!?')} {match[3]}".strip()
     return criteria, (2 if match[2] in ("iki", "2") else 3)
+
+
+def is_follow_up_comparison(message: str) -> bool:
+    return bool(FOLLOW_UP_COMPARISON.fullmatch(_fold(message.rstrip(" .?!"))))
 
 
 def comparison_names(message: str) -> list[str]:
@@ -214,6 +223,8 @@ def resolve_context(db: Session, request: ChatRequest, *, browse_categories: boo
         catalogue = _catalogue(db, kind)
         if kind == 'category':
             aliases = CATEGORY_ALIASES | {"burger": "Hamburger"}
+            if browse_categories:
+                aliases["pizzacı"] = "Pizza"
             catalogue.update({alias: catalogue[_fold(canonical)] for alias, canonical in aliases.items()
                               if _fold(canonical) in catalogue})
             category_phrase = normalized.strip(" .?!")
