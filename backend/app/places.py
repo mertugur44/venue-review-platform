@@ -1,6 +1,6 @@
 import json
 from collections.abc import AsyncIterator, Sequence
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation, localcontext
 from typing import Annotated, Literal
 
@@ -15,7 +15,7 @@ from starlette.datastructures import UploadFile
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.formparsers import MultiPartException
 
-from app.auth import require_admin
+from app.auth import AdminAreaAccess, require_admin, require_admin_area
 from app.categories import canonical_category, category_options
 from app.db import get_db
 from app.models import Photo, Place
@@ -67,21 +67,31 @@ public_router = APIRouter(prefix="/api/v1/places", tags=["places"])
 admin_router = APIRouter(
     prefix="/api/v1/admin/places",
     tags=["admin places"],
-    dependencies=[Depends(require_admin)],
+    dependencies=[Depends(require_admin_area)],
     route_class=DecimalJSONRoute,
 )
 
 Database = Annotated[Session, Depends(get_db)]
 PlaceId = Annotated[int, Path(gt=0, le=2_147_483_647)]
 Filters = Annotated[PlaceFilters, Query()]
-AdminAuth = Annotated[Literal["bearer", "session"], Depends(require_admin)]
+PlaceAccess = Annotated[AdminAreaAccess, Depends(require_admin_area)]
 PlaceVersion = Annotated[AwareDatetime | None, Header(alias="X-Place-Version")]
 MAX_EDITOR_BYTES = 48 * 1024**2
 
-def find_place(db: Session, place_id: int, *, public: bool = False, lock: bool = False) -> Place:
-    statement = select(Place).options(selectinload(Place.photos)).where(Place.id == place_id)
+def venue_visibility(public: bool, access: AdminAreaAccess | None):
     if public:
-        statement = statement.where(*public_fields)
+        return public_fields
+    if access is not None and access.role == "editor":
+        return (Place.created_by == access.account_id, Place.status.in_(("draft", "pending_review")))
+    return ()
+
+
+def find_place(
+    db: Session, place_id: int, *, public: bool = False, lock: bool = False, access: AdminAreaAccess | None = None,
+) -> Place:
+    statement = (
+        select(Place).options(selectinload(Place.photos)).where(Place.id == place_id, *venue_visibility(public, access))
+    )
     if lock:
         statement = statement.with_for_update()
     place = db.scalar(statement)
@@ -90,14 +100,19 @@ def find_place(db: Session, place_id: int, *, public: bool = False, lock: bool =
     return place
 
 
-def editable_place(
-    place_id: PlaceId, db: Database, auth: AdminAuth, version: PlaceVersion = None,
-) -> Place:
-    if version is None and auth == "session":
+def lock_versioned_place(db: Session, place_id: int, access: AdminAreaAccess, version: AwareDatetime | None) -> Place:
+    if version is None and access.method == "session":
         raise HTTPException(status_code=428, detail="Place version required. Reload before editing.")
-    place = find_place(db, place_id, lock=True)
+    place = find_place(db, place_id, lock=True, access=access)
     if version is not None and place.updated_at != version:
         raise HTTPException(status_code=409, detail="Place changed since it was opened. Reload before editing.")
+    return place
+
+
+def editable_place(place_id: PlaceId, db: Database, access: PlaceAccess, version: PlaceVersion = None) -> Place:
+    place = lock_versioned_place(db, place_id, access, version)
+    if access.role == "editor" and place.status != "draft":
+        raise HTTPException(status_code=409, detail="Submitted venues are read-only for editors")
     return place
 
 
@@ -111,10 +126,8 @@ def place_view(place: Place, *, public: bool):
     return view
 
 
-def list_places(db: Session, filters: PlaceFilters, *, public: bool):
-    statement = select(Place).options(selectinload(Place.photos))
-    if public:
-        statement = statement.where(*public_fields)
+def list_places(db: Session, filters: PlaceFilters, *, public: bool, access: AdminAreaAccess | None = None):
+    statement = select(Place).options(selectinload(Place.photos)).where(*venue_visibility(public, access))
     if filters.q is not None:
         searchable = (
             Place.name, Place.city, Place.district, Place.address, Place.category, Place.short_review
@@ -246,10 +259,30 @@ def apply_rating_fields(place: Place, fields: dict) -> None:
         ])
 
 
+def validate_publication(place: Place) -> None:
+    if any(getattr(place, field) is None for field in publication_fields):
+        raise HTTPException(status_code=422, detail="Complete all required fields to publish")
+
+
+def mark_updated(db: Session, place: Place, access: AdminAreaAccess) -> None:
+    place.updated_by = access.account_id
+    place.updated_at = func.greatest(func.clock_timestamp(), place.updated_at + timedelta(microseconds=1))
+    db.flush()
+    db.refresh(place, attribute_names=["updated_at"])
+
+
 def save_place(
     db: Session, place: Place, fields: dict, gallery: list[GalleryItem] | None,
-    files: Sequence[UploadFile] = (),
+    files: Sequence[UploadFile] = (), *, access: AdminAreaAccess,
 ):
+    status = fields.get("status")
+    if access.role == "editor" and status not in (None, "draft"):
+        raise HTTPException(status_code=403, detail="Editors cannot publish venues")
+    if place.status == "pending_review" and status is not None:
+        raise HTTPException(status_code=409, detail="Use the review actions to change submission status")
+    if place.requires_review and status == "published" and place.status != "published":
+        raise HTTPException(status_code=409, detail="Editor venues require approval before publishing")
+
     storage = get_photo_storage()
     written: list[str] = []
     removed: list[str | None] | None = None
@@ -264,10 +297,11 @@ def save_place(
                 ]) from exc
         for field, value in fields.items():
             setattr(place, field, value)
-        if fields.get("status") == "published" and any(
-            getattr(place, field) is None for field in publication_fields
-        ):
-            raise HTTPException(status_code=422, detail="Complete all required fields to publish")
+        if status == "published":
+            validate_publication(place)
+        elif status == "draft":
+            place.approved_by = None
+            place.approved_at = None
         if gallery is not None:
             removed = apply_gallery(place, gallery, files, storage, written)
         elif files:
@@ -275,9 +309,7 @@ def save_place(
         if place.id is None:
             db.add(place)
         elif removed is not None or db.is_modified(place, include_collections=False):
-            place.updated_at = func.greatest(func.clock_timestamp(), place.updated_at + timedelta(microseconds=1))
-            db.flush()
-            db.refresh(place, attribute_names=["updated_at"])
+            mark_updated(db, place, access)
         db.commit()
     except Exception:
         for key in written:
@@ -285,6 +317,37 @@ def save_place(
         raise
     for key in removed or ():
         storage.delete(key)
+    return place_view(place, public=False)
+
+
+def create_venue(db: Session, body: PlaceCreate, access: AdminAreaAccess, files: Sequence[UploadFile] = ()):
+    editor = access.role == "editor"
+    fields = body.model_dump(exclude={"photos"})
+    if editor and "status" not in body.model_fields_set:
+        fields["status"] = "draft"
+    place = Place(created_by=access.account_id, updated_by=access.account_id, requires_review=editor)
+    return save_place(db, place, fields, body.photos, files, access=access)
+
+
+def transition_review(
+    db: Session, place_id: int, access: AdminAreaAccess, version: AwareDatetime | None,
+    destination: Literal["pending_review", "published", "draft"],
+):
+    place = lock_versioned_place(db, place_id, access, version)
+    expected = "draft" if destination == "pending_review" else "pending_review"
+    if place.status != expected:
+        raise HTTPException(status_code=409, detail="Venue is not in the required review state")
+    if destination == "pending_review":
+        place.requires_review = True
+        place.submitted_at = datetime.now(UTC)
+        place.submitted_by = access.account_id
+    elif destination == "published":
+        validate_publication(place)
+        place.approved_at = datetime.now(UTC)
+        place.approved_by = access.account_id
+    place.status = destination
+    mark_updated(db, place, access)
+    db.commit()
     return place_view(place, public=False)
 
 
@@ -298,14 +361,14 @@ def public_detail(place_id: PlaceId, db: Database):
     return place_view(find_place(db, place_id, public=True), public=True)
 
 
-def photo_response(db: Session, place_id: int, photo_id: int, *, public: bool) -> Response:
+def photo_response(
+    db: Session, place_id: int, photo_id: int, *, public: bool, access: AdminAreaAccess | None = None,
+) -> Response:
     statement = (
         select(Photo.storage_key)
         .join(Place, Photo.place_id == Place.id)
-        .where(Place.id == place_id, Photo.id == photo_id)
+        .where(Place.id == place_id, Photo.id == photo_id, *venue_visibility(public, access))
     )
-    if public:
-        statement = statement.where(*public_fields)
     return get_photo_storage().response(db.scalar(statement))
 
 
@@ -315,52 +378,70 @@ def public_photo(place_id: PlaceId, photo_id: PlaceId, db: Database):
 
 
 @admin_router.get("", response_model=PlacePage[AdminPlaceResponse])
-def admin_list(db: Database, filters: Filters):
-    return list_places(db, filters, public=False)
+def admin_list(db: Database, filters: Filters, access: PlaceAccess):
+    return list_places(db, filters, public=False, access=access)
 
 
-@admin_router.get("/categories", response_model=list[str])
+@admin_router.get("/categories", response_model=list[str], dependencies=[Depends(require_admin)])
 def admin_categories(db: Database):
     return category_options(db)
 
 
 @admin_router.get("/{place_id}", response_model=AdminPlaceResponse)
-def admin_detail(place_id: PlaceId, db: Database):
-    return place_view(find_place(db, place_id), public=False)
+def admin_detail(place_id: PlaceId, db: Database, access: PlaceAccess):
+    return place_view(find_place(db, place_id, access=access), public=False)
 
 
 @admin_router.get("/{place_id}/photos/{photo_id}")
-def admin_photo(place_id: PlaceId, photo_id: PlaceId, db: Database):
-    return photo_response(db, place_id, photo_id, public=False)
+def admin_photo(place_id: PlaceId, photo_id: PlaceId, db: Database, access: PlaceAccess):
+    return photo_response(db, place_id, photo_id, public=False, access=access)
 
 
 @admin_router.post("", status_code=201, response_model=AdminPlaceResponse)
-def create_place(body: PlaceCreate, db: Database):
-    return save_place(db, Place(), body.model_dump(exclude={"photos"}), body.photos)
+def create_place(body: PlaceCreate, db: Database, access: PlaceAccess):
+    return create_venue(db, body, access)
 
 
 @admin_router.patch("/{place_id}", response_model=AdminPlaceResponse)
-def update_place(body: PlacePatch, db: Database, place: Annotated[Place, Depends(editable_place)]):
+def update_place(body: PlacePatch, db: Database, access: PlaceAccess, place: Annotated[Place, Depends(editable_place)]):
     photos = body.pop("photos", None)
-    return save_place(db, place, body, photos)
+    return save_place(db, place, body, photos, access=access)
 
 
 @admin_router.post("/editor", status_code=201, response_model=AdminPlaceResponse)
-def create_place_with_uploads(form: EditorForm, db: Database):
+def create_place_with_uploads(form: EditorForm, db: Database, access: PlaceAccess):
     raw, files = form
-    body = editor_payload(raw, PlaceCreate.model_validate)
-    return save_place(db, Place(), body.model_dump(exclude={"photos"}), body.photos, files)
+    return create_venue(db, editor_payload(raw, PlaceCreate.model_validate), access, files)
 
 
 @admin_router.patch("/{place_id}/editor", response_model=AdminPlaceResponse)
-def update_place_with_uploads(form: EditorForm, db: Database, place: Annotated[Place, Depends(editable_place)]):
+def update_place_with_uploads(
+    form: EditorForm, db: Database, access: PlaceAccess, place: Annotated[Place, Depends(editable_place)],
+):
     raw, files = form
     body = editor_payload(raw, patch_adapter.validate_python)
     photos = body.pop("photos", None)
-    return save_place(db, place, body, photos, files)
+    return save_place(db, place, body, photos, files, access=access)
 
 
-@admin_router.delete("/{place_id}", status_code=204)
+@admin_router.post("/{place_id}/submit", response_model=AdminPlaceResponse)
+def submit_place(place_id: PlaceId, db: Database, access: PlaceAccess, version: PlaceVersion = None):
+    if access.role != "editor":
+        raise HTTPException(status_code=403, detail="Editor access required")
+    return transition_review(db, place_id, access, version, "pending_review")
+
+
+@admin_router.post("/{place_id}/approve", response_model=AdminPlaceResponse, dependencies=[Depends(require_admin)])
+def approve_place(place_id: PlaceId, db: Database, access: PlaceAccess, version: PlaceVersion = None):
+    return transition_review(db, place_id, access, version, "published")
+
+
+@admin_router.post("/{place_id}/reject", response_model=AdminPlaceResponse, dependencies=[Depends(require_admin)])
+def reject_place(place_id: PlaceId, db: Database, access: PlaceAccess, version: PlaceVersion = None):
+    return transition_review(db, place_id, access, version, "draft")
+
+
+@admin_router.delete("/{place_id}", status_code=204, dependencies=[Depends(require_admin)])
 def delete_place(place_id: PlaceId, db: Database) -> Response:
     place = find_place(db, place_id, lock=True)
     keys = [photo.storage_key for photo in place.photos]

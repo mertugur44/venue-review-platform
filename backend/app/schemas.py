@@ -107,7 +107,8 @@ class UploadedPhotoInput(GalleryPhotoInput):
 
 GalleryItem = PhotoInput | ExistingPhotoInput | UploadedPhotoInput
 GalleryInput = Annotated[list[GalleryItem], Field(max_length=30)]
-PlaceStatus = Literal["draft", "published"]
+PlaceWriteStatus = Literal["draft", "published"]
+PlaceStatus = Literal["draft", "pending_review", "published"]
 
 
 class PlaceCreate(BaseModel):
@@ -127,7 +128,7 @@ class PlaceCreate(BaseModel):
     pros: ReviewText | None = None
     cons: ReviewText | None = None
     last_visit_date: VisitDate
-    status: PlaceStatus = "published"
+    status: PlaceWriteStatus = "published"
     photos: GalleryInput = Field(default_factory=list)
 
     @field_validator("overall_rating", *SCORE_DIMENSIONS, mode="before")
@@ -154,7 +155,7 @@ class PlacePatch(TypedDict, total=False):
     pros: ReviewText | None
     cons: ReviewText | None
     last_visit_date: VisitDate
-    status: PlaceStatus
+    status: PlaceWriteStatus
     photos: GalleryInput
 
 
@@ -201,6 +202,12 @@ class PlaceData(BaseModel):
 
 class AdminPlaceResponse(PlaceData):
     status: PlaceStatus
+    created_by: int | None
+    updated_by: int | None
+    submitted_by: int | None
+    submitted_at: datetime | None
+    approved_by: int | None
+    approved_at: datetime | None
 
 
 class PlaceResponse(PlaceData):

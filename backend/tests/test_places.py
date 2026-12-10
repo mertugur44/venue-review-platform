@@ -11,7 +11,8 @@ ADMIN = "/api/v1/admin/places"
 
 
 def public_fields(place):
-    return {key: value for key, value in place.items() if key != "status"}
+    private_fields = {"status", "created_by", "updated_by", "submitted_by", "submitted_at", "approved_by", "approved_at"}
+    return {key: value for key, value in place.items() if key not in private_fields}
 
 
 @pytest.fixture
