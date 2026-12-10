@@ -79,7 +79,7 @@ class Place(Base):
         """, name="visit_date_precision"),
         CheckConstraint("overall_rating BETWEEN 1 AND 5", name="overall_rating_range"),
         CheckConstraint("mod(overall_rating, 0.5) = 0", name="overall_rating_step"),
-        CheckConstraint("status IN ('draft', 'published')", name="status_values"),
+        CheckConstraint("status IN ('draft', 'pending_review', 'published')", name="status_values"),
         *(
             CheckConstraint(
                 f"{field} BETWEEN 1 AND 5 AND mod({field}, 0.5) = 0", name=f"{field}_valid",
@@ -111,6 +111,13 @@ class Place(Base):
     cons: Mapped[str | None] = mapped_column(Text)
     last_visit_date: Mapped[str | None] = mapped_column(String(10))
     status: Mapped[str] = mapped_column(String(16), server_default=text("'published'"))
+    requires_review: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), index=True)
+    updated_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    submitted_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    approved_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )

@@ -229,18 +229,25 @@ def logout(request: Request, response: Response) -> None:
     response.delete_cookie(COOKIE, path=COOKIE_PATH, httponly=True, samesite="strict", secure=secure_cookie())
 
 
-def require_admin(
+@dataclass(frozen=True)
+class AdminAreaAccess:
+    role: AccountRole
+    account_id: int | None
+    method: Literal["bearer", "session"]
+
+
+def require_admin_area(
     request: Request,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Security(admin_bearer)],
     db: Database,
-) -> Literal["bearer", "session"]:
+) -> AdminAreaAccess:
     token = os.getenv("ADMIN_API_TOKEN", "")
     if (
         len(token) >= 32
         and credentials is not None
         and compare_digest(credentials.credentials.encode(), token.encode())
     ):
-        return "bearer"
+        return AdminAreaAccess("admin", None, "bearer")
     account = authenticated_session(request, db)
     if account is None:
         raise HTTPException(
@@ -248,7 +255,11 @@ def require_admin(
             detail="Admin authentication required",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    if account.role != "admin":
-        raise HTTPException(status_code=403, detail="Admin access required")
     _require_session_header(request)
-    return "session"
+    return AdminAreaAccess(account.role, account.id, "session")
+
+
+def require_admin(access: Annotated[AdminAreaAccess, Depends(require_admin_area)]) -> Literal["bearer", "session"]:
+    if access.role != "admin":
+        raise HTTPException(status_code=403, detail="Admin access required")
+    return access.method

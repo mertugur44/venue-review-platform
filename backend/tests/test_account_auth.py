@@ -51,10 +51,8 @@ def test_account_session_resolves_identity_and_role(db_api, postgres_connection,
     user_id = create_user(postgres_connection, "account@example.com", role=role)
     headers = cookie(login(db_api, "Account@Example.COM"))
     assert db_api("GET", f"{ADMIN}/session", headers=headers).status_code == 204
-    assert db_api("GET", f"{ADMIN}/places", headers=headers).status_code == status
-    if role == "editor":
-        response = db_api("PATCH", f"{ADMIN}/places/1", headers={**headers, **CSRF}, json={"status": "published"})
-        assert response.status_code == 403
+    assert db_api("GET", f"{ADMIN}/places", headers=headers).status_code == 200
+    assert db_api("GET", f"{ADMIN}/editors", headers=headers).status_code == status
 
     request = Request({"type": "http", "headers": [(b"cookie", headers["Cookie"].encode())]})
     with Session(postgres_connection, join_transaction_mode="create_savepoint") as db:
