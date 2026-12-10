@@ -456,9 +456,13 @@ def test_hosted_named_comparison_resolves_only_public_venues(
 
 
 @pytest.mark.parametrize("second_eligible", [True, False])
-@pytest.mark.parametrize("plain_category", [True, False])
+@pytest.mark.parametrize("message", [
+    "Pizza yemek istiyorum, 2 yer bul ve karşılaştır",
+    "2 pizzacı bul ve onları karşılaştır",
+    "Kadıköy'de uygun fiyatlı iki pizza yeri bul ve karşılaştır.",
+])
 def test_hosted_finds_and_compares_structured_candidates(
-    db_api, postgres_connection, monkeypatch, hosted_env, second_eligible, plain_category,
+    db_api, postgres_connection, monkeypatch, hosted_env, second_eligible, message,
 ):
     requests = []
     with Session(postgres_connection, join_transaction_mode="create_savepoint", expire_on_commit=False) as db:
@@ -470,6 +474,7 @@ def test_hosted_finds_and_compares_structured_candidates(
             )
 
         first = pizza("Bronzo Pizza")
+        plain_category = not message.startswith("Kadıköy")
         if plain_category:
             second = pizza("Pizza Krema", price=2, district="Üsküdar",
                            status="published" if second_eligible else "draft")
@@ -508,10 +513,7 @@ def test_hosted_finds_and_compares_structured_candidates(
 
         monkeypatch.setattr(JsonEndpoint, "post", post)
         response = db_api("POST", "/api/v1/assistant/chat", json={
-            "message": (
-                "Pizza yemek istiyorum, 2 yer bul ve karşılaştır"
-                if plain_category else "Kadıköy'de uygun fiyatlı iki pizza yeri bul ve karşılaştır."
-            ),
+            "message": message,
         })
         assert response.status_code == 200, response.text
         reply = response.json()
@@ -527,6 +529,64 @@ def test_hosted_finds_and_compares_structured_candidates(
             assert [source["venue_id"] for source in reply["sources"]] == [first.id]
             assert "Karşılaştırma için yeterli" in reply["answer"]
             assert not requests
+
+
+@pytest.mark.parametrize("follow_up", ["bunları karşılaştır", "ikisini karşılaştır", "bunları karşılaştırır mısın?"])
+def test_hosted_comparison_uses_only_the_latest_recommendations(
+    db_api, postgres_connection, monkeypatch, hosted_env, follow_up,
+):
+    calls = []
+    with Session(postgres_connection, join_transaction_mode="create_savepoint", expire_on_commit=False) as db:
+        barto = add_place(db, name="Barto's Burger Place", category="Hamburger", district="Üsküdar")
+        grungy = add_place(db, name="The Grungy", category="Hamburger", district="Şişli")
+        pizza = add_place(db, name="Bronzo Pizza", category="Pizza", overall_rating=5)
+        db.commit()
+        ids = [barto.id, grungy.id]
+
+        def post(self, path, body, **kwargs):
+            calls.append(path)
+            if path == "/embeddings":
+                return {"data": [{"index": 0, "embedding": [1, 0, 0]}]}
+            messages = body["messages"]
+            assert [item["venue_id"] for item in json.loads(messages[1]["content"])["evidence"]] == ids
+            if messages[-1]["role"] == "user":
+                call = _tool_call("compare_places", json.dumps({"venue_ids": ids}))
+                return {"choices": [{"finish_reason": "tool_calls", "message": {"tool_calls": [call.model_dump()]}}]}
+            assert [item["venue_id"] for item in json.loads(messages[-1]["content"])] == ids
+            return {"choices": [{"finish_reason": "stop", "message": {
+                "content": json.dumps({"venue_ids": ids, "style": "suggestion"}),
+            }}]}
+
+        monkeypatch.setattr(JsonEndpoint, "post", post)
+        url = "/api/v1/assistant/chat"
+
+        def ask(message, history=()):
+            response = db_api("POST", url, json={"message": message, "history": history})
+            assert response.status_code == 200, response.text
+            return response.json()
+
+        browse = ask("hamburger yemek istiyorum")
+        shown = [source["venue_id"] for source in browse["sources"]]
+        assert shown == ids and not calls
+        history = [{"user_message": "Pizza", "venue_ids": [pizza.id]},
+                   {"user_message": "hamburger yemek istiyorum", "venue_ids": shown,
+                    "filters": {"category": "Hamburger"}}]
+
+        compared = ask(follow_up, history)
+        assert compared["status"] == "success"
+        assert [source["venue_id"] for source in compared["sources"]] == ids
+        assert calls == ["/chat/completions"] * 2
+        assert "Barto's Burger Place" in compared["answer"] and "The Grungy" in compared["answer"]
+
+        later = ask("Pizza", [*history, {"user_message": follow_up, "venue_ids": ids}])
+        assert [source["venue_id"] for source in later["sources"]] == [pizza.id]
+
+        grungy.status = "draft"
+        db.commit()
+        assert not ask(follow_up, history)["sources"]
+        empty = ask(follow_up, [*history, {"user_message": "Bilinmeyen istek", "venue_ids": []}])
+        assert empty["status"] == "insufficient_evidence" and not empty["sources"]
+        assert calls == ["/chat/completions"] * 2
 
 
 @pytest.mark.parametrize(("message", "category", "count"), [
