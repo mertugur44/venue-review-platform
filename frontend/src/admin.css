@@ -157,7 +157,11 @@
   padding: var(--panel-padding);
 }
 
-.admin-place-info h2 { font-size: var(--text-card); }
+.admin-place-info :is(h2, h3) { font-size: var(--text-card); line-height: var(--leading-tight); }
+.admin-audit { display: grid; gap: var(--space-1); font-size: var(--text-caption); }
+.admin-audit > div { display: flex; flex-wrap: wrap; gap: 0 var(--space-2); }
+.admin-audit dt { color: var(--color-muted); }
+.admin-audit dd { overflow-wrap: anywhere; }
 .admin-place-meta, .admin-place-visit, .admin-place-actions, .admin-photo-controls, .admin-row-actions {
   display: flex;
   align-items: center;
@@ -194,6 +198,7 @@
 }
 
 .admin-status-draft { background: var(--color-draft-bg); color: var(--color-draft); }
+.admin-status-pending_review { background: var(--color-primary-soft); color: var(--color-text); }
 .admin-status-published { background: var(--color-published-bg); color: var(--color-published); }
 .admin-photo-cover-label { background: var(--color-primary-soft); color: var(--color-text); }
 .admin-photo-label { color: var(--color-muted); }
