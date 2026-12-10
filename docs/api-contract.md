@@ -31,6 +31,21 @@ Veritabanı hesapları girişte `username` alanına e-posta adresini gönderir. 
 
 Editörler yalnızca kendi taslaklarını ve incelemeye gönderdikleri mekanları, fotoğrafları dahil, görebilir. Gönderilmiş mekanları admin düzenleyebilir. Editör `submit` ile taslağını `pending_review` durumuna geçirir. Admin `approve` ile yayımlar veya `reject` ile taslağa döndürür. Üç POST işlemi de gövdesizdir. Çerezli çağrılar mevcut `X-Admin-Request` ve `X-Place-Version` başlıklarını kullanır. Editör mekanları yalnızca onayla yayımlanır. Mevcut admin mekanları normal yazma akışını kullanmaya devam eder.
 
+## Bir mekana birden fazla değerlendirme
+
+| Yöntem | Yol | İstek ve yanıt |
+| --- | --- | --- |
+| POST | `/api/v1/admin/places/venue-candidates` | Mekan kimliğini alır ve 200 ile adayların dizisini döndürür. Her adayda `venue_id` bulunur. |
+| POST | `/api/v1/admin/places/venues/{venue_id}/reviews` | Değerlendirme alanlarını alır ve 201 ile `AdminPlace` döndürür. |
+| POST | `/api/v1/admin/places/venues/{venue_id}/reviews/editor` | Aynı değerlendirmeyi multipart biçiminde ve dosyalarla alır. |
+| GET | `/api/v1/places/{place_id}/reviews` | 200 ile mekan kimliğini ve yayındaki `reviews` dizisini döndürür. Yoldaki değerlendirme de yayında olmalıdır. |
+
+Aday sorgusu `name`, `city`, `district`, `address` ve `category` alır. İsim, şehir, ilçe ve adres Türkçe karakter, harf büyüklüğü, noktalama ve boşluk farklarına göre normalize edilir. Adreste Mahallesi ve Mah aynı kabul edilir. Kategori eşleşmesi adayları öne alır. Editörler yayındaki mekanları ve kendi taslak veya incelemedeki kayıtlarını aday olarak görür. Sonuç yoksa boş dizi döner.
+
+Yeni mekan kaydetmeden önce aday sorgusunu çağırın. Kullanıcı bir adayı doğrularsa değerlendirmeyi o `venue_id` ile oluşturun. Mevcut oluşturma uç noktaları yeni fiziksel mekan oluşturur. Ekleme, veritabanı hesabıyla açılmış oturum gerektirir ve konum alanlarını mekandan alır. Aynı hesap aynı mekana yeniden değerlendirme eklerse 409 döner. Editörün eklediği değerlendirme olağan moderasyon akışına tabidir. Birden fazla değerlendirmesi olan mekanın kimlik alanlarını değerlendirme PATCH isteğiyle değiştirme girişimi 409 döndürür.
+
+Genel liste, sayfalama öncesi her mekan için filtrelere uyan en eski yayındaki değerlendirmeyi gösterir. Mevcut liste ve detay alanları korunur. Yeni `reviews` dizisi her değerlendirme için `reviewer_label`, puanlar, yorum, artılar, eksiler, ziyaret tarihi ve fotoğrafları içerir. Fotoğraf girdileri URL, açıklama ve odaklama bilgisi taşır.
+
 ## Editör hesapları
 
 Bu uç noktalar admin yetkisi gerektirir. Çerezle yapılan POST ve PATCH istekleri `X-Admin-Request: 1` başlığını kullanır.

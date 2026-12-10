@@ -111,7 +111,7 @@ PlaceWriteStatus = Literal["draft", "published"]
 PlaceStatus = Literal["draft", "pending_review", "published"]
 
 
-class PlaceCreate(BaseModel):
+class VenueIdentityInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     name: Name
@@ -119,6 +119,11 @@ class PlaceCreate(BaseModel):
     district: LocationName
     address: Address
     category: Category
+
+
+class EvaluationCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     overall_rating: Score | None = None
     taste_score: Score | None = None
     price_score: Score | None = None
@@ -137,6 +142,10 @@ class PlaceCreate(BaseModel):
         if value is None:
             raise ValueError("Rating must be a number")
         return value
+
+
+class PlaceCreate(VenueIdentityInput, EvaluationCreate):
+    pass
 
 
 @with_config(ConfigDict(extra="forbid"))
@@ -176,15 +185,24 @@ class PhotoResponse(BaseModel):
     focal_point: FocalPoint | None
 
 
-class PlaceData(BaseModel):
+class VenueIdentityOutput(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
-    id: int
     name: str
     city: str | None
     district: str
     address: str | None
     category: str
+
+
+class VenueCandidate(VenueIdentityOutput):
+    venue_id: int
+
+
+class PlaceData(VenueIdentityOutput):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
     overall_rating: float | None
     rating: float | None
     taste_score: float | None
@@ -220,6 +238,30 @@ class PlaceResponse(PlaceData):
 
 class PublicPlaceListItem(PlaceResponse):
     creator_label: str | None = None
+
+
+class PublishedEvaluationPhoto(BaseModel):
+    url: str | None
+    caption: str | None
+    focal_point: FocalPoint | None
+
+
+class PublishedEvaluation(BaseModel):
+    reviewer_label: str | None
+    overall_rating: float
+    taste_score: float | None
+    price_score: float | None
+    atmosphere_score: float | None
+    location_score: float | None
+    short_review: str | None
+    pros: str | None
+    cons: str | None
+    last_visit_date: str
+    photos: list[PublishedEvaluationPhoto]
+
+
+class PublicVenueReviews(VenueIdentityOutput):
+    reviews: list[PublishedEvaluation]
 
 
 PlaceView = TypeVar("PlaceView", bound=PlaceData)

@@ -1,18 +1,29 @@
 # Veri modeli
 
-MVP’nin güncel içeriği `places` ve `photos` tablolarında tutulur. Kimlikleri PostgreSQL üretir.
+Fiziksel mekan kimliği `venues`, kullanıcı değerlendirmeleri `places` ve değerlendirme galerileri `photos` tablolarında tutulur. Kimlikleri PostgreSQL üretir.
 
 ```mermaid
 erDiagram
+    VENUES o|--o{ PLACES : degerlendirme
+    USERS o|--o{ PLACES : degerlendiren
     PLACES ||--o{ PHOTOS : galeri
 ```
 
 | Tablo | Alanlar ve kurallar |
 | --- | --- |
-| `places` | `id`, `name`, `city`, `district`, `address`, `category`, `overall_rating`, `short_review`, `pros`, `cons`, `last_visit_date`, `status`, `created_at`, `updated_at`. Puan `NUMERIC` türündedir. Veritabanı 1.0–5.0 aralığını, 0.5 adımını ve `draft` / `published` durumlarını doğrular. Eski kayıtlarda puan `NULL` olabilir. Yorum, artılar ve eksiler isteğe bağlı metinlerdir. |
+| `venues` | `id`, `name`, `city`, `district`, `address`, `category` ve zaman damgaları. |
+| `places` | `id`, `venue_id`, `reviewer_id`, `name`, `city`, `district`, `address`, `category`, `overall_rating`, `short_review`, `pros`, `cons`, `last_visit_date`, `status`, `created_at`, `updated_at`. Puan `NUMERIC` türündedir. Veritabanı 1.0–5.0 aralığını, 0.5 adımını ve `draft` / `pending_review` / `published` durumlarını doğrular. Eski kayıtlarda puan `NULL` olabilir. Yorum, artılar ve eksiler isteğe bağlı metinlerdir. |
 | `photos` | `id`, zorunlu ve indeksli `place_id`, `url`, `storage_key`, `position`, isteğe bağlı `caption` ve eski satırları koruyan `visit_id`. En az bir fotoğraf referansı gerekir. Yüklenen görseller için depolama anahtarı saklanır. Mekan silindiğinde galeri satırları zincirleme silinir. |
 
 Mekan satırı güncel değerlendirmedir. Tekrar ziyaret, aynı satırın tarihini ve değişen alanlarını günceller. Zaman damgaları saat dilimli, ziyaret tarihi takvim günüdür. API bir mekan ve galeri değişikliğini tek işlemde yazar.
+
+## Mekan ve değerlendirme ayrımı
+
+`0012_venue_evaluations` her mevcut `places` satırı için ayrı bir `venues` satırı oluşturur. Benzer eski kayıtlar ayrı kalır. Fotoğraf ve RAG bağlantıları mevcut değerlendirme kimliğini kullanmaya devam eder. Kimlik alanları, mevcut sorgular ve eski API yanıtları için değerlendirmede de tutulur. Tek değerlendirmeli bir mekanın kimlik değişikliği iki satıra aynı işlemde yazılır. Yeni API kayıtları daima bir mekana bağlanır. Eski doğrudan yazımlarla uyumlu olarak boş `venue_id` bağımsız bir değerlendirme anlamına gelir.
+
+Veritabanı dolu `(venue_id, reviewer_id)` çiftini benzersiz tutar. Geçiş mevcut `created_by` bilgisini değerlendirene kopyalar. Eski sahipsiz satırlara geçişte ayrı işaret konur. Ortam yöneticisi veya bearer erişimiyle geçişten sonra oluşturulan kayıtlar işaretsiz kalır.
+
+Üretim geçişinden sonra, Mert’in doğrulanmış ve aktif veritabanı admin hesabının e-postasını kullanarak `backend` dizininden `python -m app.attribute_legacy_evaluations <owner-email>` komutunu çalıştırın. Komut işaretli sahipsiz değerlendirmeleri tek işlemde günceller ve yeniden çalıştırılabilir. Orijinal denetim alanları ve tarihleri korunur. Hesap çözülemezse komut hata verir. Bu adımı Mert mevcut mekanlara yeni değerlendirme eklemeden önce uygulayın. Bir mekanda birden fazla değerlendirme veya ayrı bir eski sahip ataması varsa downgrade işlemi durur.
 
 ## Foundation’dan geçiş
 

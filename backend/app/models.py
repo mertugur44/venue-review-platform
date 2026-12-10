@@ -65,9 +65,27 @@ class User(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class Venue(Base):
+    __tablename__ = "venues"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(200))
+    city: Mapped[str | None] = mapped_column(String(120))
+    district: Mapped[str] = mapped_column(String(120))
+    address: Mapped[str | None] = mapped_column(String(500))
+    category: Mapped[str] = mapped_column(String(80))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.clock_timestamp()
+    )
+
+
 class Place(Base):
+    """One evaluation. Keep the original place ID for photos, URLs and indexed evidence."""
+
     __tablename__ = "places"
     __table_args__ = (
+        UniqueConstraint("venue_id", "reviewer_id", name="uq_places_venue_reviewer"),
         CheckConstraint("""
             CASE WHEN last_visit_date IS NULL THEN true
             WHEN left(last_visit_date, 4) = '0000'
@@ -112,6 +130,10 @@ class Place(Base):
     last_visit_date: Mapped[str | None] = mapped_column(String(10))
     status: Mapped[str] = mapped_column(String(16), server_default=text("'published'"))
     requires_review: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
+    venue_id: Mapped[int | None] = mapped_column(ForeignKey("venues.id"))
+    reviewer_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    legacy_unattributed: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
+    venue: Mapped[Venue | None] = relationship()
     created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), index=True)
     updated_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
     submitted_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
