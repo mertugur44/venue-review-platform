@@ -125,6 +125,7 @@ export function PlaceCard({ place, from }: { place: Place; from: string }) {
   const detail = `/mekanlar/${place.id}${from}`
   const cover = place.photos.find((photo) => photo.url)
   const review = place.short_review?.trim()
+  const creatorLabel = place.creator_label?.trim()
 
   return (
     <article className="place-card">
@@ -136,6 +137,7 @@ export function PlaceCard({ place, from }: { place: Place; from: string }) {
           <p className="location">{displayLabel(place.district)} / {displayLabel(place.city)}</p>
           <TadimetreScore value={place.overall_rating} />
           {place.last_visit_date && <p className="card-visit">Son ziyaret · <VisitDate date={place.last_visit_date} /></p>}
+          {creatorLabel && <p className="card-visit">Ekleyen: {creatorLabel}</p>}
           {review && <p className="card-review">{review}</p>}
         </div>
       </Link>

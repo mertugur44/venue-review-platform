@@ -75,7 +75,7 @@ def test_editor_ownership_and_audit_scope(db_api, actors):
     assert changed.json()["updated_by"] == admin_id
 
 
-def test_submission_approval_rejection_and_public_boundary(db_api, actors):
+def test_submission_approval_rejection_and_public_boundary(db_api, actors, postgres_connection):
     editor_id, editor = actors["first"]
     admin_id, admin = actors["admin"]
     place = create(db_api, editor)
@@ -113,6 +113,14 @@ def test_submission_approval_rejection_and_public_boundary(db_api, actors):
     public = db_api("GET", f"{PUBLIC}/{place['id']}")
     assert public.status_code == 200
     assert not {"status", "created_by", "updated_by", "submitted_by", "approved_by"} & public.json().keys()
+
+    rename = text("UPDATE users SET display_name = :name WHERE id = :id")
+    postgres_connection.execute(rename, {"id": editor_id, "name": "Buğra"})
+    postgres_connection.execute(rename, {"id": admin_id, "name": "Mert"})
+    listed = db_api("GET", PUBLIC).json()["items"]
+    assert listed == [public.json() | {"creator_label": "Buğra"}]
+    postgres_connection.execute(rename, {"id": editor_id, "name": "first@example.com"})
+    assert db_api("GET", PUBLIC).json()["items"] == [public.json() | {"creator_label": None}]
 
 
 def test_payload_cannot_set_audit_or_status_and_inactive_editor_stays_blocked(db_api, postgres_connection, actors):

@@ -16,6 +16,7 @@ export function scoreFilterKey(dimension: ScoreDimension): `min_${ScoreDimension
 }
 
 export interface Place extends Record<ScoreDimension, number | null> {
+  creator_label?: string | null
   id: number
   name: string
   city: string
