@@ -19,6 +19,8 @@ export type AdminPlace = Omit<Place, LegacyFields> & {
   status: PlaceStatus
   created_by: number | null
   updated_by: number | null
+  created_by_display_name?: string | null
+  updated_by_display_name?: string | null
 }
 
 export interface VenueIdentity {

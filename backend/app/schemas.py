@@ -222,6 +222,8 @@ class AdminPlaceResponse(PlaceData):
     status: PlaceStatus
     created_by: int | None
     updated_by: int | None
+    created_by_display_name: str | None = None
+    updated_by_display_name: str | None = None
     submitted_by: int | None
     submitted_at: datetime | None
     approved_by: int | None
