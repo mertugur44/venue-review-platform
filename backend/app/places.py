@@ -137,6 +137,30 @@ def place_view(place: Place, *, public: bool):
     return view
 
 
+def admin_place_views(db: Session, places: Sequence[Place], *, include_names: bool):
+    views = [place_view(place, public=False) for place in places]
+    if not include_names:
+        return views
+
+    account_ids = {
+        account_id
+        for place in places
+        for account_id in (place.created_by, place.updated_by)
+        if account_id is not None
+    }
+    if account_ids:
+        names = {
+            account_id: display_name.strip() or None
+            for account_id, display_name in db.execute(
+                select(User.id, User.display_name).where(User.id.in_(account_ids))
+            )
+        }
+        for view in views:
+            view.created_by_display_name = names.get(view.created_by)
+            view.updated_by_display_name = names.get(view.updated_by)
+    return views
+
+
 def public_reviewer_label(display_name: str | None) -> str | None:
     label = display_name.strip() if display_name else ""
     return label if label and "@" not in label else None
@@ -175,7 +199,9 @@ def list_places(db: Session, filters: PlaceFilters, *, public: bool, access: Adm
             for place, display_name in db.execute(with_reviewer(statement))
         ]
     else:
-        items = [place_view(place, public=False) for place in db.scalars(statement)]
+        items = admin_place_views(
+            db, db.scalars(statement).all(), include_names=access is not None and access.role == "admin",
+        )
     return {
         "items": items,
         "limit": filters.limit,
@@ -516,7 +542,8 @@ def admin_categories(db: Database):
 
 @admin_router.get("/{place_id}", response_model=AdminPlaceResponse)
 def admin_detail(place_id: PlaceId, db: Database, access: PlaceAccess):
-    return place_view(find_place(db, place_id, access=access), public=False)
+    place = find_place(db, place_id, access=access)
+    return admin_place_views(db, [place], include_names=access.role == "admin")[0]
 
 
 @admin_router.get("/{place_id}/photos/{photo_id}")

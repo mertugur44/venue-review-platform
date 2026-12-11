@@ -69,7 +69,10 @@ def test_foundation_data_is_preserved_and_can_be_published(db_api, postgres_conn
         json={"city": "İstanbul", "address": "Sahil Sokak", "status": "published"},
     )
     assert response.status_code == 200, response.text
-    private_fields = {"status", "created_by", "updated_by", "submitted_by", "submitted_at", "approved_by", "approved_at"}
+    private_fields = {
+        "status", "created_by", "updated_by", "created_by_display_name", "updated_by_display_name",
+        "submitted_by", "submitted_at", "approved_by", "approved_at",
+    }
     assert db_api("GET", public).json() == {key: value for key, value in response.json().items() if key not in private_fields}
     with pytest.raises(DBAPIError, match="Downgrade would discard place MVP data"):
         with connection.begin_nested():

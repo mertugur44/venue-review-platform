@@ -50,6 +50,50 @@ def change(api, place, headers, *, action=None, payload=None):
     return api("PATCH", path(place), headers=headers, json=payload)
 
 
+def test_admin_reads_creator_and_updater_display_names(db_api, actors, postgres_connection):
+    admin_id, admin = actors["admin"]
+    reviewer_id, _ = actors["first"]
+    updater_id, _ = actors["second"]
+    for user_id, name in ((admin_id, " Mert "), (reviewer_id, "Reviewer"), (updater_id, "Editor")):
+        postgres_connection.execute(
+            text("UPDATE users SET display_name = :name WHERE id = :id"), {"id": user_id, "name": name},
+        )
+    postgres_connection.execute(text("UPDATE users SET is_active = false WHERE id = :id"), {"id": updater_id})
+    place = create(db_api, admin)
+    postgres_connection.execute(
+        text("UPDATE places SET reviewer_id = :reviewer, updated_by = :updater WHERE id = :id"),
+        {"reviewer": reviewer_id, "updater": updater_id, "id": place["id"]},
+    )
+
+    listing = db_api("GET", MANAGE, headers=admin)
+    detail = db_api("GET", path(place), headers=admin)
+    assert listing.status_code == detail.status_code == 200
+    for record in (listing.json()["items"][0], detail.json()):
+        assert record["created_by"] == admin_id
+        assert record["updated_by"] == updater_id
+        assert record["created_by_display_name"] == "Mert"
+        assert record["updated_by_display_name"] == "Editor"
+        assert not {"email", "password_hash", "session_version"} & record.keys()
+
+    public = db_api("GET", PUBLIC).json()["items"][0]
+    assert public["creator_label"] == "Reviewer"
+    assert not {"created_by_display_name", "updated_by_display_name"} & public.keys()
+
+
+def test_admin_audit_names_are_null_when_blank_or_unavailable(db_api, actors, postgres_connection):
+    editor_id, editor = actors["first"]
+    _, admin = actors["admin"]
+    place = create(db_api, editor)
+    postgres_connection.execute(text("UPDATE users SET display_name = '   ' WHERE id = :id"), {"id": editor_id})
+    postgres_connection.execute(text("UPDATE places SET updated_by = NULL WHERE id = :id"), {"id": place["id"]})
+
+    record = db_api("GET", path(place), headers=admin).json()
+    assert record["created_by"] == editor_id
+    assert record["created_by_display_name"] is None
+    assert record["updated_by"] is None
+    assert record["updated_by_display_name"] is None
+
+
 def test_editor_ownership_and_audit_scope(db_api, actors):
     editor_id, editor = actors["first"]
     _, other = actors["second"]
@@ -73,6 +117,9 @@ def test_editor_ownership_and_audit_scope(db_api, actors):
     assert changed.status_code == 200, changed.text
     assert changed.json()["created_by"] == editor_id
     assert changed.json()["updated_by"] == admin_id
+    editor_record = db_api("GET", path(place), headers=editor).json()
+    assert editor_record.get("created_by_display_name") is None
+    assert editor_record.get("updated_by_display_name") is None
 
 
 def test_submission_approval_rejection_and_public_boundary(db_api, actors, postgres_connection):
@@ -89,7 +136,9 @@ def test_submission_approval_rejection_and_public_boundary(db_api, actors, postg
     assert pending["submitted_at"] and pending["approved_at"] is None
     assert db_api("GET", path(pending), headers=editor).json() == pending
     assert db_api("GET", path(pending), headers=actors["second"][1]).status_code == 404
-    assert db_api("GET", MANAGE, headers=admin).json()["items"] == [pending]
+    assert db_api("GET", MANAGE, headers=admin).json()["items"] == [
+        pending | {"created_by_display_name": "Test account", "updated_by_display_name": "Test account"},
+    ]
     assert db_api("GET", PUBLIC).json()["items"] == []
     assert change(db_api, pending, editor, payload={"name": "Blocked"}).status_code == 409
     assert change(db_api, pending, editor, action="approve").status_code == 403

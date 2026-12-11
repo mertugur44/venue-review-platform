@@ -128,21 +128,20 @@ function StatusLabel({ status }: { status: AdminPlace['status'] }) {
   return <span className={`admin-status admin-status-${status}`}>{statusLabels[status]}</span>
 }
 
-function useEditorAccounts(role: VenueAccess['role']) {
-  const { state } = useRequest(role === 'admin' ? getAdminEditors : noEditorAccounts)
+function useEditorAccounts(enabled: boolean) {
+  const { state } = useRequest(enabled ? getAdminEditors : noEditorAccounts)
   return state.status === 'success' ? state.data : undefined
 }
 
-function PlaceAudit({ place, accounts }: { place: AdminPlace; accounts: ReturnType<typeof useEditorAccounts> }) {
-  function label(id: number | null) {
-    if (id === null) return '—'
-    return accounts?.find((editor) => editor.id === id)?.display_name ?? (accounts ? 'Hesap #' + id : '—')
+function PlaceAudit({ place }: { place: AdminPlace }) {
+  function label(id: number | null, displayName?: string | null) {
+    return displayName?.trim() || (id === null ? '—' : 'Hesap #' + id)
   }
 
   return (
     <dl className="admin-audit">
-      <div><dt>Ekleyen</dt><dd>{label(place.created_by)}</dd></div>
-      <div><dt>Son düzenleyen</dt><dd>{label(place.updated_by)}</dd></div>
+      <div><dt>Ekleyen</dt><dd>{label(place.created_by, place.created_by_display_name)}</dd></div>
+      <div><dt>Son düzenleyen</dt><dd>{label(place.updated_by, place.updated_by_display_name)}</dd></div>
     </dl>
   )
 }
@@ -151,10 +150,9 @@ function listPath(offset: number) {
   return offset > 0 ? `${placesPath}?offset=${offset}` : placesPath
 }
 
-function AdminPlaceCard({ place, editor, accounts, busy, removing, onDelete, onReview }: {
+function AdminPlaceCard({ place, editor, busy, removing, onDelete, onReview }: {
   place: AdminPlace
   editor: boolean
-  accounts: ReturnType<typeof useEditorAccounts>
   busy: boolean
   removing: boolean
   onDelete: (place: AdminPlace) => void
@@ -186,7 +184,7 @@ function AdminPlaceCard({ place, editor, accounts, busy, removing, onDelete, onR
             <VisitDate date={place.last_visit_date} compact />
           ) : '—'}</dd>
         </dl>
-        {editor ? readOnly && <p className="admin-help">Salt okunur</p> : <PlaceAudit place={place} accounts={accounts} />}
+        {editor ? readOnly && <p className="admin-help">Salt okunur</p> : <PlaceAudit place={place} />}
       </div>
       <div className="admin-place-actions">
         {!readOnly && <Link className="ui-button ui-button--secondary ui-button--compact" href={`${placePath}/edit`}>Düzenle</Link>}
@@ -210,7 +208,6 @@ function AdminPlaceCard({ place, editor, accounts, busy, removing, onDelete, onR
 
 function PlacesList({ offset, role }: { offset: number; role: VenueAccess['role'] }) {
   const editor = role === 'editor'
-  const accounts = useEditorAccounts(role)
   const [load] = useState(() => (signal: AbortSignal) => getAdminPlaces(offset, signal))
   const { state, retry } = useRequest(load)
   const [deleting, setDeleting] = useState<number>()
@@ -240,7 +237,7 @@ function PlacesList({ offset, role }: { offset: number; role: VenueAccess['role'
     return (
       <div className="admin-place-grid">
         {items.map((place) => (
-          <AdminPlaceCard key={place.id} place={place} editor={editor} accounts={accounts}
+          <AdminPlaceCard key={place.id} place={place} editor={editor}
             busy={reviewing || deleting !== undefined} removing={deleting === place.id}
             onDelete={remove} onReview={review} />
         ))}
@@ -298,7 +295,7 @@ function PlacesList({ offset, role }: { offset: number; role: VenueAccess['role'
 }
 
 function ExistingPlace({ id, preview, access }: { id: number; preview: boolean; access: VenueAccess }) {
-  const accounts = useEditorAccounts(access.role)
+  const accounts = useEditorAccounts(!preview && access.role === 'admin')
   const [load] = useState(() => (signal: AbortSignal) => getAdminPlace(id, signal))
   const { state, retry } = useRequest(load)
   if (state.status === 'loading') return <StatusPanel>Mekan yükleniyor…</StatusPanel>
@@ -321,7 +318,7 @@ function ExistingPlace({ id, preview, access }: { id: number; preview: boolean; 
         </div>
       </div>
       {readOnly && <p className="admin-help admin-heading">Bu mekan incelemedeyken düzenlenemez.</p>}
-      {access.role === 'admin' && <div className="admin-heading"><PlaceAudit place={place} accounts={accounts} /></div>}
+      {access.role === 'admin' && <div className="admin-heading"><PlaceAudit place={place} /></div>}
       <PlaceDetail place={place} titleAside={place.overall_rating === null ? null : <TadimetreScore value={place.overall_rating} />} />
     </div>
   )
