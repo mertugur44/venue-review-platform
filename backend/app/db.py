@@ -18,7 +18,7 @@ def database_url() -> URL:
 
 
 def create_database_engine() -> Engine:
-    return create_engine(database_url(), pool_pre_ping=True)
+    return create_engine(database_url(), pool_pre_ping=True, connect_args={"connect_timeout": 10})
 
 
 @lru_cache(maxsize=1)

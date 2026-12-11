@@ -13,4 +13,12 @@ COPY . .
 
 FROM base AS production
 COPY . .
-CMD ["sh", "-c", "python -m alembic upgrade head && exec python -m uvicorn app.main:app --host 0.0.0.0 --port 8000"]
+CMD ["sh", "-c", "\
+    echo 'Starting database migrations (120s deadline)' >&2; \
+    timeout --kill-after=5s 120s python -m alembic upgrade head || { \
+        status=$?; \
+        echo \"Database migrations failed (exit $status, 124 means timeout). Uvicorn was not started.\" >&2; \
+        exit \"$status\"; \
+    }; \
+    echo 'Database migrations completed. Starting Uvicorn.' >&2; \
+    exec python -m uvicorn app.main:app --host 0.0.0.0 --port 8000"]
