@@ -1,10 +1,8 @@
 # Tadimetre
 
-**Tadimetre** is a full-stack venue review and recommendation platform that combines personal venue ratings with an AI-powered recommendation assistant.
+**Tadimetre** is a full-stack venue review and recommendation platform that combines structured venue ratings with an AI-powered recommendation assistant.
 
-The platform allows users to evaluate places based on **taste, price, atmosphere, and location**, while an AI assistant uses semantic search, Retrieval-Augmented Generation (RAG), and controlled tool execution to recommend and compare venues based on real review evidence.
-
-The project was designed as both a practical personal product and a technical portfolio project, with a strong focus on **AI integration, backend architecture, multi-user workflows, testing, deployment, and production reliability**.
+The platform allows users to evaluate places based on **taste, price, atmosphere, and location**. The AI assistant uses Semantic Search, Retrieval-Augmented Generation (RAG), and controlled tool execution to recommend and compare venues based on actual review content.
 
 ## Key Features
 
@@ -21,7 +19,7 @@ The project was designed as both a practical personal product and a technical po
 - Multi-user admin and editor system
 - Role-Based Access Control (RBAC)
 - Draft, review, and publication workflow
-- Multiple independent reviews for the same physical venue
+- Multiple independent reviews for the same venue
 - Duplicate venue detection
 - Reviewer attribution
 - Redis-based assistant rate limiting
@@ -43,7 +41,7 @@ Each evaluation is based on four dimensions:
 
 The final **Tadimetre Score** is calculated from these dimensions.
 
-The platform intentionally keeps reviews personal instead of averaging different reviewers into a single score. When multiple users review the same venue, each evaluation remains independent.
+Each reviewer maintains an independent evaluation, allowing users to compare different perspectives on the same venue.
 
 ---
 
@@ -57,16 +55,16 @@ For example:
 
 ```text
 Venue: Bronzo Pizza
-├── Mert's evaluation
-└── Another editor's evaluation
+├── Reviewer A's evaluation
+└── Reviewer B's evaluation
 ```
 
 On the public interface:
 
-- the venue appears once,
-- available reviewers can be selected directly from the venue card,
-- switching reviewer updates the score, review text, visit date, cover image, and detail page,
-- individual scores are never averaged.
+- The venue appears once.
+- Available reviewers can be selected directly from the venue card.
+- Switching reviewers updates the score, review text, visit date, cover image, and detail page.
+- Each reviewer retains an independent score.
 
 The backend enforces one evaluation per user per venue.
 
@@ -74,20 +72,18 @@ The backend enforces one evaluation per user per venue.
 
 ## Duplicate Venue Detection
 
-When a user creates a new evaluation, the system checks whether the physical venue may already exist.
+When a user creates a new evaluation, the system checks whether the physical venue already exists.
 
 Venue matching normalizes:
 
-- case differences,
-- punctuation,
-- whitespace,
-- Turkish characters,
-- address formatting,
-- `Mahallesi`, `Mah.` and similar address variants.
+- Case differences
+- Punctuation
+- Whitespace
+- Turkish characters
+- Address formatting
+- `Mahallesi`, `Mah.` and similar address variants
 
-Potential matches are shown to the user instead of being automatically merged.
-
-This prevents unrelated branches or venues with similar names from being incorrectly combined.
+Potential matches are presented to the user for confirmation, preventing unrelated branches or venues with similar names from being incorrectly combined.
 
 ---
 
@@ -110,38 +106,36 @@ Pending Review
 Published
 ```
 
-Editors cannot directly publish content.
-
 An editor can:
 
-- create an evaluation,
-- save it as a draft,
-- edit their own draft,
-- submit it for review.
+- Create an evaluation
+- Save it as a draft
+- Edit their own draft
+- Submit it for review
 
 An admin can:
 
-- review submitted evaluations,
-- approve and publish them,
-- return them to draft,
-- manage editor accounts,
-- deactivate or reactivate editors.
+- Review submitted evaluations
+- Approve and publish evaluations
+- Return evaluations to draft
+- Manage editor accounts
+- Deactivate or reactivate editors
 
-The system also stores creator, updater, submitter, and approver metadata to support an audit trail.
+The system stores creator, updater, submitter, and approver metadata to maintain an audit trail.
 
 ---
 
 ## AI Recommendation Assistant
 
-The AI assistant recommends venues only from actual review content stored in Tadimetre.
+The AI assistant recommends venues based on actual review content stored in Tadimetre.
 
 The assistant combines:
 
-- vector embeddings,
-- pgvector similarity search,
-- evidence validation,
-- structured tools,
-- LLM-based grounded response generation.
+- Vector embeddings
+- pgvector similarity search
+- Evidence validation
+- Structured tools
+- LLM-based grounded response generation
 
 The main assistant endpoint is:
 
@@ -153,9 +147,9 @@ POST /api/v1/assistant/chat
 
 Review text is converted into embeddings and stored in PostgreSQL with **pgvector**.
 
-The retrieval layer searches for semantically relevant review evidence rather than relying only on keyword matching.
+The retrieval layer searches for semantically relevant review evidence rather than relying exclusively on keyword matching.
 
-Example:
+For example:
 
 ```text
 "pizza yemek istiyorum"
@@ -167,21 +161,21 @@ can retrieve a relevant pizza venue even when the exact wording does not appear 
 
 Recommendation results are filtered using confidence rules before being passed to the language model.
 
-The current retrieval safeguards include:
+The retrieval safeguards include:
 
-- maximum cosine-distance threshold,
-- minimum separation between the top candidates,
-- evidence validation,
-- private and unpublished review filtering,
-- venue-level result grouping.
+- Maximum cosine-distance threshold
+- Minimum separation between the top candidates
+- Evidence validation
+- Private and unpublished review filtering
+- Venue-level result grouping
 
-If the available evidence is insufficient, the assistant returns an insufficient-evidence response instead of inventing a recommendation.
+If the available evidence is insufficient, the assistant returns an insufficient-evidence response instead of generating an unsupported recommendation.
 
 ---
 
 ## Tool Calling and Agentic Workflow
 
-The assistant can execute structured tools such as:
+The assistant can execute structured tools:
 
 | Tool | Purpose |
 | --- | --- |
@@ -192,7 +186,7 @@ The assistant can execute structured tools such as:
 
 The assistant supports bounded multi-step tool execution.
 
-Example:
+Example request:
 
 ```text
 Find two pizza places and compare them.
@@ -200,10 +194,10 @@ Find two pizza places and compare them.
 
 The workflow can:
 
-1. search for suitable venues,
-2. retrieve supporting review evidence,
-3. compare the selected venues,
-4. generate a grounded answer.
+1. Search for suitable venues.
+2. Retrieve supporting review evidence.
+3. Compare the selected venues.
+4. Generate a grounded answer.
 
 Tool execution is bounded to prevent uncontrolled agent loops.
 
@@ -222,21 +216,23 @@ Local AI uses:
 - Qwen2.5-0.5B-Instruct GGUF
 - llama.cpp / llama-server
 
-The local Docker environment runs the backend, PostgreSQL, pgvector, embedding indexer, frontend, and optional LLM services. The current development setup uses the same embedding model for indexing and chat retrieval.
+The local Docker environment runs the backend, PostgreSQL, pgvector, embedding indexer, frontend, and optional LLM services.
+
+The same embedding model is used for indexing and chat retrieval.
 
 ### Production
 
-Production uses hosted AI providers while preserving the same retrieval and evidence-validation pipeline.
+Production uses hosted AI providers while preserving the retrieval and evidence-validation pipeline.
 
-Current production AI includes:
+The production AI stack includes:
 
 - Cloudflare Workers AI
 - BGE-M3 embeddings
-- hosted Qwen-based LLM generation
+- Hosted Qwen-based LLM generation
 - PostgreSQL + pgvector
 - Redis / Valkey rate limiting
 
-The production mode uses the same chat endpoint, pgvector retrieval, score filtering, and evidence verification as the local pipeline.
+The production environment uses the same chat endpoint, pgvector retrieval, score filtering, and evidence verification as the local pipeline.
 
 ---
 
@@ -246,12 +242,14 @@ The AI assistant uses Redis-compatible infrastructure for distributed rate limit
 
 Default production limits:
 
-- 10 requests per client per 60 seconds
-- 1,000 total requests per 24 hours
+| Limit | Value |
+| --- | --- |
+| Per-client request limit | 10 requests per 60 seconds |
+| Global request limit | 1,000 requests per 24 hours |
 
 When the limit is exceeded, the assistant returns HTTP `429` with `Retry-After`.
 
-If Redis is configured but unavailable, only the assistant endpoint fails closed with HTTP `503`, preventing requests from reaching paid AI providers while keeping the rest of the application available.
+If Redis becomes unavailable, the assistant endpoint fails closed with HTTP `503`. This prevents uncontrolled requests to paid AI providers while keeping the rest of the application available.
 
 ---
 
@@ -282,7 +280,7 @@ If Redis is configured but unavailable, only the assistant endpoint fails closed
 └─────────────────┘
 ```
 
-The backend exposes public venue APIs, admin/editor APIs, moderation workflows, review management, and AI assistant endpoints.
+The backend exposes public venue APIs, admin and editor APIs, moderation workflows, review management, and AI assistant endpoints.
 
 ---
 
@@ -313,38 +311,36 @@ The backend exposes public venue APIs, admin/editor APIs, moderation workflows, 
 
 Tadimetre includes automated backend, integration, migration, RAG, assistant, authentication, moderation, and regression tests.
 
-Test coverage includes:
+Testing covers:
 
-- venue CRUD operations,
-- authentication and authorization,
-- RBAC behavior,
-- editor isolation,
-- moderation workflow,
-- duplicate venue detection,
-- multi-review behavior,
-- public reviewer selection,
-- semantic retrieval,
-- grounded AI responses,
-- comparison workflows,
-- rate limiting,
-- Redis failure behavior,
-- PostgreSQL migrations,
-- API contracts.
-
-The repository also uses GitHub Actions to run integration tests against PostgreSQL and pgvector and verify schema consistency.
+- Venue CRUD operations
+- Authentication and authorization
+- RBAC behavior
+- Editor isolation
+- Moderation workflow
+- Duplicate venue detection
+- Multi-review behavior
+- Public reviewer selection
+- Semantic retrieval
+- Grounded AI responses
+- Comparison workflows
+- Rate limiting
+- Redis failure behavior
+- PostgreSQL migrations
+- API contracts
 
 ---
 
 ## Continuous Integration
 
-GitHub Actions is used to validate application changes before deployment.
+GitHub Actions validates application changes before deployment.
 
 The CI process includes:
 
-- backend test execution,
-- PostgreSQL integration tests,
-- Alembic migration validation,
-- schema consistency checks.
+- Backend test execution
+- PostgreSQL and pgvector integration tests
+- Alembic migration validation
+- Schema consistency checks
 
 Production deployments are triggered from the `main` branch.
 
@@ -352,7 +348,7 @@ Production deployments are triggered from the `main` branch.
 
 ## Production Deployment
 
-The production environment currently uses:
+The production environment uses:
 
 ```text
 GitHub
@@ -369,7 +365,7 @@ Render Key Value / Valkey
 
 Production startup applies Alembic migrations before starting Uvicorn.
 
-Database connectivity and migration execution use startup deadlines so infrastructure failures do not leave the service indefinitely waiting for a port bind.
+Database connectivity and migration execution use startup deadlines to handle infrastructure failures and maintain predictable application startup behavior.
 
 ---
 
@@ -403,8 +399,6 @@ The default local configuration uses `RAG_MODE=local`.
 | Frontend | `http://localhost:5173` |
 | Backend Health | `http://localhost:8000/health` |
 | OpenAPI / Swagger | `http://localhost:8000/docs` |
-
-These endpoints are also documented in the existing development setup.
 
 ---
 
@@ -465,23 +459,3 @@ Additional technical documentation is available in the repository:
 - [Data Model](docs/data-model.md)
 - [API Contract](docs/api-contract.md)
 - [Assistant API Contract](docs/assistant-api-contract.md)
-
----
-
-## Project Goals
-
-Tadimetre was developed to explore how a modern full-stack application can combine:
-
-- structured domain modeling,
-- multi-user authorization,
-- approval workflows,
-- vector databases,
-- semantic retrieval,
-- LLM integration,
-- controlled agent workflows,
-- production deployment,
-- and automated testing
-
-within a single real-world application.
-
-The project continues to evolve as both a personal venue recommendation platform and a software engineering portfolio project.
