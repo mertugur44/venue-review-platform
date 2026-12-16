@@ -1,4 +1,4 @@
-# Tadimetre
+# Tadimetre – AI-Powered Venue Review & Recommendation Platform
 
 **Tadimetre** is a full-stack venue review and recommendation platform that combines structured venue ratings with an AI-powered recommendation assistant.
 
