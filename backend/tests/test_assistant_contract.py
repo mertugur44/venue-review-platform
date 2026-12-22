@@ -1,4 +1,5 @@
 import json
+from dataclasses import replace
 from decimal import Decimal
 from math import sqrt
 from threading import Event
@@ -8,10 +9,11 @@ from sqlalchemy.orm import Session
 
 from app.assistant import generation
 from app.main import app
-from app.models import Photo, ReviewChunk
+from app.models import Photo, ReviewChunk, User, Venue
 from app.rag import factory
 from app.rag.providers.llm.interface import GenerationSettings
-from app.rag.repository import store_chunk_embedding
+from app.assistant.schemas import MAX_ANSWER_LENGTH, MAX_SNIPPET_LENGTH
+from app.rag.repository import PlaceEvidence, store_chunk_embedding
 from app.venue_scores import derive_rating
 from test_semantic_search import add_place, add_review
 
@@ -437,7 +439,7 @@ def test_rationale_follow_up_reuses_previous_query_and_only_its_sources(db_api, 
 
     assert result["status"] == "success"
     assert [card["venue_id"] for card in result["sources"]] == [place.id]
-    assert result["answer"] == f"Şunu not etmişim, o yüzden önerdim.\n“{place.short_review}”"
+    assert result["answer"] == f"Öneriye dayanak olan değerlendirmeler\n“{place.short_review}”"
     assert unrelated.name not in result["answer"]
     assert result["applied_filters"][0]["value"] == "Pizza"
     assert provider.queries == ["İnce hamurlu istiyorum", "İnce hamurlu pizza istiyorum"]
@@ -448,6 +450,79 @@ def test_rationale_follow_up_reuses_previous_query_and_only_its_sources(db_api, 
     result = db_api("POST", CHAT, json={"message": "Burayı neden önerdin?"}).json()
     assert result["status"] == "insufficient_evidence"
     assert len(generator.calls) == 1
+
+
+@pytest.mark.parametrize("unpublish_during_generation", [False, True])
+def test_rationale_attributes_conflicting_reviews_and_reuses_identical_query(
+    db_api, data, provider, generator, unpublish_during_generation,
+):
+    venue = Venue(name="Avlu", district="Kadıköy", category="Kafe")
+    mert = User(display_name="Mert")
+    bugra = User(display_name="Buğra")
+    data.add_all((mert, bugra))
+    data.flush()
+    first = add_place(data, name=venue.name, venue=venue, short_review="Sessizce çalışabildim.", reviewer_id=mert.id)
+    for _ in range(2):
+        indexed(data, add_place(data, name=venue.name, venue=venue, short_review=first.short_review))
+    second = add_place(
+        data, name=venue.name, venue=venue, short_review="Müzik yüzünden çalışamadım.", reviewer_id=bugra.id,
+    )
+    pending = add_place(data, name=venue.name, venue=venue, short_review="Gizli not.", status="pending_review")
+    for place in (first, second, pending):
+        indexed(data, place)
+    data.commit()
+
+    if unpublish_during_generation:
+        def unpublish(payload):
+            second.status = "draft"
+            data.commit()
+            return json.dumps({"venue_ids": [first.id], "style": "quote"})
+
+        generator.result = unpublish
+
+    reply = db_api("POST", CHAT, json={
+        "message": "Burayı neden önerdin?",
+        "history": [{"user_message": "sessiz çalışma", "venue_ids": [first.id]}],
+    }).json()
+
+    assert reply["status"] == "success"
+    assert [card["venue_id"] for card in reply["sources"]] == [first.id]
+    assert f"Mert · “{first.short_review}”" in reply["answer"]
+    if unpublish_during_generation:
+        assert second.short_review not in reply["answer"]
+    else:
+        assert f"Buğra · “{second.short_review}”" in reply["answer"]
+    assert reply["answer"].count(first.short_review) == 1
+    assert pending.short_review not in reply["answer"]
+    assert provider.queries == ["sessiz çalışma"]
+
+
+@pytest.mark.parametrize("long_reviews", [False, True])
+def test_rationale_reserves_space_for_each_primary_review(long_reviews):
+    name_padding = "a" * 185 if long_reviews else ""
+    excerpt_padding = "b" * (MAX_SNIPPET_LENGTH - 12) if long_reviews else ""
+    evidence = [
+        PlaceEvidence(
+            None, None, "short_review", index, f"Mekan {index}{name_padding}",
+            f"Ana kanıt {index}{excerpt_padding}", "Kadıköy", "Kafe", Decimal(4),
+            reviewer_name=f"Değerlendiren {index}",
+        )
+        for index in range(1, 4)
+    ]
+    first = evidence[0]
+    evidence[0] = replace(first, supporting_reviews=(
+        replace(first, place_id=11, reviewer_name="Ek yorumcu", content="Ek yorum " + "c" * 300),
+    ))
+
+    answer = generation.render_answer(None, evidence, wants_reason=True)
+
+    assert answer is not None and len(answer) <= MAX_ANSWER_LENGTH
+    for index in range(1, 4):
+        assert f"Değerlendiren {index} · “Ana kanıt {index}" in answer
+    if long_reviews:
+        assert "Ek yorumcu" not in answer
+    else:
+        assert answer.index("Ek yorumcu") > answer.index("Ana kanıt 3")
 
 
 def test_bare_category_rationale_keeps_review_evidence_without_generation(db_api, data, provider):

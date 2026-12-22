@@ -32,8 +32,10 @@ FIND_AND_COMPARE = re.compile(
 FIND_MULTIPLE = re.compile(r"(iki|üç|2|3)\s+(.+?)\s+bul(?:abilir misin)?")
 FOLLOW_UP_COMPARISON = re.compile(
     r"(?:peki[, ]*\s+)?(?:bunları|onları|(?:her )?ikisini|üçünü|bu (?:iki |üç )?(?:mekanı|yeri|mekanları|yerleri))"
-    r"\s+(?:de\s+)?karşılaştır(?:ır mısın|abilir misin)?"
+    r"[\s,;:]+(?:(?P<before>.+?)\s+)?(?:de\s+)?karşılaştır(?:ır mısın|abilir misin)?"
+    r"(?:[\s,;:]+(?P<after>.+))?"
 )
+FILTER_REMOVAL = r"(?:fark etmez|önemli değil|filtresini kaldır)"
 ACCUSATIVE_SUFFIX = re.compile(r"'[ıiuü]$")
 
 MIN_RATING = re.compile(r"\ben az\s+([1-5](?:[.,]\d)?)\s+puan\b")
@@ -100,11 +102,15 @@ def _catalogue(db: Session, kind: FilterType) -> dict[str, str]:
     return {_fold(value): value for value in values if value.strip()}
 
 
-def _pending_preference(db: Session, history: list[HistoryTurn]) -> SearchContext | None:
+def _pending_preference(
+    db: Session, history: list[HistoryTurn], *, browse_categories: bool,
+) -> SearchContext | None:
     last = history[-1]
     if last.venue_ids:
         return None
-    prior = resolve_context(db, ChatRequest(message=last.user_message, history=history[:-1]))
+    prior = resolve_context(
+        db, ChatRequest(message=last.user_message, history=history[:-1]), browse_categories=browse_categories,
+    )
     # History carries filters and cards, so replay the same clarification rule against the live catalogue.
     prior = replace(
         prior, district=last.filters.district or prior.district, category=last.filters.category or prior.category,
@@ -135,8 +141,11 @@ def structured_multi_search(message: str) -> tuple[str, int] | None:
     return None
 
 
-def is_follow_up_comparison(message: str) -> bool:
-    return bool(FOLLOW_UP_COMPARISON.fullmatch(_fold(message.rstrip(" .?!"))))
+def follow_up_comparison_criteria(message: str) -> str | None:
+    match = FOLLOW_UP_COMPARISON.fullmatch(_fold(message.rstrip(" .?!")))
+    if match is None:
+        return None
+    return ", ".join(part.strip(" ,;:") for part in match.groups() if part)
 
 
 def comparison_names(message: str) -> list[str]:
@@ -169,25 +178,31 @@ def resolve_public_comparison(db: Session, names: list[str]) -> list[int] | None
     return list(resolved.values())
 
 
-def resolve_context(db: Session, request: ChatRequest, *, browse_categories: bool = False) -> SearchContext:
-    normalized = _fold(request.message)
-    rationale = bool(RECOMMENDATION_REASON.fullmatch(normalized.rstrip(" .?!")))
+def resolve_context(
+    db: Session, request: ChatRequest, *, browse_categories: bool = False, comparison_criteria: str | None = None,
+) -> SearchContext:
+    comparing = comparison_criteria is not None
+    message_text = comparison_criteria if comparing else request.message
+    normalized = _fold(message_text)
+    rationale = not comparing and bool(RECOMMENDATION_REASON.fullmatch(normalized.rstrip(" .?!")))
     reference = rationale or bool(REFERENCE.search(normalized))
     intent = score_intent(normalized)
     last_turn = request.history[-1] if request.history else None
     if intent.confirmed and last_turn:
-        pending = _pending_preference(db, request.history)
+        pending = _pending_preference(db, request.history, browse_categories=browse_categories)
         if pending is not None and intent.confirms(pending.score_filters):
             return replace(pending, confirmed_scores=True)
 
-    continuation = reference or CONTINUATION.match(normalized) or intent.additive
+    continuation = comparing or reference or CONTINUATION.match(normalized) or intent.additive
     previous = last_turn if continuation else None
-    ids = previous.venue_ids if reference and previous else None
+    ids = previous.venue_ids if (reference or comparing) and previous else None
     if reference and not ids:
         return SearchContext("", None, None, ids, "Hangi mekanı kastettiğini belirtir misin?" if rationale else
                              "Hangi mekanları karşılaştırmak istediğini belirtir misin?")
     if rationale and previous:
-        original = resolve_context(db, ChatRequest(message=previous.user_message, history=request.history[:-1]))
+        original = resolve_context(
+            db, ChatRequest(message=previous.user_message, history=request.history[:-1]), browse_categories=browse_categories,
+        )
         score_filters = previous.score_filters if previous.score_filters is not None else original.score_filters
         confirmed = score_intent(_fold(previous.user_message)).confirms(score_filters)
         return SearchContext(
@@ -242,7 +257,7 @@ def resolve_context(db: Session, request: ChatRequest, *, browse_categories: boo
             if browse_categories and re.fullmatch(r"kahve\s+içmek\s+istiyorum", category_phrase):
                 catalogue[category_phrase] = catalogue.get("cafe") or catalogue.get("kafe") or "Cafe"
             bare_category = category_phrase in catalogue
-        remove = re.search(rf"\b{_fold(label)}\s+(?:fark etmez|önemli değil|filtresini kaldır)\b", free_text)
+        remove = re.search(rf"\b{_fold(label)}\s+{FILTER_REMOVAL}\b", free_text)
         if remove:
             spans.append(remove.span())
             values[kind] = None
@@ -270,13 +285,20 @@ def resolve_context(db: Session, request: ChatRequest, *, browse_categories: boo
             catalogue.get(_fold(prior_value), prior_value) if prior_value else None
         )
 
+    remove_price = comparing and re.search(rf"\bfiyatı?\s+{FILTER_REMOVAL}\b", free_text)
+    if remove_price:
+        spans.append(remove_price.span())
+
     score_filters = intent.minimums.copy()
     exact_scores = intent.exact
     bare_minimum = standalone_minimum(normalized)
     explicit_scores = intent.explicit or bare_minimum is not None
     prior = None
     if previous:
-        prior = resolve_context(db, ChatRequest(message=previous.user_message, history=request.history[:-1]))
+        prior = resolve_context(
+            db, ChatRequest(message=previous.user_message, history=request.history[:-1]), browse_categories=browse_categories,
+            comparison_criteria=follow_up_comparison_criteria(previous.user_message) if comparing else None,
+        )
         score_filters = (previous.score_filters if previous.score_filters is not None else prior.score_filters) | score_filters
         prior_exact = prior.exact_scores if previous.exact_scores is None else frozenset(previous.exact_scores)
         exact_scores |= prior_exact - intent.minimums.keys()
@@ -285,7 +307,10 @@ def resolve_context(db: Session, request: ChatRequest, *, browse_categories: boo
         for kind, _ in FILTERS:
             if values[kind] is None and kind not in removed_filters:
                 values[kind] = getattr(prior, kind)
-    message = list(request.message)
+    if remove_price:
+        score_filters.pop("price_score", None)
+        exact_scores -= {"price_score"}
+    message = list(message_text)
     for start, end in spans:
         message[start:end] = " " * (end - start)
     query = re.sub(r"\s+", " ", "".join(message)).strip(" ,;:.?!")
@@ -297,7 +322,7 @@ def resolve_context(db: Session, request: ChatRequest, *, browse_categories: boo
     structured_only = not re.search(r"\w", residual)
     short = short_preference(normalized)
     if not previous and last_turn and (short or intent.explicit or bare_minimum is not None or (structured_only and stated_filter != bool(score_filters))):
-        if pending := _pending_preference(db, request.history):
+        if pending := _pending_preference(db, request.history, browse_categories=browse_categories):
             score_filters = pending.score_filters | score_filters
             if bare_minimum is not None:
                 score_filters[next(iter(pending.score_filters))] = bare_minimum
@@ -314,13 +339,13 @@ def resolve_context(db: Session, request: ChatRequest, *, browse_categories: boo
         min_rating = Decimal(str(bare_minimum))
         structured_only = True
     if structured_only:
-        if reference and not (stated_filter or intent.explicit):
+        if reference and not comparing and not (stated_filter or intent.explicit):
             return SearchContext("", **values, place_ids=ids, clarification="Mekanları hangi açıdan karşılaştırayım?")
-        if score_filters or min_rating is not None or any(value is not None for value in values.values()):
+        if comparing or score_filters or min_rating is not None or any(value is not None for value in values.values()):
             query = ""
     # Generic venue wording can dominate similarity without describing any requested feature.
     query = GENERIC_VENUE_TAIL.sub("", query).rstrip(" ,;:.?!")
-    if prior and prior.score_filters and prior.query:
+    if not comparing and prior and prior.score_filters and prior.query:
         query = " ve ".join(dict.fromkeys(filter(None, (prior.query, query))))
     category_only = browse_categories and values["category"] is not None and not (
         query or values["district"] or ids or min_rating

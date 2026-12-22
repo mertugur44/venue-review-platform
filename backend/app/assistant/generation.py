@@ -8,8 +8,9 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.assistant.schemas import MAX_ANSWER_LENGTH, MAX_SOURCES, VenueId
+from app.assistant.schemas import MAX_ANSWER_LENGTH, MAX_SNIPPET_LENGTH, MAX_SOURCES, VenueId
 from app.assistant.tools import review_payload, run_tools
+from app.places import public_reviewer_label
 from app.rag.providers.llm.interface import GenerationSettings, NativeToolProvider
 from app.rag.repository import PlaceEvidence
 
@@ -91,6 +92,13 @@ def generate_plan(
         logger.info("Assistant generation model=%s ms=%.1f", settings.provider.model_id, (perf_counter() - start) * 1000)
 
 
+def review_quote(review: PlaceEvidence, text: str, *, max_length: int) -> str:
+    reviewer = public_reviewer_label(review.reviewer_name)
+    label = f"{reviewer[:48]} · " if reviewer else ""
+    excerpt = text[:max_length].rstrip() + ("…" if len(text) > max_length else "")
+    return f"{label}“{excerpt}”"
+
+
 def render_answer(
     plan: AnswerPlan | None, evidence: Sequence[PlaceEvidence], *, wants_reason: bool,
 ) -> str | None:
@@ -101,9 +109,26 @@ def render_answer(
             return "Senin için güzel bir yer var 👇" if len(evidence) == 1 else "Senin için birkaç önerim var 👇"
         return "Sana bir yer önerebilirim 👇" if len(evidence) == 1 else "Sana birkaç yer önerebilirim 👇"
 
-    if len(evidence) == 1:
-        answer = f"Şunu not etmişim, o yüzden önerdim.\n“{evidence[0].content}”"
-    else:
-        notes = [f"{item.place_name} — “{item.content}”" for item in evidence]
-        answer = "\n".join(["Bu yerleri şu notlarım nedeniyle önerdim.", *notes])
-    return answer if len(answer) <= MAX_ANSWER_LENGTH else None
+    lines = ["Öneriye dayanak olan değerlendirmeler"]
+    remaining = MAX_ANSWER_LENGTH - len(lines[0])
+    venues = [(f"{item.place_name} · " if len(evidence) > 1 else "", item) for item in evidence]
+    primary = [(venue, item) for venue, item in venues if item.content]
+    overhead = [len(venue) + len(review_quote(item, "", max_length=0)) + 1 for venue, item in primary]
+    # Reserve the venue and reviewer labels, line breaks, and possible ellipses before dividing the excerpt space.
+    excerpt_space = remaining - sum(overhead) - len(primary)
+    for index, (venue, item) in enumerate(primary):
+        limit = min(MAX_SNIPPET_LENGTH, excerpt_space // (len(primary) - index))
+        line = venue + review_quote(item, item.content, max_length=limit)
+        lines.append(line)
+        remaining -= len(line) + 1
+        excerpt_space -= len(line) - overhead[index]
+
+    for venue, item in venues:
+        for review in item.supporting_reviews:
+            if not review.content:
+                continue
+            line = venue + review_quote(review, review.content, max_length=MAX_SNIPPET_LENGTH)
+            if len(line) + 1 <= remaining:
+                lines.append(line)
+                remaining -= len(line) + 1
+    return "\n".join(lines) if len(lines) > 1 else None

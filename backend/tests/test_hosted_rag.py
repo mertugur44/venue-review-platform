@@ -390,9 +390,14 @@ def test_hosted_named_comparison_resolves_only_public_venues(
             short_review=barto_note, status="draft" if target == "draft" else "published", **barto_scores,
         )
         if target == "public":
+            first_reviewer = User(display_name="Mert")
+            second_reviewer = User(display_name="Buğra")
+            db.add_all((first_reviewer, second_reviewer))
+            db.flush()
+            grungy.reviewer_id = first_reviewer.id
             grungy_sibling = add_place(
                 db, name=grungy.name, district=grungy.district, category=grungy.category,
-                short_review="Ekmeği çıtır.",
+                short_review="Sosu fazla geldi.", reviewer_id=second_reviewer.id,
             )
             _link_evaluations(db, grungy, grungy_sibling)
         unrelated = add_place(db, category="Cafe")
@@ -421,7 +426,7 @@ def test_hosted_named_comparison_resolves_only_public_venues(
                 assert items[1]["scores"] == barto_scores
                 if target == "public":
                     assert [entry["evaluation_id"] for entry in items[0]["reviews"]] == [grungy.id, grungy_sibling.id]
-                    assert items[0]["reviews"][1]["snippet"] == "Ekmeği çıtır."
+                    assert items[0]["reviews"][1]["snippet"] == grungy_sibling.short_review
             if target == "unpublished_during_generation":
                 barto.status = "draft"
                 db.commit()
@@ -451,6 +456,9 @@ def test_hosted_named_comparison_resolves_only_public_venues(
             assert [card["venue_id"] for card in reply["sources"]] == ids
             answer = reply["answer"]
             assert "The Grungy" in answer and "Barto's Burger Place" in answer
+            if target == "public":
+                assert f"Mert · “{grungy_note}”" in answer
+                assert f"Buğra · “{grungy_sibling.short_review}”" in answer
             assert "4/5" in answer and "4,5/5" in answer
             expected_note = "" if target == "missing_review" else grungy_note
             assert [card["snippet"] for card in reply["sources"]] == [expected_note, barto_note[:320]]
@@ -674,6 +682,126 @@ def test_hosted_category_with_subjective_constraint_keeps_semantic_retrieval(
         assert [item["venue_id"] for item in reply["sources"]] == [venue.id]
         assert "diğer özellikleri doğrulayamadım" in reply["answer"]
         assert len(embedded) == 1 and "sakin" in embedded[0].lower()
+
+
+@pytest.mark.parametrize(("question", "district", "category", "price", "exact", "expected"), [
+    ("bunları karşılaştır", "Kadıköy", "Pizza", 3, True, "both"),
+    ("bunları karşılaştır, fiyatı 4", "Kadıköy", "Pizza", 4, True, "one"),
+    ("bunları karşılaştır, fiyatı en az 4", "Kadıköy", "Pizza", 4, False, "one"),
+    ("bunları sessizliğe göre karşılaştır", "Kadıköy", "Pizza", 3, True, "unsupported"),
+    ("bunları karşılaştır, ilçe: Üsküdar", "Üsküdar", "Pizza", 3, True, "none"),
+    ("bunları karşılaştır, kategori: Hamburger", "Kadıköy", "Hamburger", 3, True, "none"),
+    ("bunları karşılaştır, ilçe fark etmez", None, "Pizza", 3, True, "both"),
+    ("bunları karşılaştır, fiyat fark etmez", "Kadıköy", "Pizza", None, False, "both"),
+])
+def test_hosted_comparison_keeps_or_explicitly_changes_previous_filters(
+    db_api, postgres_connection, monkeypatch, hosted_env, question, district, category, price, exact, expected,
+):
+    calls = []
+    with Session(postgres_connection, join_transaction_mode="create_savepoint", expire_on_commit=False) as db:
+        def venue(name, price, **fields):
+            return add_place(db, name=name, **({"category": "Pizza", "district": "Kadıköy"} | fields),
+                             price_score=price, taste_score=4, atmosphere_score=4, location_score=4,
+                             overall_rating=4)
+
+        first = venue("Birinci", 3)
+        second = venue("İkinci", 3)
+        venue("Önceki sonuçlarda olmayan", 3, district="Üsküdar")
+        venue("Başka kategori", 3, category="Hamburger")
+        db.commit()
+        ids = [first.id, second.id]
+        history = [{"user_message": "Kadıköy'de fiyatı 3 olan pizza", "venue_ids": ids,
+                    "filters": {"category": "Pizza", "district": "Kadıköy"},
+                    "score_filters": {"price_score": 3}, "exact_scores": ["price_score"]}]
+        if expected == "one":
+            second.price_score = 4
+            db.commit()
+
+        def post(self, path, body, **kwargs):
+            calls.append(path)
+            assert path == "/chat/completions"
+            assert [item["venue_id"] for item in json.loads(body["messages"][1]["content"])["evidence"]] == ids
+            return {"choices": [{"finish_reason": "stop", "message": {
+                "content": json.dumps({"venue_ids": ids, "style": "suggestion"}),
+            }}]}
+
+        monkeypatch.setattr(JsonEndpoint, "post", post)
+        response = db_api("POST", "/api/v1/assistant/chat", json={"message": question, "history": history})
+        assert response.status_code == 200, response.text
+        reply = response.json()
+        assert {item["type"]: item["value"] for item in reply["applied_filters"]} == {
+            key: value for key, value in {"district": district, "category": category}.items() if value is not None
+        }
+        assert reply["score_filters"] == ({"price_score": price} if price is not None else None)
+        assert reply["exact_scores"] == (["price_score"] if exact else None)
+        assert reply["status"] == {
+            "both": "success", "one": "retrieval_only", "none": "no_matching_venue", "unsupported": "insufficient_evidence",
+        }[expected]
+        assert [card["venue_id"] for card in reply["sources"]] == {
+            "both": ids, "one": [second.id], "none": [], "unsupported": [],
+        }[expected]
+        assert calls == (["/chat/completions"] if expected == "both" else [])
+
+
+def test_hosted_compound_category_recommendation_needs_no_model_calls(
+    db_api, postgres_connection, monkeypatch, hosted_env,
+):
+    calls = []
+    def unexpected_model_call(self, path, body, **kwargs):
+        calls.append(path)
+        raise AssertionError("Structured recommendation should not call a hosted provider")
+
+    monkeypatch.setattr(JsonEndpoint, "post", unexpected_model_call)
+    scores = {"price_score": 4, "taste_score": 4, "atmosphere_score": 4, "location_score": 4}
+    with Session(postgres_connection, join_transaction_mode="create_savepoint", expire_on_commit=False) as db:
+        eligible = add_place(db, category="Pizza", **scores)
+        add_place(db, category="Pizza", district="Üsküdar", **scores)
+        add_place(db, category="Pizza", **(scores | {"atmosphere_score": 2}), overall_rating=3.5)
+        add_place(db, category="Hamburger", **scores)
+        db.commit()
+
+        response = db_api("POST", "/api/v1/assistant/chat", json={
+            "message": "Kadıköy'de konumu iyi, fiyatı uygun, lezzeti iyi ve ortamı güzel pizza yemek istiyorum",
+        })
+        assert response.status_code == 200, response.text
+        reply = response.json()
+        assert [card["venue_id"] for card in reply["sources"]] == [eligible.id]
+        assert reply["score_filters"] == dict.fromkeys(scores, 3)
+        assert "doğrulayamadım" not in reply["answer"]
+        assert calls == []
+
+
+def test_hosted_category_clarification_keeps_previous_price_filter(
+    db_api, postgres_connection, monkeypatch, hosted_env,
+):
+    calls = []
+
+    def post(self, path, body, **kwargs):
+        calls.append(path)
+        assert path == "/embeddings"
+        return {"data": [{"index": 0, "embedding": [1, 0, 0]}]}
+
+    monkeypatch.setattr(JsonEndpoint, "post", post)
+    with Session(postgres_connection, join_transaction_mode="create_savepoint", expire_on_commit=False) as db:
+        scores = {"category": "Pizza", "taste_score": 4, "atmosphere_score": 4, "location_score": 4}
+        eligible = add_place(db, price_score=4, **scores)
+        add_place(db, price_score=4, **(scores | {"taste_score": 2}), overall_rating=3.5)
+        add_place(db, price_score=2, **scores, overall_rating=3.5)
+        db.commit()
+
+        first = "fiyatı uygun pizza yemek istiyorum"
+        initial = db_api("POST", "/api/v1/assistant/chat", json={"message": first}).json()
+        assert initial["status"] == "insufficient_evidence"
+        assert "daraltalım" in initial["answer"]
+        follow_up = db_api("POST", "/api/v1/assistant/chat", json={
+            "message": "lezzet",
+            "history": [{"user_message": first, "venue_ids": [], "filters": {"category": "Pizza"},
+                         "score_filters": initial["score_filters"]}],
+        }).json()
+
+        assert follow_up["score_filters"] == {"price_score": 3, "taste_score": 3}
+        assert [card["venue_id"] for card in follow_up["sources"]] == [eligible.id]
+        assert calls == []
 
 
 def test_multi_review_tool_cannot_compare_two_evaluations_of_one_venue():
