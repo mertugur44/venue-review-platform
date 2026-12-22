@@ -525,6 +525,20 @@ def test_rationale_reserves_space_for_each_primary_review(long_reviews):
         assert answer.index("Ek yorumcu") > answer.index("Ana kanıt 3")
 
 
+def test_local_category_alias_uses_public_metadata_without_embedding(db_api, data, provider, generator):
+    cafe = add_place(data, category="Cafe", short_review=None)
+    add_place(data, category="Cafe", status="draft", overall_rating=5)
+    data.commit()
+
+    reply = db_api("POST", CHAT, json={"message": "kahve"}).json()
+
+    assert reply["status"] == "retrieval_only"
+    card, = reply["sources"]
+    assert card["venue_id"] == cafe.id
+    assert card["source_type"] == "venue_metadata"
+    assert not provider.queries and not generator.calls
+
+
 def test_bare_category_rationale_keeps_review_evidence_without_generation(db_api, data, provider):
     pizzeria = add_place(data, name="Bronzo Pizza", category="Pizza", short_review="Pizzası çok lezzetliydi.")
     indexed(data, pizzeria)
@@ -1128,7 +1142,7 @@ def test_short_answer_refines_pending_score(db_api, data, provider, question, fi
 
 
 @pytest.mark.parametrize("prior_candidates", [None, 0, 1])
-def test_bare_preference_requires_a_pending_clarification(db_api, data, provider, prior_candidates):
+def test_bare_preference_distinguishes_a_reported_venue_from_no_context(db_api, data, provider, prior_candidates):
     scored_place(data, price=2)
     for _ in range(prior_candidates or 0):
         scored_place(data, price=4)
@@ -1141,8 +1155,14 @@ def test_bare_preference_requires_a_pending_clarification(db_api, data, provider
         history.append(next_turn(question, initial))
 
     reply = db_api("POST", CHAT, json={"message": "lezzet", "history": history}).json()
-    assert reply["score_filters"] is None
-    assert provider.queries == ["lezzet"]
+    if prior_candidates == 1:
+        assert reply["score_filters"] == {"price_score": 3}
+        assert [card["venue_id"] for card in reply["sources"]] == history[0]["venue_ids"]
+        assert "Lezzet puanı" in reply["answer"]
+        assert not provider.queries
+    else:
+        assert reply["score_filters"] is None
+        assert provider.queries == ["lezzet"]
 
 
 def test_repeating_short_preference_keeps_its_stronger_threshold(db_api, data, provider):

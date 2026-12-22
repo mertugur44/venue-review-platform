@@ -630,6 +630,17 @@ def test_hosted_comparison_uses_only_the_latest_recommendations(
     ("Pizza", "Pizza", 4),
     ("Burger istiyorum", "Hamburger", 2),
     ("Kahve içmek istiyorum", "Cafe", 2),
+    ("kahve", "Cafe", 1),
+    ("bi kahve içelim", "Cafe", 1),
+    ("bi kahve icelim", "Cafe", 1),
+    ("firin", "Fırın", 1),
+    ("kafe", "Cafe", 1),
+    ("cafe", "Cafe", 1),
+    ("cafe", "Kafe", 1),
+    ("hamburger", "Hamburger", 1),
+    ("burger", "Hamburger", 1),
+    ("pide", "Pide", 1),
+    ("lahmacun", "Lahmacun", 1),
 ])
 def test_hosted_category_browse_uses_public_catalogue_without_inference(
     db_api, postgres_connection, monkeypatch, hosted_env, message, category, count,
@@ -647,7 +658,7 @@ def test_hosted_category_browse_uses_public_catalogue_without_inference(
             for i in range(count)
         ]
         add_place(db, category=category, status="draft", overall_rating=5)
-        add_place(db, category="Pide", overall_rating=5)
+        add_place(db, category="Restoran", overall_rating=5)
         db.commit()
         response = db_api("POST", "/api/v1/assistant/chat", json={"message": message})
         assert response.status_code == 200, response.text
@@ -658,6 +669,180 @@ def test_hosted_category_browse_uses_public_catalogue_without_inference(
         assert all(item["source_type"] == "venue_metadata" for item in reply["sources"])
         assert "diğer özellikleri doğrulayamadım" not in reply["answer"] and not requests
         assert ("birkaç" if count > 1 else " bir ") in reply["answer"]
+
+
+def test_category_switch_keeps_preferences_without_reusing_previous_venues(
+    db_api, postgres_connection, monkeypatch, hosted_env,
+):
+    calls = []
+
+    def post(self, path, body, **kwargs):
+        calls.append(path)
+        return {"data": [{"index": 0, "embedding": [1, 0, 0]}]}
+
+    monkeypatch.setattr(JsonEndpoint, "post", post)
+    with Session(postgres_connection, join_transaction_mode="create_savepoint", expire_on_commit=False) as db:
+        venues = [
+            add_place(db, category=category, price_score=3, taste_score=4, atmosphere_score=4, location_score=4)
+            for category in ("Pizza", "Hamburger", "Pide", "Cafe")
+        ]
+        add_place(db, district="Üsküdar", category="Hamburger", overall_rating=5)
+        add_place(db, category="Cafe", price_score=2, taste_score=4, atmosphere_score=4, location_score=4,
+                  overall_rating=3.5)
+        db.commit()
+        history = []
+        messages = ("Kadıköy'de fiyatı 3 olan pizza", "hamburger", "pide", "kahve")
+        for message, venue in zip(messages, venues, strict=True):
+            response = db_api("POST", "/api/v1/assistant/chat", json={"message": message, "history": history})
+            assert response.status_code == 200, response.text
+            reply = response.json()
+            assert [card["venue_id"] for card in reply["sources"]] == [venue.id]
+            filters = {item["type"]: item["value"] for item in reply["applied_filters"]}
+            assert filters == {"category": venue.category, "district": "Kadıköy"}
+            assert reply["score_filters"] == {"price_score": 3}
+            assert reply["exact_scores"] == ["price_score"]
+            history.append({"user_message": message, "venue_ids": [venue.id], "filters": filters,
+                            "score_filters": reply["score_filters"], "exact_scores": reply["exact_scores"]})
+        assert calls == []
+
+        # A pide category alone does not establish that any venue serves lahmacun.
+        reply = db_api("POST", "/api/v1/assistant/chat", json={"message": "lahmacun"}).json()
+        assert reply["status"] == "insufficient_evidence"
+        assert reply["sources"] == [] and calls == ["/embeddings"]
+
+
+@pytest.mark.parametrize("mode", ["local", "production"])
+def test_category_preferences_survive_empty_results_and_can_be_cleared_independently(
+    db_api, postgres_connection, monkeypatch, hosted_env, mode,
+):
+    monkeypatch.setenv("RAG_MODE", mode)
+    with Session(postgres_connection, join_transaction_mode="create_savepoint", expire_on_commit=False) as db:
+        def venue(category, *, district="Kadıköy", price=3):
+            return add_place(db, category=category, district=district, price_score=price,
+                             taste_score=4, atmosphere_score=4, location_score=4, overall_rating=4)
+
+        pizza = venue("Pizza")
+        venue("Hamburger", district="Üsküdar")
+        pide = venue("Pide")
+        venue("Pide", district="Üsküdar")
+        cafe = venue("Cafe", price=4)
+        venue("Cafe", district="Üsküdar", price=4)
+        db.commit()
+        history = []
+        for question, source, category, price in (
+            ("Kadıköy'de fiyatı 3 olan pizza", pizza, "Pizza", 3),
+            ("hamburger", None, "Hamburger", 3),
+            ("pide", pide, "Pide", 3),
+            ("kahve içmek istemiyorum", None, None, 3),
+            ("kahve, fiyat fark etmez", cafe, "Cafe", None),
+            ("pide", pide, "Pide", None),
+        ):
+            response = db_api("POST", "/api/v1/assistant/chat", json={"message": question, "history": history[-3:]})
+            assert response.status_code == 200, response.text
+            reply = response.json()
+            filters = {item["type"]: item["value"] for item in reply["applied_filters"]}
+            expected_filters = {"district": "Kadıköy"}
+            if category:
+                expected_filters["category"] = category
+            assert filters == expected_filters
+            assert reply["score_filters"] == ({"price_score": price} if price else None)
+            assert reply["exact_scores"] == (["price_score"] if price else None)
+            ids = [item["venue_id"] for item in reply["sources"]]
+            assert ids == ([source.id] if source else [])
+            if source is None:
+                assert reply["status"] == ("no_matching_venue" if category else "insufficient_evidence")
+            history.append({"user_message": question, "venue_ids": ids, "filters": filters,
+                            "score_filters": reply["score_filters"], "exact_scores": reply["exact_scores"]})
+
+
+@pytest.mark.parametrize("mode", ["local", "production"])
+@pytest.mark.parametrize(("question", "wanted"), [
+    ("kahve içmek istemiyorum", None),
+    ("kahveyi istemiyorum", None),
+    ("pizza yemek istemiyorum", None),
+    ("hamburger hariç", None),
+    ("kahve ve pizza istemiyorum", None),
+    ("kahve, pizza veya hamburger istemiyorum", None),
+    ("kahve değil, pide", "Pide"),
+    ("pide olsun, kahve istemiyorum", "Pide"),
+    ("kafe istemiyorum, kahve", None),
+])
+def test_excluded_categories_are_never_recommended(
+    db_api, postgres_connection, monkeypatch, hosted_env, mode, question, wanted,
+):
+    monkeypatch.setenv("RAG_MODE", mode)
+    calls = []
+
+    def post(self, path, body, **kwargs):
+        calls.append(path)
+        return {"data": [{"index": 0, "embedding": [1, 0, 0]}]}
+
+    monkeypatch.setattr(JsonEndpoint, "post", post)
+    with Session(postgres_connection, join_transaction_mode="create_savepoint", expire_on_commit=False) as db:
+        venues = {category: add_place(db, category=category) for category in ("Cafe", "Pizza", "Hamburger", "Pide")}
+        db.commit()
+        response = db_api("POST", "/api/v1/assistant/chat", json={"message": question})
+        assert response.status_code == 200, response.text
+        reply = response.json()
+        assert [card["venue_id"] for card in reply["sources"]] == ([venues[wanted].id] if wanted else [])
+        if wanted is None:
+            assert reply["status"] == "insufficient_evidence"
+        assert calls == []
+
+
+@pytest.mark.parametrize("mode", ["local", "production"])
+def test_catalogue_name_alternative_and_attribute_matrix(
+    db_api, postgres_connection, monkeypatch, hosted_env, mode,
+):
+    monkeypatch.setenv("RAG_MODE", mode)
+    calls = []
+
+    def post(self, path, body, **kwargs):
+        calls.append(path)
+        return {"data": [{"index": 0, "embedding": [1, 0, 0]}]}
+
+    monkeypatch.setattr(JsonEndpoint, "post", post)
+    with Session(postgres_connection, join_transaction_mode="create_savepoint", expire_on_commit=False) as db:
+        bronzo = add_place(db, name="Bronzo Pizza", category="Pizza", overall_rating=5)
+        krema = add_place(
+            db, name="Pizza Krema Akaretler", category="Pizza", price_score=3, taste_score=5,
+            atmosphere_score=4, location_score=4, short_review="Servisi değerlendirdik. " * 8 + "Masalar temizdi.",
+        )
+        sibling = add_place(db, name="Bronzo Pizza", category="Pizza", overall_rating=4.5)
+        _link_evaluations(db, bronzo, sibling)
+        add_place(db, name="Pizza Kremalı", category="Pizza", status="draft")
+        db.commit()
+        history = [{"user_message": "pizza", "filters": {"category": "Pizza"}, "venue_ids": [bronzo.id]}]
+        for question, expected, fragment in (
+            ("pizza krema", [krema.id], None),
+            ("PİZZA KREMA", [krema.id], None),
+            ("krema", [krema.id], None),
+            ("pizza kerma", [krema.id], None),
+            ("farklı pizza yemek istiyorum", [krema.id], None),
+            ("Pizza Krema fiyatı nasıl?", [krema.id], "3/5"),
+            ("Pizza Krema'nın fiyatı nasıl?", [krema.id], "3/5"),
+            ("Pizza Bilinmeyen fiyatı nasıl?", [], None),
+            ("Pizza Krema temiz mi?", [krema.id], "Masalar temizdi."),
+        ):
+            response = db_api("POST", "/api/v1/assistant/chat", json={"message": question, "history": history})
+            assert response.status_code == 200, response.text
+            reply = response.json()
+            assert [card["venue_id"] for card in reply["sources"]] == expected, (question, reply)
+            if fragment:
+                assert fragment in reply["answer"]
+
+        reply = db_api("POST", "/api/v1/assistant/chat", json={
+            "message": "fiyat",
+            "history": [{"user_message": "pizza krema", "venue_ids": [krema.id],
+                         "filters": {"category": "Pizza"}, "score_filters": {"price_score": 3},
+                         "exact_scores": ["price_score"]}],
+        }).json()
+        assert [card["venue_id"] for card in reply["sources"]] == [krema.id]
+        assert "3/5" in reply["answer"]
+        assert reply["score_filters"] == {"price_score": 3}
+        assert reply["exact_scores"] == ["price_score"]
+        assert [item["value"] for item in reply["applied_filters"]] == ["Pizza"]
+        assert not calls
 
 
 def test_hosted_category_with_subjective_constraint_keeps_semantic_retrieval(

@@ -14,14 +14,15 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from app.assistant.catalogue import ALTERNATIVE_PREFIX, catalogue_question, excluding_shown_venue_ids, find_public_venue
 from app.assistant.context import (
     SearchContext, comparison_names, follow_up_comparison_criteria, resolve_context, resolve_public_comparison,
     structured_comparison, structured_multi_search,
 )
 from app.assistant.generation import generate_plan, render_answer, review_quote
-from app.assistant.preferences import LABELS
+from app.assistant.preferences import LABELS, score_intent
 from app.assistant.schemas import (
-    MAX_ANSWER_LENGTH, MAX_SNIPPET_LENGTH, MAX_SOURCES, ChatRequest, ChatResult, NoEvidence, Retrieved, SourceCard,
+    MAX_ANSWER_LENGTH, MAX_SNIPPET_LENGTH, MAX_SOURCES, ChatRequest, ChatResult, HistoryTurn, NoEvidence, Retrieved, SourceCard,
 )
 from app.categories import TURKISH_LOWER, category_key
 from app.models import Photo, Place
@@ -45,6 +46,8 @@ photo_url = TypeAdapter(PhotoUrl)
 DEFAULT_MAX_DISTANCE = 0.48
 MIN_DISTANCE_GAP = 0.035
 SENTENCE_BREAK = re.compile(r"(?<=[.!?])\s+")
+CLEANLINESS_CONTENT = r"\m(?:temiz|hijyen|kirli|pis\M)"
+CLEANLINESS_MENTION = re.compile(CLEANLINESS_CONTENT.replace(r"\m", r"\b").replace(r"\M", r"\b"), re.IGNORECASE)
 CARD_SOURCE_TYPES = {"short_review": "short_review", "body": "historical_review", "metadata": "venue_metadata"}
 SCORE_PHRASES: dict[ScoreDimension, tuple[str, str]] = {
     "taste_score": ("lezzeti iyi", "lezzeti çok iyi"),
@@ -410,6 +413,63 @@ def _compare_places(
     )
 
 
+def _catalogue_reply(
+    db: Session, ids: list[int], attribute: str | None, *, previous: HistoryTurn | None = None,
+) -> ChatResult:
+    scope = SearchContext("", None, None, ids).scope
+    preferences = SearchContext(
+        "", previous.filters.district if previous else None, previous.filters.category if previous else None, ids,
+    )
+    filters = {
+        "applied_filters": preferences.applied_filters,
+        "score_filters": previous.score_filters if previous else None,
+        "exact_scores": previous.exact_scores if previous else None,
+    }
+    records = metadata_place_sources(db, **scope, limit=MAX_SOURCES, include_scores=SCORE_DIMENSIONS)
+    if not records:
+        return NoEvidence(
+            status="insufficient_evidence", answer="Hangi mekanı kastettiğini biraz daha açık yazar mısın?",
+            **filters,
+        )
+    if attribute == "cleanliness":
+        evidence = live_place_sources(
+            db, **scope, limit=MAX_SOURCES, max_content_length=MAX_SNIPPET_LENGTH,
+            content_pattern=CLEANLINESS_CONTENT,
+        )
+        notes = []
+        for item in evidence:
+            if match := CLEANLINESS_MENTION.search(item.content):
+                excerpt = item.content[max(0, match.start() - 35):]
+                notes.append(f"{item.place_name} · {review_quote(item, excerpt, max_length=120)}")
+        if notes:
+            return Retrieved(
+                status="retrieval_only", answer="\n".join(notes), sources=_source_cards(db, evidence), **filters,
+            )
+    elif attribute == "district":
+        return Retrieved(
+            status="retrieval_only", answer="\n".join(f"{item.place_name} · {item.district}" for item in records),
+            sources=_source_cards(db, records), **filters,
+        )
+    elif attribute in SCORE_DIMENSIONS:
+        scores = [item for item in records if attribute in item.scores]
+        if scores:
+            answer = "\n".join(
+                f"{item.place_name} · {LABELS[attribute]} puanı {format(item.scores[attribute], 'g').replace('.', ',')}/5"
+                for item in scores
+            )
+            return Retrieved(
+                status="retrieval_only", answer=answer, sources=_source_cards(db, scores), **filters,
+            )
+    elif attribute is None:
+        return Retrieved(
+            status="retrieval_only", answer=f"Aradığın mekan {records[0].place_name} 👇",
+            sources=_source_cards(db, records), **filters,
+        )
+    return NoEvidence(
+        status="insufficient_evidence", answer="Bu konuda doğrulayabileceğim yeterli değerlendirme yok.", **filters,
+    )
+
+
 def respond(
     db: Session, request: ChatRequest, loader: EmbeddingLoader, generation_loader: GenerationLoader,
 ) -> ChatResult:
@@ -462,12 +522,36 @@ def respond(
         context = resolve_context(db, request.model_copy(update={"message": criteria}), browse_categories=True)
         if not (context.query or context.clarification) and context.category:
             return _metadata_reply(db, context, browse_categories=True, max_results=count) or _no_matching(context)
-    context = resolve_context(db, request, browse_categories=browse_categories)
+    alternative = ALTERNATIVE_PREFIX.match(request.message)
+    if alternative and score_intent(request.message.lower()).confirmed:
+        alternative = None
+    if alternative:
+        criteria = request.message[alternative.end():].strip(" .?!")
+        context = resolve_context(
+            db, request.model_copy(update={"message": f"peki {criteria}".strip()}), browse_categories=True,
+        )
+        shown_ids = {identifier for turn in request.history for identifier in turn.venue_ids}
+        if shown_ids:
+            context = replace(context, place_ids=excluding_shown_venue_ids(db, shown_ids, context.place_ids))
+    else:
+        context = resolve_context(db, request, browse_categories=browse_categories)
+        if not comparison_requested and not context.clarification:
+            name, attribute = catalogue_question(request.message)
+            if attribute and not name and request.history and request.history[-1].venue_ids:
+                previous = request.history[-1]
+                return _catalogue_reply(db, previous.venue_ids, attribute, previous=previous)
+            if name and context.query and not (attribute and score_intent(request.message.lower()).confirmed):
+                ids = find_public_venue(db, name)
+                if ids is not None or attribute:
+                    return _catalogue_reply(db, ids or [], attribute)
     if context.clarification:
-        return NoEvidence(status="insufficient_evidence", answer=context.clarification, applied_filters=[])
+        return NoEvidence(
+            status="insufficient_evidence", answer=context.clarification, applied_filters=context.applied_filters,
+            score_filters=context.score_filters or None, exact_scores=sorted(context.exact_scores) or None,
+        )
     if not _has_candidates(db, context):
         return _no_matching(context)
-    if (context.score_filters or context.bare_category) and not context.query:
+    if (context.score_filters or context.bare_category or (alternative and context.category)) and not context.query:
         return _metadata_reply(db, context, browse_categories=browse_categories) or _no_matching(context)
     if context.query:
         # Release the catalogue read transaction before loading a model or running inference.

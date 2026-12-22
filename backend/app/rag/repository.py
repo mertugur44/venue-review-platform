@@ -118,6 +118,7 @@ def live_place_sources(
     exact_scores: frozenset[ScoreDimension] = frozenset(),
     allow_review_prefix: bool = False,
     distinct_venues: bool = True,
+    content_pattern: str | None = None,
 ) -> list[PlaceEvidence]:
     """Read current excerpts without relying on the vector index."""
     sources = _live_sources(district=district, category=category, place_ids=place_ids, min_rating=min_rating,
@@ -126,10 +127,11 @@ def live_place_sources(
     if allow_review_prefix:
         content = func.left(content, max_content_length).label("content")
     key = sources.c.venue_key if distinct_venues else sources.c.place_id
+    pattern_filters = [] if content_pattern is None else [content.op("~*")(content_pattern)]
     candidates = (
         select(*(content if column.key == "content" else column for column in sources.c))
         .distinct(key)
-        .where(content.op("~")("[^[:space:]]"), func.char_length(content) <= max_content_length)
+        .where(content.op("~")("[^[:space:]]"), func.char_length(content) <= max_content_length, *pattern_filters)
         .order_by(key, sources.c.place_id, sources.c.review_id.desc().nulls_last())
         .subquery()
     )

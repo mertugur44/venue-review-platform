@@ -5,7 +5,7 @@ from decimal import Decimal
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.assistant.preferences import score_intent, short_preference, standalone_minimum
+from app.assistant.preferences import TURKISH_SPELLING, score_intent, short_preference, standalone_minimum
 from app.assistant.schemas import MAX_SOURCES, AppliedFilter, ChatRequest, FilterType, HistoryTurn
 from app.categories import CATEGORY_ALIASES, category_key
 from app.models import Place
@@ -36,6 +36,11 @@ FOLLOW_UP_COMPARISON = re.compile(
     r"(?:[\s,;:]+(?P<after>.+))?"
 )
 FILTER_REMOVAL = r"(?:fark etmez|önemli değil|filtresini kaldır)"
+CATEGORY_LIST_JOIN = re.compile(r"\s*(?:[,/]\s*|(?:ve|veya|ya da)\s+)+")
+CATEGORY_EXCLUSION = re.compile(
+    r"[\s,]+(?:(?:yemek|icmek)\s+)?"
+    r"(?:istemiyorum|istemem|istemiyoruz|olmasin|olmasini istemiyorum|yemeyelim|icmeyelim|degil|haric|disinda|yerine)\b"
+)
 ACCUSATIVE_SUFFIX = re.compile(r"'[ıiuü]$")
 
 MIN_RATING = re.compile(r"\ben az\s+([1-5](?:[.,]\d)?)\s+puan\b")
@@ -45,6 +50,11 @@ FILLER = re.compile(
     r"\b(?:mekan(?:ları?|ı)?|yer(?:leri?|i)?|öner(?:i|ir misin)?|göster(?:ir misin)?|listele|"
     r"arıyorum|istiyorum|var mı|bulabilir misin|hangisi|hangileri|daha iyi|peki|bir|bi|ve|ile|ayrıca|olsun|olan|da|de)\b"
 )
+# These aliases describe a venue category, not a particular menu item.
+CATEGORY_INTENT_ALIASES = CATEGORY_ALIASES | {
+    "burger": "Hamburger", "cafe": "Cafe", "kahve": "Cafe", "kahveci": "Cafe",
+}
+CATEGORY_REQUEST_VERBS = {"yemek", "icmek", "yiyelim", "icelim"}
 GENERIC_VENUE_TAIL = re.compile(
     r"\s+(?:(?:olan|bulunan|sunan)\s+)?bir\s+(?:yer|mek[aâ]n)(?:\s+(?:arıyorum|istiyorum|var mı))?$",
     re.IGNORECASE,
@@ -242,21 +252,24 @@ def resolve_context(
     free_text = "".join(masked)
     spans.extend(intent.spans)
     values = {}
-    stated_filter = False
+    stated_filters = set()
     bare_category = False
     removed_filters = set()
+    excluded_categories = set()
     for kind, label in FILTERS:
         catalogue = _catalogue(db, kind)
         if kind == 'category':
-            aliases = CATEGORY_ALIASES | {"burger": "Hamburger"}
-            if browse_categories:
-                aliases["pizzacı"] = "Pizza"
-            catalogue.update({alias: catalogue[_fold(canonical)] for alias, canonical in aliases.items()
-                              if _fold(canonical) in catalogue})
-            category_phrase = normalized.strip(" .?!")
-            if browse_categories and re.fullmatch(r"kahve\s+içmek\s+istiyorum", category_phrase):
-                catalogue[category_phrase] = catalogue.get("cafe") or catalogue.get("kafe") or "Cafe"
-            bare_category = category_phrase in catalogue
+            aliases = CATEGORY_INTENT_ALIASES | ({"pizzacı": "Pizza"} if browse_categories else {})
+            for alias, canonical in aliases.items():
+                canonical_key = _fold(canonical)
+                actual = catalogue.get(canonical_key)
+                if canonical_key == "cafe":
+                    actual = actual or catalogue.get("kafe")
+                if actual is not None:
+                    catalogue.setdefault(alias, actual)
+            for spelling, actual in list(catalogue.items()):
+                catalogue.setdefault(spelling.translate(TURKISH_SPELLING), actual)
+            bare_category = normalized.strip(" .?!") in catalogue
         remove = re.search(rf"\b{_fold(label)}\s+{FILTER_REMOVAL}\b", free_text)
         if remove:
             spans.append(remove.span())
@@ -269,30 +282,75 @@ def resolve_context(
         matches = {catalogue[name] for name in named}
         suffix = (
             r"(?:['’]?(?:[dt][ae](?:n|ki)?|y[ae]))?"
-            if kind == "district" else r"(?:ler[i]?|lar[ı]?|[dt][ae](?:n|ki)?)?"
+            if kind == "district" else r"(?:ler[i]?|lar[ı]?|[dt][ae](?:n|ki)?|y?[ıiuü])?"
         )
         # Prefer the longest catalogue term at any given position.
         options = "|".join(re.escape(value) for value in sorted(catalogue, key=lambda v: (-len(v), v)))
         if options:
+            coordinated_categories = set()
+            previous_end = 0
             for match in re.finditer(rf"(?<!\w)({options}){suffix}(?!\w)", free_text):
-                matches.add(catalogue[match[1]])
-                spans.append(match.span())
+                value = catalogue[match[1]]
+                if kind == "category" and not CATEGORY_LIST_JOIN.fullmatch(free_text[previous_end:match.start()]):
+                    coordinated_categories.clear()
+                previous_end = match.end()
+                exclusion = (
+                    CATEGORY_EXCLUSION.match(free_text[match.end():].translate(TURKISH_SPELLING))
+                    if kind == "category" else None
+                )
+                if exclusion:
+                    excluded_categories.update(coordinated_categories | {value})
+                    coordinated_categories.clear()
+                    spans.append((match.start(), match.end() + exclusion.end()))
+                else:
+                    matches.add(value)
+                    if kind == "category":
+                        coordinated_categories.add(value)
+                    spans.append(match.span())
+        if kind == "category":
+            matches -= excluded_categories
+            if excluded_categories and not matches:
+                removed_filters.add(kind)
         if len(matches) > 1:
             return SearchContext("", None, None, ids, f"Hangi {_fold(label)} için arama yapmamı istersin?")
-        stated_filter = stated_filter or bool(matches)
-        prior_value = getattr(previous.filters, kind) if previous else None
+        if matches:
+            stated_filters.add(kind)
+        prior_value = getattr(previous.filters, kind) if previous and kind not in removed_filters else None
         values[kind] = next(iter(matches)) if matches else (
             catalogue.get(_fold(prior_value), prior_value) if prior_value else None
         )
 
-    remove_price = comparing and re.search(rf"\bfiyatı?\s+{FILTER_REMOVAL}\b", free_text)
+    remove_price = re.search(rf"\bfiyatı?\s+{FILTER_REMOVAL}\b", free_text)
     if remove_price:
         spans.append(remove_price.span())
+
+    message = list(message_text)
+    for start, end in spans:
+        message[start:end] = " " * (end - start)
+    query = re.sub(r"\s+", " ", "".join(message)).strip(" ,;:.?!")
+    if intent.minimums:
+        query = re.sub(r"^(?:ve|ile)\s+|\s+(?:ve|ile)$", "", query, flags=re.IGNORECASE)
+    residual = FILLER.sub("", REFERENCE.sub("", _fold(query)))
+    if excluded_categories:
+        residual = re.sub(r"\b(?:ama|veya|ya da)\b", "", residual)
+    if browse_categories and "category" in stated_filters:
+        verb = residual.strip(" ,;:.?!").translate(TURKISH_SPELLING)
+        if verb in CATEGORY_REQUEST_VERBS:
+            residual = ""
+    structured_only = not re.search(r"\w", residual)
+
+    # Structured changes carry preferences forward even when the last search had no results.
+    category_switch = (
+        ((structured_only and "category" in stated_filters) or bool(excluded_categories))
+        and not (reference or comparing) and last_turn is not None
+    )
+    if previous is None and (category_switch or (structured_only and (remove_price or removed_filters))):
+        previous = last_turn
 
     score_filters = intent.minimums.copy()
     exact_scores = intent.exact
     bare_minimum = standalone_minimum(normalized)
-    explicit_scores = intent.explicit or bare_minimum is not None
+    explicit_scores = intent.explicit or bare_minimum is not None or category_switch
     prior = None
     if previous:
         prior = resolve_context(
@@ -306,22 +364,12 @@ def resolve_context(
             min_rating = prior.min_rating
         for kind, _ in FILTERS:
             if values[kind] is None and kind not in removed_filters:
-                values[kind] = getattr(prior, kind)
+                values[kind] = getattr(previous.filters, kind) or getattr(prior, kind)
     if remove_price:
         score_filters.pop("price_score", None)
         exact_scores -= {"price_score"}
-    message = list(message_text)
-    for start, end in spans:
-        message[start:end] = " " * (end - start)
-    query = re.sub(r"\s+", " ", "".join(message)).strip(" ,;:.?!")
-    if intent.minimums:
-        query = re.sub(r"^(?:ve|ile)\s+|\s+(?:ve|ile)$", "", query, flags=re.IGNORECASE)
-    if browse_categories and values["category"] and re.fullmatch(r"yemek\s+istiyorum", _fold(query)):
-        query = ""
-    residual = FILLER.sub("", REFERENCE.sub("", _fold(query)))
-    structured_only = not re.search(r"\w", residual)
     short = short_preference(normalized)
-    if not previous and last_turn and (short or intent.explicit or bare_minimum is not None or (structured_only and stated_filter != bool(score_filters))):
+    if not previous and last_turn and (short or intent.explicit or bare_minimum is not None or (structured_only and bool(stated_filters) != bool(score_filters))):
         if pending := _pending_preference(db, request.history, browse_categories=browse_categories):
             score_filters = pending.score_filters | score_filters
             if bare_minimum is not None:
@@ -335,17 +383,22 @@ def resolve_context(
             for kind, _ in FILTERS:
                 if values[kind] is None and kind not in removed_filters:
                     values[kind] = getattr(pending, kind)
+    if excluded_categories and "category" not in stated_filters:
+        return SearchContext(
+            "", values["district"], None, ids, "Başka hangi tür mekan arıyorsun?",
+            score_filters=score_filters, exact_scores=exact_scores,
+        )
     if bare_minimum is not None:
         min_rating = Decimal(str(bare_minimum))
         structured_only = True
     if structured_only:
-        if reference and not comparing and not (stated_filter or intent.explicit):
+        if reference and not comparing and not (stated_filters or intent.explicit):
             return SearchContext("", **values, place_ids=ids, clarification="Mekanları hangi açıdan karşılaştırayım?")
         if comparing or score_filters or min_rating is not None or any(value is not None for value in values.values()):
             query = ""
     # Generic venue wording can dominate similarity without describing any requested feature.
     query = GENERIC_VENUE_TAIL.sub("", query).rstrip(" ,;:.?!")
-    if not comparing and prior and prior.score_filters and prior.query:
+    if not (comparing or category_switch) and prior and prior.score_filters and prior.query:
         query = " ve ".join(dict.fromkeys(filter(None, (prior.query, query))))
     category_only = browse_categories and values["category"] is not None and not (
         query or values["district"] or ids or min_rating
@@ -354,5 +407,8 @@ def resolve_context(
         query, **values, place_ids=ids, min_rating=min_rating, score_filters=score_filters,
         exact_scores=exact_scores,
         explicit_scores=explicit_scores,
-        bare_category=(bare_category or category_only) and not score_filters,
+        bare_category=(
+            bare_category or category_only or (structured_only and bool(excluded_categories or remove_price)
+                                               and "category" in stated_filters)
+        ) and not score_filters,
     )
