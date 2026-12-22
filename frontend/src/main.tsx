@@ -56,7 +56,7 @@ function App() {
           </div>
         )}
       </main>
-      <Assistant />
+      <Assistant isHome={isHome} />
     </div>
   )
 }

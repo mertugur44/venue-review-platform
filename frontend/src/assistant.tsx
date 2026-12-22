@@ -1,10 +1,11 @@
-import { Fragment, useEffect, useRef, useState, type FormEvent, type MouseEvent } from 'react'
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type MouseEvent } from 'react'
 import { assistantName, describeAssistantError, sendAssistantChat, type AssistantReply, type AssistantSource, type AssistantTurn } from './assistant-api'
+import { getPlaceReviews } from './api'
 import { displayLabel, TadimetreScore } from './components'
 import { Link } from './navigation'
 import './assistant.css'
 
-const wideScreen = '(width > 64rem)'
+const welcomeSessionKey = 'tadimetre.assistant.welcome-seen'
 const smallScreen = '(width <= 40rem)'
 type DisplayTurn = AssistantTurn & { shownVenueIds: number[] }
 
@@ -20,25 +21,18 @@ function isRecommendationExplanation(message: string, reply: AssistantReply) {
   return /^(?:(?:(?:burayı|orayı|bunu|bu (?:mek[aâ]nı|yeri))\s+)?(?:neden|niye)\s+(?:önerdin|seçtin)|(?:neden|niye)\s+(?:burası|orası|bu (?:mek[aâ]n|yer))|(?:buranın|oranın|bu (?:mek[aâ]nın|yerin))\s+nesi\s+iyi)$/u.test(question)
 }
 
-function useAssistantViewport() {
-  const [viewport, setViewport] = useState(() => ({
-    wide: window.matchMedia(wideScreen).matches,
-    mobile: window.matchMedia(smallScreen).matches,
-  }))
+function useAssistantMobile() {
+  const [mobile, setMobile] = useState(() => window.matchMedia(smallScreen).matches)
 
   useEffect(() => {
-    const wide = window.matchMedia(wideScreen)
-    const mobile = window.matchMedia(smallScreen)
-    const update = () => setViewport({ wide: wide.matches, mobile: mobile.matches })
-    wide.addEventListener('change', update)
-    mobile.addEventListener('change', update)
-    return () => {
-      wide.removeEventListener('change', update)
-      mobile.removeEventListener('change', update)
-    }
+    const query = window.matchMedia(smallScreen)
+    const update = () => setMobile(query.matches)
+    query.addEventListener('change', update)
+    update()
+    return () => query.removeEventListener('change', update)
   }, [])
 
-  return viewport
+  return mobile
 }
 
 function TaxiIcon() {
@@ -59,11 +53,11 @@ function SourceCard({ source, showSnippet, dismiss }: {
       <Link className="assistant-source" href={source.url} aria-label={source.name} onClick={(event) => dismissOnNavigation(event, dismiss)}>
         <div className="assistant-source-heading">
           {source.cover_photo_url && <img className="assistant-source-photo" src={source.cover_photo_url} alt="" loading="lazy" />}
-          <div>
+          <div className="assistant-source-info">
             <span className="assistant-source-name">{source.name}</span>
             <p className="assistant-source-meta">{displayLabel(source.district)} · {displayLabel(source.category)}</p>
-            <TadimetreScore value={source.rating} />
           </div>
+          <TadimetreScore value={source.rating} />
         </div>
         {showSnippet && source.snippet && (
           <figure className="assistant-source-quote">
@@ -138,13 +132,85 @@ function ComparisonTable({ rows, sources, dismiss }: {
   )
 }
 
+function ComparisonEvidence({ source, excerpt, lookupReviewer = false }: {
+  source: AssistantSource
+  excerpt: string
+  lookupReviewer?: boolean
+}) {
+  const [reviewer, setReviewer] = useState<string | null>(null)
+  const { venue_id, url, source_type } = source
+
+  useEffect(() => {
+    if (!lookupReviewer || source_type !== 'short_review') return
+    const controller = new AbortController()
+    getPlaceReviews(venue_id, controller.signal).then(
+      ({ reviews }) => {
+        if (!controller.signal.aborted) {
+          setReviewer(reviews.find(({ detail_path }) => detail_path === url)?.reviewer_label ?? null)
+        }
+      },
+      () => {
+        // The excerpt remains readable when reviewer attribution is unavailable.
+      },
+    )
+    return () => controller.abort()
+  }, [venue_id, url, source_type, lookupReviewer])
+
+  return (
+    <li>
+      <figure>
+        <figcaption>
+          <strong>{source.name}</strong>
+          {reviewer && <span>Değerlendiren <b>{reviewer}</b></span>}
+        </figcaption>
+        <blockquote>{excerpt}</blockquote>
+      </figure>
+    </li>
+  )
+}
+
 function Answer({ reply, shownVenueIds, dismiss }: {
   reply: AssistantReply
   shownVenueIds: number[]
   dismiss: () => void
 }) {
   const comparison = comparisonRows(reply)
-  if (comparison) return <ComparisonTable rows={comparison} sources={reply.sources} dismiss={dismiss} />
+  if (comparison) {
+    const tail = reply.answer.split('\n').slice(2 + comparisonDimensions.length).join('\n')
+    const notes = new Map<string, { source: AssistantSource; text: string }>()
+    for (const record of tail.split(/\n(?=\d+\. (?:not · |mekan için ))/u)) {
+      // Only read the venue ordinal. The formatted payload has no separate author field.
+      const match = /^(\d+)\. not · ([\s\S]+)$/u.exec(record)
+      if (!match) continue
+      const [, ordinal, text] = match
+      const source = reply.sources[Number(ordinal) - 1]
+      if (source) notes.set(JSON.stringify([source.venue_id, text]), { source, text })
+    }
+    const evidence = Array.from(notes, ([key, { source, text }]) => (
+      <ComparisonEvidence key={key} source={source} excerpt={text} />
+    ))
+    for (const source of reply.sources) {
+      const snippet = source.snippet.trim()
+      const quotedSnippet = `“${snippet}”`
+      const alreadyShown = Array.from(notes.values()).some((note) => {
+        if (note.source.venue_id !== source.venue_id) return false
+        // Match the complete quote in the backend envelope without reading its author.
+        return note.text === snippet || note.text === quotedSnippet ||
+          (!note.text.startsWith('“') && note.text.endsWith(` · ${quotedSnippet}`))
+      })
+      if (snippet && !alreadyShown) {
+        evidence.push(
+          <ComparisonEvidence key={`source-${source.venue_id}`} source={source} excerpt={source.snippet} lookupReviewer />,
+        )
+      }
+    }
+    return (
+      <div className="assistant-answer">
+        <ComparisonTable rows={comparison} sources={reply.sources} dismiss={dismiss} />
+        {evidence.length > 0 && <ul className="assistant-comparison-notes" aria-label="Karşılaştırma notları">{evidence}</ul>}
+      </div>
+    )
+  }
 
   const sources = reply.sources.filter(({ venue_id }) => shownVenueIds.includes(venue_id))
   return (
@@ -164,10 +230,13 @@ function Answer({ reply, shownVenueIds, dismiss }: {
   )
 }
 
-export function Assistant() {
-  const { wide, mobile } = useAssistantViewport()
-  const [preference, setPreference] = useState<boolean | null>(null)
-  const open = preference ?? wide
+export function Assistant({ isHome }: { isHome: boolean }) {
+  const mobile = useAssistantMobile()
+  const [view, setView] = useState<'closed' | 'welcome' | 'chat'>('closed')
+  const welcome = view === 'welcome' && isHome
+  const open = welcome || view === 'chat'
+  const modal = welcome || mobile
+  const welcomeSeen = useRef(false)
   const [draft, setDraft] = useState('')
   const [turns, setTurns] = useState<DisplayTurn[]>([])
   const [pending, setPending] = useState<string | null>(null)
@@ -178,22 +247,67 @@ export function Assistant() {
   const panel = useRef<HTMLDialogElement>(null)
   const input = useRef<HTMLTextAreaElement>(null)
   const log = useRef<HTMLDivElement>(null)
-  const nextFocus = useRef<'input' | 'launcher' | null>(null)
+  const closeButton = useRef<HTMLButtonElement>(null)
+  const restoreLauncherFocus = useRef(false)
   const sending = pending !== null
+  const intro = welcome && !sending && turns.length === 0 && !error
   const canSend = !sending && !retryUntil && draft.trim().length > 0
 
   useEffect(() => () => request.current?.abort(), [])
 
   useEffect(() => {
-    const dialog = panel.current
-    if (open && mobile && dialog && !dialog.open) dialog.showModal()
-    if (nextFocus.current === 'input' && open) input.current?.focus({ preventScroll: true })
-    if (nextFocus.current === 'launcher' && !open) launcher.current?.focus({ preventScroll: true })
-    nextFocus.current = null
-    return () => {
-      if (open && mobile && dialog?.open) dialog.close()
+    if (!isHome) {
+      setView((current) => current === 'welcome' ? 'closed' : current)
+      return
     }
-  }, [open, mobile])
+    if (welcomeSeen.current) return
+    welcomeSeen.current = true
+    try {
+      if (sessionStorage.getItem(welcomeSessionKey)) return
+      sessionStorage.setItem(welcomeSessionKey, '1')
+    } catch {
+      // The mounted assistant still remembers the welcome if storage is blocked.
+    }
+    setView((current) => current === 'closed' ? 'welcome' : current)
+  }, [isHome])
+
+  useLayoutEffect(() => {
+    const dialog = panel.current
+    if (!open || !dialog) {
+      if (restoreLauncherFocus.current) launcher.current?.focus({ preventScroll: true })
+      restoreLauncherFocus.current = false
+      return
+    }
+
+    if (modal && !dialog.open) dialog.showModal()
+    // Leave the mobile keyboard closed until the visitor taps the message field.
+    const focusTarget = welcome && mobile ? closeButton.current : input.current
+    focusTarget?.focus({ preventScroll: true })
+
+    return () => {
+      if (modal && dialog.open) dialog.close()
+    }
+  }, [open, modal, mobile, welcome])
+
+  useLayoutEffect(() => {
+    const dialog = panel.current
+    const viewport = window.visualViewport
+    if (!open || !mobile || !dialog || !viewport) return
+
+    const fitViewport = () => {
+      dialog.style.setProperty('--assistant-viewport-height', viewport.height + 'px')
+      dialog.style.setProperty('--assistant-viewport-top', viewport.offsetTop + 'px')
+      const bottom = document.documentElement.clientHeight - viewport.height - viewport.offsetTop
+      dialog.style.setProperty('--assistant-viewport-bottom', Math.max(0, bottom) + 'px')
+    }
+    fitViewport()
+    viewport.addEventListener('resize', fitViewport)
+    viewport.addEventListener('scroll', fitViewport)
+    return () => {
+      viewport.removeEventListener('resize', fitViewport)
+      viewport.removeEventListener('scroll', fitViewport)
+    }
+  }, [open, mobile, welcome])
 
   useEffect(() => {
     if (log.current) log.current.scrollTop = log.current.scrollHeight
@@ -212,8 +326,8 @@ export function Assistant() {
   }, [retryUntil])
 
   function dismiss(restoreFocus = true) {
-    if (restoreFocus) nextFocus.current = 'launcher'
-    setPreference(false)
+    restoreLauncherFocus.current = restoreFocus
+    setView('closed')
   }
 
   function reset() {
@@ -234,6 +348,7 @@ export function Assistant() {
     const controller = new AbortController()
     request.current = controller
     setPending(message)
+    setDraft('')
     setError(null)
     try {
       const reply = await sendAssistantChat(message, turns, controller.signal)
@@ -247,9 +362,9 @@ export function Assistant() {
           .filter((id) => !explainedIds?.has(id))
         return [...current, { message, reply, shownVenueIds }]
       })
-      setDraft('')
     } catch (failure) {
       if (controller.signal.aborted) return
+      setDraft(draft)
       const problem = describeAssistantError(failure)
       setError(problem.message)
       setRetryUntil(problem.retryUntil)
@@ -270,10 +385,7 @@ export function Assistant() {
           type="button"
           aria-haspopup="dialog"
           aria-expanded={false}
-          onClick={() => {
-            nextFocus.current = 'input'
-            setPreference(true)
-          }}
+          onClick={() => setView('chat')}
         >
           <TaxiIcon />
           {assistantName}
@@ -281,52 +393,76 @@ export function Assistant() {
       )}
       {open && (
         <dialog
-          key={mobile ? 'mobile' : 'desktop'}
+          key={welcome ? 'welcome' : modal ? 'mobile' : 'desktop'}
           ref={panel}
-          className="assistant-panel"
-          open={!mobile}
+          className={'assistant-panel' + (welcome ? ' assistant-panel--welcome' : '') + (intro ? ' assistant-panel--intro' : '')}
+          open={modal ? undefined : true}
           aria-labelledby="assistant-title"
+          aria-describedby={intro ? 'assistant-welcome-question' : undefined}
           onCancel={(event) => {
             event.preventDefault()
             dismiss()
           }}
           onKeyDown={(event) => {
-            if (!mobile && event.key === 'Escape') {
+            if (!modal && event.key === 'Escape') {
               event.preventDefault()
               dismiss()
             }
           }}
         >
           <div className="assistant-header">
-            <h2 id="assistant-title"><TaxiIcon />{assistantName}</h2>
+            <h2>
+              <TaxiIcon />
+              <span>
+                <span id="assistant-title">{assistantName}</span>
+                {welcome && <span className="assistant-identity">Yapay zekâ asistanı</span>}
+              </span>
+            </h2>
             <div className="assistant-actions">
               {(turns.length > 0 || sending) && <button className="ui-button" type="button" onClick={reset}>Yeni sohbet</button>}
-              <button className="ui-button assistant-close" type="button" aria-label="Sohbeti kapat" onClick={() => dismiss()}>×</button>
+              <button ref={closeButton} className="ui-button assistant-close" type="button" aria-label="Sohbeti kapat" onClick={() => dismiss()}>×</button>
             </div>
           </div>
-          <div className="assistant-log" ref={log}>
-            <div className="assistant-thread" role="log" aria-label="Sohbet geçmişi">
-              <p className="assistant-message">
-                <strong>Selam, ben Mert 👋</strong><br />
-                Gittiğim yerlerden sana öneriler sunabilirim. Nasıl bir yer arıyorsun?
-              </p>
-              {turns.map(({ message, reply, shownVenueIds }, index) => (
-                <Fragment key={index}>
-                  <p className="assistant-message assistant-message--user">{message}</p>
-                  <Answer reply={reply} shownVenueIds={shownVenueIds} dismiss={() => dismiss(false)} />
-                </Fragment>
-              ))}
-              {pending && <p className="assistant-message assistant-message--user">{pending}</p>}
+          <div className={intro ? 'assistant-intro' : 'assistant-log'} ref={log}>
+            {intro ? (
+              <>
+                <p className="assistant-greeting">Selam, ben Mert 👋</p>
+                <h3 id="assistant-welcome-question">Nasıl bir yer arıyorsun?</h3>
+                <p className="assistant-intro-description">Gittiğim yerlerden sana öneriler sunabilirim.</p>
+              </>
+            ) : (
+              <div className="assistant-thread" role="log" aria-label="Sohbet geçmişi">
+                {turns.length === 0 && !sending && !error && (
+                  <p className="assistant-message">
+                    <strong>Selam, ben Mert 👋</strong><br />
+                    Gittiğim yerlerden sana öneriler sunabilirim. Nasıl bir yer arıyorsun?
+                  </p>
+                )}
+                {turns.map(({ message, reply, shownVenueIds }, index) => (
+                  <Fragment key={index}>
+                    <p className="assistant-message assistant-message--user">{message}</p>
+                    <Answer reply={reply} shownVenueIds={shownVenueIds} dismiss={() => dismiss(false)} />
+                  </Fragment>
+                ))}
+                {pending && <p className="assistant-message assistant-message--user">{pending}</p>}
+              </div>
+            )}
+            <div role="status">
+              {sending && (
+                <p className="assistant-loading">
+                  <span className="assistant-loading-indicator" aria-hidden="true"><span /><span /><span /></span>
+                  Değerlendirmelerimde arıyorum…
+                </p>
+              )}
             </div>
-            <div role="status">{sending && <p className="assistant-message assistant-loading">Değerlendirmelerimde arıyorum…</p>}</div>
             {error && <p className="assistant-error" role="alert">{error}{retryUntil > 0 && ' Yeniden göndermek için biraz bekle.'}</p>}
           </div>
           <form className="assistant-compose ui-fields" onSubmit={submit}>
             <textarea
               ref={input}
               aria-label="Mesajın"
-              placeholder="Örn. Sessiz, temiz ve ferah bir yer arıyorum."
-              rows={2}
+              placeholder={intro ? 'Örn. Sakin bir akşam yemeği' : 'Örn. Sessiz, temiz ve ferah bir yer arıyorum.'}
+              rows={1}
               readOnly={sending}
               value={draft}
               onChange={(event) => setDraft(event.currentTarget.value)}
@@ -336,7 +472,11 @@ export function Assistant() {
                 if (canSend) event.currentTarget.form?.requestSubmit()
               }}
             />
-            <button className="ui-button ui-button--primary assistant-send" type="submit" disabled={!canSend}>Gönder</button>
+            <button className="ui-button ui-button--primary assistant-send" type="submit" aria-label="Gönder" disabled={!canSend}>
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
+                <path d="M12 19V5m-6 6 6-6 6 6" />
+              </svg>
+            </button>
           </form>
         </dialog>
       )}
