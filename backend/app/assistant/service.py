@@ -4,6 +4,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import replace
 from decimal import Decimal
+from itertools import zip_longest
 from math import fsum
 from threading import BoundedSemaphore
 from time import perf_counter
@@ -14,13 +15,13 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.assistant.context import (
-    SearchContext, comparison_names, is_follow_up_comparison, resolve_context, resolve_public_comparison,
+    SearchContext, comparison_names, follow_up_comparison_criteria, resolve_context, resolve_public_comparison,
     structured_comparison, structured_multi_search,
 )
-from app.assistant.generation import generate_plan, render_answer
+from app.assistant.generation import generate_plan, render_answer, review_quote
 from app.assistant.preferences import LABELS
 from app.assistant.schemas import (
-    MAX_SNIPPET_LENGTH, MAX_SOURCES, ChatRequest, ChatResult, NoEvidence, Retrieved, SourceCard,
+    MAX_ANSWER_LENGTH, MAX_SNIPPET_LENGTH, MAX_SOURCES, ChatRequest, ChatResult, NoEvidence, Retrieved, SourceCard,
 )
 from app.categories import TURKISH_LOWER, category_key
 from app.models import Photo, Place
@@ -87,10 +88,15 @@ def _cover_photos(db: Session, place_ids: list[int]) -> dict[int, str]:
     return covers
 
 
-def _reason_excerpt(db: Session, provider: EmbeddingProvider, question: str, evidence: PlaceEvidence) -> PlaceEvidence:
+def _reason_excerpt(
+    db: Session, provider: EmbeddingProvider, evidence: PlaceEvidence, query: Sequence[float],
+    *, original_question: str | None,
+) -> PlaceEvidence:
     try:
-        db.rollback()
-        query = normalize_embedding(provider.embed_query(question))
+        if original_question is not None:
+            db.rollback()
+            query = embed_search_query(provider, original_question)
+        query = normalize_embedding(query)
         chunks = search_chunks(
             db, query, model_id=provider.model_id, place_ids=[evidence.place_id], limit=None,
             max_content_length=MAX_SNIPPET_LENGTH,
@@ -120,6 +126,8 @@ def _with_support(primary: PlaceEvidence, reviews: Sequence[PlaceEvidence]) -> P
         if review.venue_key == primary.venue_key and text not in seen:
             supporting.append(review)
             seen.add(text)
+            if len(supporting) == MAX_SOURCES - 1:
+                break
     return replace(primary, supporting_reviews=tuple(supporting))
 
 
@@ -139,12 +147,20 @@ def _revalidate_evidence(
 ) -> list[PlaceEvidence]:
     if not evidence:
         return []
-    original_keys = {item.place_id: item.venue_key for item in evidence}
-    current = revalidate_place_sources(
-        db, evidence, district=context.district, category=context.category,
-        min_rating=context.min_rating, score_filters=context.score_filters, exact_scores=context.exact_scores,
-    )
-    return [item for item in current if item.venue_key == original_keys[item.place_id]]
+    def key(item: PlaceEvidence):
+        return item.venue_key, item.place_id, item.review_id, item.content
+
+    snapshots = [review for item in evidence for review in (item, *item.supporting_reviews)]
+    current = {
+        key(item): item for item in revalidate_place_sources(
+            db, snapshots, district=context.district, category=context.category,
+            min_rating=context.min_rating, score_filters=context.score_filters, exact_scores=context.exact_scores,
+        )
+    }
+    return [
+        _with_support(primary, [current[key(review)] for review in item.supporting_reviews if key(review) in current])
+        for item in evidence if (primary := current.get(key(item))) is not None
+    ]
 
 
 def _semantic_evidence(db: Session, loader: EmbeddingLoader, context: SearchContext) -> list[PlaceEvidence]:
@@ -176,20 +192,22 @@ def _semantic_evidence(db: Session, loader: EmbeddingLoader, context: SearchCont
             return []
         best = hits[0]
         if context.original_question:
-            best = _reason_excerpt(db, provider, context.original_question, best)
-            return _revalidate_evidence(db, [best], context)
+            best = _reason_excerpt(
+                db, provider, best, query,
+                original_question=context.original_question if context.original_question != context.query else None,
+            )
         ids = sibling_evaluation_ids(db, best)
         if ids:
             try:
                 supporting = search_chunks(
                     db, query, model_id=provider.model_id, **replace(context, place_ids=ids).scope,
-                    limit=MAX_SOURCES - 1, max_distance=cutoff,
+                    limit=None, max_distance=cutoff,
                     distinct_evaluations=True, max_content_length=MAX_SNIPPET_LENGTH,
                 )
             except Exception as exc:
                 raise AssistantUnavailable("semantic_retrieval") from exc
             best = _with_support(best, supporting)
-        return [best]
+        return _revalidate_evidence(db, [best], context) if context.original_question else [best]
     finally:
         inference_slot.release()
 
@@ -326,24 +344,33 @@ def _comparison_answer(evidence: Sequence[PlaceEvidence], *, include_notes: bool
             difference = f"{leaders} mekan önde"
         displayed = " / ".join("—" if value is None else score(value) for value in values)
         lines.append(f"{LABELS[dimension]} {displayed} ({difference})")
-    for index, item in enumerate(evidence, start=1):
-        note = item.content or next((review.content for review in item.supporting_reviews), "")
-        if not note:
+    # Give each venue its first note before spending the remaining space on other reviewers.
+    notes = [[review for review in (item, *item.supporting_reviews) if review.content] for item in evidence]
+    for index, reviews in enumerate(notes, start=1):
+        if not reviews:
             lines.append(f"{index}. mekan için doğrulanmış değerlendirme yok.")
-        elif include_notes:
-            sentence = SENTENCE_BREAK.split(note.strip(), maxsplit=1)[0]
-            excerpt = sentence[:64].rstrip() + ("…" if len(sentence) > 64 else "")
-            lines.append(f"{index}. not · “{excerpt}”")
+    if include_notes:
+        length = sum(len(line) + 1 for line in lines)
+        for group in zip_longest(*notes):
+            for index, review in enumerate(group, start=1):
+                if review is None:
+                    continue
+                sentence = SENTENCE_BREAK.split(review.content.strip(), maxsplit=1)[0]
+                line = f"{index}. not · {review_quote(review, sentence, max_length=64)}"
+                if length + len(line) <= MAX_ANSWER_LENGTH:
+                    lines.append(line)
+                    length += len(line) + 1
     return "\n".join(lines)
 
 
 def _compare_places(
     db: Session, question: str, context: SearchContext, settings: GenerationSettings, count: int,
+    *, require_all: bool = True,
 ) -> ChatResult:
     if context.place_ids == []:
         return _no_matching(context)
     metadata = metadata_place_sources(db, **context.scope, limit=count, include_scores=SCORE_DIMENSIONS)
-    if not metadata or (context.place_ids is not None and len(metadata) < count):
+    if not metadata or (require_all and context.place_ids is not None and len(metadata) < count):
         return _no_matching(context)
     ids = [item.place_id for item in metadata]
     if context.place_ids:
@@ -387,19 +414,27 @@ def respond(
     db: Session, request: ChatRequest, loader: EmbeddingLoader, generation_loader: GenerationLoader,
 ) -> ChatResult:
     workflow = structured_comparison(request.message)
-    follow_up = is_follow_up_comparison(request.message)
-    names = comparison_names(request.message) if not (workflow or follow_up) else []
-    comparison_requested = bool(names or workflow or follow_up)
+    follow_up = follow_up_comparison_criteria(request.message)
+    names = comparison_names(request.message) if workflow is None and follow_up is None else []
+    comparison_requested = bool(names or workflow or follow_up is not None)
     comparison_settings = _load_generation(generation_loader) if comparison_requested else None
     if comparison_settings is not None and isinstance(comparison_settings.provider, NativeToolProvider):
-        if follow_up:
+        if follow_up is not None:
             ids = request.history[-1].venue_ids if request.history else []
             if len(ids) < 2:
                 return NoEvidence(
                     status="insufficient_evidence", answer="Karşılaştırmak istediğin mekanları belirtir misin?",
                     applied_filters=[],
                 )
-            context = SearchContext("", None, None, ids)
+            context = resolve_context(db, request, browse_categories=True, comparison_criteria=follow_up)
+            if context.clarification or context.query:
+                return NoEvidence(
+                    status="insufficient_evidence",
+                    answer=context.clarification or "Bu ölçütü doğrulamak için yeterli değerlendirme bulamadım.",
+                    applied_filters=context.applied_filters,
+                    score_filters=context.score_filters or None,
+                    exact_scores=sorted(context.exact_scores) or None,
+                )
             keys = dict(db.execute(select(Place.id, physical_venue_key).where(
                 *public_fields, Place.id.in_(ids),
             )).all())
@@ -409,7 +444,9 @@ def respond(
             for evaluation_id in ids:
                 distinct.setdefault(keys[evaluation_id], evaluation_id)
             ids = list(distinct.values())
-            return _compare_places(db, request.message, replace(context, place_ids=ids), comparison_settings, len(ids))
+            return _compare_places(
+                db, request.message, replace(context, place_ids=ids), comparison_settings, len(ids), require_all=False,
+            )
         if names and (ids := resolve_public_comparison(db, names)) is not None:
             return _compare_places(db, request.message, SearchContext("", None, None, ids), comparison_settings, len(ids))
         if workflow:
