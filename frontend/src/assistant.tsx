@@ -2,6 +2,7 @@ import { Fragment, useEffect, useLayoutEffect, useRef, useState, type FormEvent,
 import { assistantName, describeAssistantError, sendAssistantChat, type AssistantReply, type AssistantSource, type AssistantTurn } from './assistant-api'
 import { getPlaceReviews } from './api'
 import { displayLabel, TadimetreScore } from './components'
+import { analytics } from './analytics'
 import { Link } from './navigation'
 import './assistant.css'
 
@@ -345,6 +346,7 @@ export function Assistant({ isHome }: { isHome: boolean }) {
     const message = draft.trim()
     if (!message || request.current || retryUntil > Date.now()) return
 
+    analytics.track('assistant_question')
     const controller = new AbortController()
     request.current = controller
     setPending(message)
@@ -353,6 +355,7 @@ export function Assistant({ isHome }: { isHome: boolean }) {
     try {
       const reply = await sendAssistantChat(message, turns, controller.signal)
       if (controller.signal.aborted) return
+      if (comparisonRows(reply)) analytics.track('venue_compare')
       setTurns((current) => {
         const previousSources = current.at(-1)?.reply.sources ?? []
         const explainedIds = previousSources.length && isRecommendationExplanation(message, reply)
