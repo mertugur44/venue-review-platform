@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type FormEvent, type ReactNode, type RefObject } from 'react'
+import { analytics } from './analytics'
 import { ApiError, filterLimits, filterValueKey, getFilterOptions, getPlace, getPlaces, maxApiInteger, minimumScoreOptions, scoreDimensions, scoreFilterKey, type Filters, type Place, type ScoreDimension } from './api'
 import { displayLabel, PhotoGallery, PlaceCard, StatusPanel, TadimetreScore, VisitDate } from './components'
 import { PublicPhotoGallery } from './public-photo-gallery'
@@ -76,7 +77,9 @@ function FilterForm({ filters }: { filters: Filters }) {
 
   function applyFilters(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    navigate(listUrl(readFilters(new FormData(event.currentTarget))))
+    const nextFilters = readFilters(new FormData(event.currentTarget))
+    if (Object.keys(nextFilters).length > 0) analytics.track('filter_use')
+    navigate(listUrl(nextFilters))
   }
 
   return (
@@ -355,6 +358,12 @@ export function DetailPage({ id }: { id: number }) {
   const name = state.status === 'success' ? state.data.name : 'Mekan detayı'
 
   useEffect(() => { document.title = `${name} · Tadimetre` }, [name])
+  const venueViewed = useRef(false)
+  useEffect(() => {
+    if (state.status !== 'success' || venueViewed.current) return
+    venueViewed.current = true
+    analytics.track('venue_view')
+  }, [state.status])
 
   if (state.status === 'loading') return <StatusPanel>Mekan yükleniyor…</StatusPanel>
   if (state.status === 'error') {
