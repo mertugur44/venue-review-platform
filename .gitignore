@@ -14,8 +14,6 @@ __pycache__/
 .coverage
 htmlcov/
 .local-photos/
-/models/
-*.gguf
 
 # Frontend
 node_modules/

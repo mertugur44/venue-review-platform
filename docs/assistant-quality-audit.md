@@ -1,55 +1,54 @@
 # Assistant quality audit
 
-## Responsibilities
+## Root causes and changes
 
-| Decision | Source and enforcement |
+- The API replayed three recent messages to reconstruct the search. Facts and failed lookups could displace the original query, rating threshold, exact scores, and pending clarification. The browser now returns the latest resolved search, contextual card IDs, and shown venue identities from the API. Informational replies leave the search intact.
+- Alternatives excluded evaluation IDs from recent turns. The new path excludes physical venue identities before ranking or limiting results. A sibling evaluation cannot reintroduce a shown venue when the original evaluation is deleted. Exhaustion preserves the active filters.
+- Exact names could reach category parsing first, and partial lookup missed unique interior tokens. Lookup now prefers an exact public identity, then a unique contiguous token match, then a unique one-edit match. Ties ask for clarification.
+- Category and district exclusions use catalogue values and the same SQL eligibility predicates as structured and semantic retrieval. Explicitly selecting an excluded value replaces that exclusion. Unsupported negative review criteria ask for a positive criterion to avoid treating similarity as proof of absence.
+- Category browsing, district and rating filters, and venue facts use live public data. The assistant reads addresses and scores directly and requires a public review for cleanliness. Semantic search handles subjective criteria. The existing pgvector model, fingerprint, and live-evidence checks still apply, and the backend validates any model-generated plan before rendering a reply.
+
+- Unrecognized phrasing previously fell through to semantic search and could reset active constraints. Clear catalogue requests still go straight to SQL. Unresolved turns in the browser chat can now call the existing hosted LLM for one bounded, validated intent. It returns an action and requested edits, while the backend resolves public venue names, validates catalogue values and numeric filters, and returns evidence. If hosted interpretation fails or returns an invalid plan, the assistant asks for clarification and keeps the active search. Exact published names and explicit rating validation run before hosted interpretation. Model edits cannot override filters explicitly resolved from the current turn.
+- Active search constraints carry forward when a turn omits an edit. The last successful recommendation has its own snapshot, so an exhausted alternative or unanswered fact cannot erase the basis for an explanation.
+- The qualitative score tests previously ran two overlapping HTTP matrices. One shared parameterized test now covers representative language variants, public eligibility, the score boundary, metadata cards, and zero provider calls. Separate tests still cover ambiguity, state transitions, stale reviews, failure handling, and malformed provider replies.
+
+## Local published-catalogue evaluation
+
+The HTTP audit copied all 11 published venues across seven categories from local development into disposable PostgreSQL with pgvector. It used the actual public fields and short reviews. There were no additional visit reviews in that snapshot. The source database was queried read-only.
+
+| Check | Passed |
+| --- | ---: |
+| Public short-review fixture checks | 11 / 11 |
+| Exact venue names | 11 / 11 |
+| Unique partial names and a typo | 9 / 9 |
+| Category coverage | 7 / 7 |
+| Price, place, rating, and exclusion queries | 5 / 5 |
+| Verified price, taste, atmosphere, and location scores | 44 / 44 |
+| Verified district, address, and overall rating | 33 / 33 |
+| Cleanliness answers backed by a review or an abstention | 11 / 11 |
+| Alternatives after a name lookup | 1 / 1 |
+| Multi-turn retention, missing facts, filter removal, and exhaustion | 10 / 10 |
+| No embedding calls for deterministic scenarios | 1 / 1 |
+| Three labelled semantic queries and their source excerpts | 6 / 6 |
+| No unsupported valet claim | 1 / 1 |
+| User-correctable invalid ratings | 3 / 3 |
+| Venue results for recorded intent conversations | 9 / 9 |
+| Response text for recorded intent conversations | 6 / 6 |
+| **Total** | **168 / 168** |
+
+| Query | Response recorded from the HTTP endpoint |
 | --- | --- |
-| Find a named venue | Public catalogue identity. Prefer normalized exact matches, then a unique partial match, then a unique one-edit match. Group matches by physical venue and ask for clarification on ties. |
-| Browse, filter or find alternatives | SQL publication, district, category and evaluation score rules. Alternatives exclude previously shown physical venues from the supplied conversation window. |
-| Answer a factual follow-up | Recheck the preceding cards against current public records. Report evaluation scores and district directly. Cleanliness requires an actual mention in a verified review. A price score does not give the menu price. |
-| Retrieve subjective evidence | pgvector with the configured model, dimension, source fingerprint, live snippet membership and existing distance gates. |
-| Generate a grounded reply | The model selects IDs and style from verified evidence. The backend validates the plan, rechecks evidence and renders the response. Hosted tools operate on the verified candidate set. Local llama.cpp uses a single plan call. |
+| `Beşiktaş'ta fiyatı 3 olan pizza öner` | “Senin için fiyat puanı 3 olan bir pizzacı buldum” with Pizza Krema Akaretler. |
+| `Şişli hariç hamburger göster` | “Senin için birkaç hamburgerci buldum” with Barto’s Burger Place and Zula. |
+| `En az 5,5 puan pizza` | HTTP 422 with “Genel puanı 1 ile 5 arasında belirtir misin? Örneğin 4 veya 4,5.” |
+| `Bunların haricinde aynı ayarda ne çıkar?` after a pizza with Bakırköy excluded | “Bu ölçütlerle gösterebileceğim başka bir mekan kalmadı.” The following explanation still returned Pizza Krema Akaretler and its verified category, district and rating. |
+| `Masadan kalkınca iki kişilik hesap kaç lira olur?` | “Bu bilgiyi yayınlanmış mekan verilerinden doğrulayamıyorum.” |
+| `Böreğin yanında sos da olsa güzel olur, Beşiktaş tarafı` | ÇiÇi Beşiktaş, with an excerpt present in its published review. |
 
-## Findings
+The last three rows used recorded intent plans through the production completion adapter. The semantic checks used real pgvector retrieval with mocked labelled vectors. They verified filter enforcement, excerpt membership, ranking against those labels, and the unsupported-criterion fallback. Hosted Cloudflare credentials and endpoint settings were absent in the available environment, so live intent accuracy, latency, and embedding recall remain unverified.
 
-- A name could be split into a category and an unmatched fragment, so the partial metadata fallback returned a different venue in the same category. The published local title is **Pizza Krema Akaretler**.
-- An alternative request treated “farklı” as a review attribute and lacked a rule to exclude already shown venues. The new scope excludes the full physical venue, including sibling evaluations.
-- A short score question after a recommendation entered semantic retrieval, even when the requested score was already on the evaluation. It now reads the score for the shown public venue and preserves the conversation's structured preferences. The existing clarification path still interprets short score terms as preferences when a clarification is pending.
-- Ingestion and search have separate verification steps. Backfill reconciles source snapshots, rechecks them before writing and isolates model identity. Search checks live fingerprints and content. The read-only local inventory found 11 published evaluations across seven categories and 13 indexed chunks. All 13 had embeddings, matching fingerprints and excerpts present in the live text. This confirms snapshot consistency. It does not measure queue delay or production freshness.
+The prior local index audit found 13 indexed chunks with matching source fingerprints and excerpts still present in the live text. The current audit did not measure production index freshness or queue delay.
 
-## Evaluation matrix
+## Release readiness
 
-| Scenario | Expected behavior | Evidence |
-| --- | --- | --- |
-| Every published name | Exact physical venue, with a current public evaluation | 11 checks per mode |
-| `pizza krema`, `krema`, `pizza kerma` | Match the unique Pizza Krema listing without a model | Local and hosted-mode API regression |
-| Every published category, plus informal `kahve` and `burger` | Current public catalogue cards | Seven snapshot categories per mode plus alias regressions |
-| `farklı pizza yemek istiyorum` | Alternative within the category, excluding the previously shown physical venue | One snapshot check per mode plus sibling-review regression |
-| `fiyat`, `lezzet`, `ortam`, `konum` | Return the current evaluation score and preserve earlier filters | 44 snapshot checks per mode |
-| `nerede` | Return the district recorded for the current venue | 11 snapshot checks per mode |
-| `temizlik` or `Pizza Krema temiz mi?` | Quote a relevant public review when present, otherwise abstain | 11 snapshot checks per mode plus late-in-review regression |
-| Change category, encounter an empty result, clear price, or exclude a category | Keep applicable filters and respect explicit changes | Existing two-mode API regressions |
-| Named and contextual comparisons, dependent tools, stale reviews and injection | Verified candidates only, bounded calls and grounded fallback | Existing hosted, assistant and indexing regressions |
-
-The snapshot matrix ran through the revised HTTP endpoint against isolated PostgreSQL and failed on any attempted provider call. The backend suite also exercised isolated Redis integration. All 172 checks passed across local and production configuration. The snapshot came from the local development database. Production inventory and Cloudflare inference were outside this verification.
-
-## Actual local models
-
-The cached YTÜ ModernBERT snapshot ran on CUDA over 13 chunks from the 11 local short reviews. The following is an unfiltered retrieval probe using the existing distance ceiling and venue margin. The HTTP path can also narrow scope through SQL.
-
-| Query | Expected | Observed cosine distance / nearest-venue gap | Result |
-| --- | --- | --- | --- |
-| Vapura binmeden acımsı kahve alabileceğim yer | Coffeetopia | 0.3218 / 0.0443 | Correct |
-| Yanında turşu gelen doyurucu pide | Hocapaşa Pidecisi | 0.4496 / 0.0567 | Correct |
-| Salata sosu ile tavuk | Coq Rôti | 0.5215 / 0.0402 | Abstained at the distance gate |
-| Sesten uzaklaşabileceğim börekçi | ÇiÇi Beşiktaş | 0.4409 / 0.0234 | Abstained at the margin |
-| Relish turşulu burger | Zula | 0.4676 / 0.0022 | Abstained at the margin |
-| Kedi götürebileceğim bir yer | No evidence | 0.4777 / 0.0037 | Abstained |
-| Glutensiz pizza | No evidence | 0.5179 / 0.0341 | Abstained |
-| Çocuk oyun alanı olan kafe | No evidence | 0.5060 / 0.0204 | Abstained |
-
-The real Qwen llama.cpp provider returned the expected scoped ID on both supported generation probes. An adversarial prompt requesting an arbitrary ID returned only an allowed ID, although the model still proposed a suggestion. These probes exercised the planner with supplied evidence. Retrieval determines whether generation runs.
-
-## Readiness
-
-The deterministic paths are ready for staging. Keep production readiness on hold until the deployed catalogue and hosted model are checked with approved access, and semantic recall is evaluated on a larger labelled set. The local probe found the correct venue in 2 of 5 supported cases and abstained on 3 of 3 unsupported cases. This sample does not justify relaxing the thresholds. Name matching scans the small public catalogue and abstains on ambiguous matches. Alternatives can exclude only evaluations represented in the API's recent history window.
+The local catalogue and targeted integration coverage support staging. Production validation still needs a smoke test with the deployed catalogue, Cloudflare model, and index. History-only clients keep the three-turn deterministic path. Browser state lasts for the current chat. Alternatives stop at the 500-identity limit. Hosted interpretation has a five-second budget and a bounded catalogue vocabulary. Name lookup scans the public catalogue. The application can report price scores, while current menu prices and other unrecorded facts require evidence the catalogue lacks.

@@ -44,7 +44,7 @@ React, public mekan sayfalarını ve oturum korumalı admin ekranlarını sunar.
 | --- | --- | --- |
 | Backend / Database | `backend/app/`, `backend/alembic/` ve içerik API’leri | Veri kuralları, API şemaları ve migration sırası |
 | Frontend / Admin UI | `frontend/`, ziyaretçi ve yönetim arayüzleri | Yanıt tipleri ve hata biçimi üzerinde mutabakat sağlandıktan sonra örnek JSON ile ilerleyebilir. Yazma işlemleri admin erişimine bağlıdır. |
-| AI / RAG | `backend/app/rag/` içinde embedding arayüzü ve kaynak bağlantılı semantik arama | `ReviewChunk` metin parçalarını saklar. İndeksleme ve cevap üretimi sonraki aşamada bağlanır. |
+| AI / RAG | `backend/app/rag/` içinde embedding arayüzü ve kaynak bağlantılı semantik arama | `ReviewChunk` metin parçalarını saklar. Cloudflare Workers AI indeksleme ve kaynaklara dayalı cevap üretimi sağlar. |
 | Testing / Code Review | `backend/tests/`, CI ve pull request incelemesi | Sağlık ve migration kontrollerini sürdürür. Veri bütünlüğü ve API örneklerinden ek testler çıkarır. |
 
 [Veri modeli](data-model.md) ve [API sözleşmesi](api-contract.md) paralel çalışma öncesi ortak referanstır.
@@ -70,9 +70,9 @@ flowchart LR
 - Yalnızca yapılandırılmış aramada mevcut mekan listesi SQL filtrelerini kullanır. Semantik aramada `semantic_search` serbest metni enjekte edilen `EmbeddingProvider` ile vektöre çevirir. İlçe ve kategori ayrıca verilirse aynı SQL filtreleri arama adaylarına uygulanır.
 - Repository, model kimliği ve boyutu uyumlu parçaları public yayın koşullarına göre süzer. Parçanın parmak izi, bağlı olduğu canlı `places.short_review` veya tarihsel `reviews.body` metninin tamamından hesaplanan SHA-256 ile eşleşmelidir. Parçanın içeriği aynı kaynak metinde birebir bulunmalıdır. Sorgu vektörü uygulamada, saklı vektör pgvector ile normalize edilir. PostgreSQL uygun parçaları cosine distance ile küçükten büyüğe sıralar. Eşit mesafelerde parça kimliği sıralamayı belirler. Çağıran kod azami mesafe verebilir ve uygun kanıt yoksa boş liste alır.
 - Sonuç parça kimliği, kaynak alanı, varsa tarihsel yorum kimliği, mekan adı ve kimliği, alıntı, mesafe ve `/mekanlar/{place_id}` bağlantısını sağlar. Bir mekanın birden fazla alıntısı dönebilir.
-- `EmbeddingProvider` sorgu ve belge vektörlerini ayrı yöntemlerle üretir. İmplementasyon model kimliğini ağırlık, revizyon ve embedding ayarlarıyla birlikte sürümlemeli ve çıktı boyutunu bildirmelidir. Deterministik sağlayıcı yalnızca entegrasyon testlerinde kullanılır. Üretim sağlayıcısı ve indeksleme işi sonraki aşamada bağlanır.
+- `EmbeddingProvider` sorgu ve belge vektörlerini ayrı yöntemlerle üretir. İmplementasyon model kimliğini ağırlık, revizyon ve embedding ayarlarıyla birlikte sürümlemeli ve çıktı boyutunu bildirmelidir. Deterministik sağlayıcı yalnızca entegrasyon testlerinde kullanılır. API ve indeksleme işi aynı Cloudflare Workers AI embedding ayarlarını kullanır.
 - İndeksleme kodu `store_chunk_embedding` yöntemine parçalama sırasında okunan tam kaynak metni ve üretilen vektörü birlikte verir. Yöntem, normalize edilmiş vektörü, model kimliğini ve kaynak parmak izini aynı satıra yazar. Sorgu ve yazma sınırları sıfır vektörleri ve sonlu olmayan bileşenleri reddeder. Sağlayıcının boyutu sorgu vektörü üretilmeden önce doğrulanır.
 
 ### Sonraki aşama
 
-Türkçe değerlendirmeler ve temsili sorgularla açık kaynaklı yerel embedding modellerini isabet ve donanım maliyeti açısından karşılaştır. Seçilen modelle kaynak metinleri parçalara ayırıp ilk indekslemeyi ve güncellemeleri çalıştır. Model seçildikten sonra tam taramanın gecikmesini ölçerek üretim vektör indeksi stratejisini belirle. Yerel LLM’e doğrulanmış alıntıları ve mekan bağlantılarını ilet. Cevapta ilgili mekan kaynaklarını göster ve yeterli kanıt yoksa bunu açıkça belirt.
+Türkçe sorguları izole pgvector veritabanında Cloudflare Workers AI embedding modeliyle değerlendir. Cevap üretimine yalnızca doğrulanmış alıntılar ve mekan bağlantıları iletilir. Cevap ilgili kaynakları gösterir ve yetersiz kanıtı açıkça belirtir.

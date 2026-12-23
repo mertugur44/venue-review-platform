@@ -3,8 +3,8 @@ import re
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.assistant.preferences import TURKISH_SPELLING
-from app.categories import category_key
+from app.assistant.preferences import PREFERENCE_CONFIRMATION, TURKISH_SPELLING
+from app.categories import TURKISH_LOWER, category_key
 from app.models import Place
 from app.place_queries import physical_venue_key, public_fields
 from app.venue_scores import ScoreDimension
@@ -20,20 +20,56 @@ ATTRIBUTE_WORDS: dict[str, ScoreDimension | str] = {
     "konum": "location_score", "konumu": "location_score", "nerede": "district",
     "ortam": "atmosphere_score", "ortami": "atmosphere_score", "ambiyans": "atmosphere_score",
     "temizlik": "cleanliness", "temiz mi": "cleanliness",
+    "adres": "address", "adresi": "address", "adresi ne": "address",
+    "puani": "rating", "genel puani": "rating", "tadimetre puani": "rating",
 }
 ATTRIBUTE_SUFFIX = re.compile(
-    r"(?:(.+?) )?(" + "|".join(sorted(ATTRIBUTE_WORDS, key=len, reverse=True)) + r")(?: nasil| ne durumda)?"
+    r"(?:^| )(?P<term>" + "|".join(sorted(ATTRIBUTE_WORDS, key=len, reverse=True))
+    + r")(?: d[ae])?(?: (?P<question>nasil|ne durumda|ne kadar|kac|nedir|"
+    r"(?:uygun|makul|iyi|guzel|yuksek|dusuk|pahali|ucuz|basarili) m[ui]))?$"
+)
+ATTRIBUTE_CONNECTIVE = re.compile(r"^(?:(?:peki|ya|bir de|ayrica) )+")
+ATTRIBUTE_REFERENCE = re.compile(
+    r"(?:bu|su|o)(?:nun|nlar|nlarin)?|(?:bur|sur|or)(?:asi|anin)|"
+    r"(?:bu|su|o) (?:(?:iki|uc) )?(?:mek[aâ]n|yer)(?:in|i|l[ae]r(?:in|i)?)?"
 )
 LOOKUP_PREFIX = re.compile(r"^(?:mekan|yer) +")
 LOOKUP_SUFFIX = re.compile(r" (?:hakkinda bilgi(?: ver)?|neresi|goster)$")
-ALTERNATIVE_PREFIX = re.compile(r"^(?:başka|baska|farklı|farkli|alternatif)(?:\s+bir\b)?(?:[\s,]+|$)", re.IGNORECASE)
+ALTERNATIVE_PREFIX = re.compile(
+    r"^(?:(?:peki|ya|bir de|ayrıca|ayrica)[\s,]+)*(?:başka|baska|farklı|farkli|alternatif|daha fazla)"
+    r"(?:\s+bir\b)?(?:[\s,]+|$)", re.IGNORECASE,
+)
 
 
-def catalogue_question(message: str) -> tuple[str, str | None]:
-    key = name_key(re.sub(r"['’](?:n?[ıiuü]n|[ıiuü])\b", "", message, flags=re.IGNORECASE))
-    if match := ATTRIBUTE_SUFFIX.fullmatch(key):
-        return match[1] or "", ATTRIBUTE_WORDS[match[2]]
-    return LOOKUP_SUFFIX.sub("", LOOKUP_PREFIX.sub("", key)), None
+def _question_key(message: str) -> str:
+    return name_key(re.sub(r"['’](?:n?[ıiuü]n|[ıiuü])\b", "", message, flags=re.IGNORECASE))
+
+
+def attribute_question(
+    db: Session, message: str, reference_ids: list[int],
+) -> tuple[list[int], str] | None:
+    key = _question_key(message)
+    text = ATTRIBUTE_CONNECTIVE.sub("", key)
+    match = ATTRIBUTE_SUFFIX.search(text)
+    if not match:
+        return None
+    subject = text[:match.start()]
+    term, question = match.groups()
+    explicit = question or term in {"nerede", "temiz mi", "adresi ne"} or message.endswith("?")
+    if not subject or ATTRIBUTE_REFERENCE.fullmatch(subject):
+        if subject or explicit or reference_ids:
+            return reference_ids, ATTRIBUTE_WORDS[term]
+        return None
+    if PREFERENCE_CONFIRMATION.fullmatch(message.translate(TURKISH_LOWER).lower().rstrip(" .?!").translate(TURKISH_SPELLING)):
+        return None
+    ids = find_public_venue(db, subject)
+    if explicit or ids is not None:
+        return ids or [], ATTRIBUTE_WORDS[term]
+    return None
+
+
+def catalogue_name(message: str) -> str:
+    return LOOKUP_SUFFIX.sub("", LOOKUP_PREFIX.sub("", _question_key(message)))
 
 
 def _one_typo(left: str, right: str) -> bool:
@@ -53,34 +89,34 @@ def _one_typo(left: str, right: str) -> bool:
 
 
 def find_public_venue(db: Session, name: str) -> list[int] | None:
-    """Use a public physical identity only when the best matching tier is unambiguous."""
+    match = match_public_venue(db, name)
+    return match[1] if match else None
+
+
+def match_public_venue(db: Session, name: str) -> tuple[int, list[int]] | None:
+    """Return the best match tier and its evaluations, or an empty list on ambiguity."""
     terms = name.split()
-    if not terms or len(terms) > 7 or len(name) < 3:
+    if not terms:
         return None
+    allow_partial = len(terms) <= 7 and len(name) >= 3
     matches: dict[int, dict[int, list[int]]] = {}
     for evaluation_id, title, venue_key in db.execute(
         select(Place.id, Place.name, physical_venue_key).where(*public_fields),
     ):
         key = name_key(title)
-        words = key.split()
         if key == name:
             rank = 0
-        elif len(name) >= 4 and (name in words or key.startswith(name + " ")):
+        elif not allow_partial:
+            continue
+        elif f" {name} " in f" {key} ":
             rank = 1
-        elif len(terms) >= 2 and len(name) >= 8 and _one_typo(name, " ".join(words[:len(terms)])):
+        elif len(terms) >= 2 and len(name) >= 8 and _one_typo(name, " ".join(key.split()[:len(terms)])):
             rank = 2
         else:
             continue
         matches.setdefault(rank, {}).setdefault(venue_key, []).append(evaluation_id)
     if not matches:
         return None
-    best = matches[min(matches)]
-    return next(iter(best.values())) if len(best) == 1 else []
-
-
-def excluding_shown_venue_ids(db: Session, shown_ids: set[int], scoped_ids: list[int] | None) -> list[int]:
-    shown = select(physical_venue_key).where(*public_fields, Place.id.in_(shown_ids))
-    candidates = select(Place.id).where(*public_fields, physical_venue_key.not_in(shown))
-    if scoped_ids is not None:
-        candidates = candidates.where(Place.id.in_(scoped_ids))
-    return list(db.scalars(candidates))
+    rank = min(matches)
+    best = matches[rank]
+    return rank, next(iter(best.values())) if len(best) == 1 else []

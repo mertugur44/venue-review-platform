@@ -1,10 +1,7 @@
 import json
 from dataclasses import dataclass, field
-from http.client import HTTPConnection, HTTPSConnection
+from http.client import HTTPSConnection
 from urllib.parse import urlsplit
-
-
-LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -20,9 +17,9 @@ class JsonEndpoint:
         if (
             not address.hostname or address.username is not None or address.password is not None
             or any(char.isspace() or ord(char) < 32 or char in "?#\\" for char in base_url)
-            or (address.scheme != "https" and (address.scheme != "http" or address.hostname not in LOOPBACK_HOSTS))
+            or address.scheme != "https"
         ):
-            raise ValueError("Hosted provider base URL must be HTTPS (HTTP is allowed on loopback)")
+            raise ValueError("Hosted provider base URL must be HTTPS")
         if address.port is not None and address.port < 1:
             raise ValueError("Hosted provider URL requires a valid port")
         if not api_key or any(not 33 <= ord(char) <= 126 for char in api_key):
@@ -31,8 +28,7 @@ class JsonEndpoint:
 
     def post(self, resource: str, body: dict, *, max_bytes: int) -> dict:
         address = urlsplit(self.base_url)
-        connect = HTTPSConnection if address.scheme == "https" else HTTPConnection
-        connection = connect(address.hostname, address.port, timeout=self.timeout)
+        connection = HTTPSConnection(address.hostname, address.port, timeout=self.timeout)
         headers = {"Content-Type": "application/json"}
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"

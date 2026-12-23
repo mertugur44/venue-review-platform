@@ -7,7 +7,7 @@ from pydantic import Field
 from app.assistant.schemas import HistoryFilters, MAX_SOURCES, RequestModel, VenueId
 from app.categories import category_key
 from app.places import public_reviewer_label
-from app.rag.providers.llm.interface import NativeToolProvider, ToolCall
+from app.rag.providers.llm.interface import LLMProvider, ToolCall
 from app.rag.repository import PlaceEvidence
 
 
@@ -113,7 +113,7 @@ def _execute(
 
 
 def run_tools(
-    provider: NativeToolProvider, *, instructions: str, data: str, schema: dict,
+    provider: LLMProvider, *, instructions: str, data: str, schema: dict,
     evidence: Sequence[PlaceEvidence], deadline: float,
 ) -> str:
     candidates = {item.place_id: item for item in evidence}

@@ -2,7 +2,7 @@ from dataclasses import dataclass, replace
 from typing import Literal
 
 from app.rag.providers.http import JsonEndpoint
-from app.rag.providers.llm.completions import plan_content, request_completion, request_plan
+from app.rag.providers.llm.completions import plan_content, request_completion
 from app.rag.providers.llm.interface import ToolCall
 
 
@@ -25,12 +25,6 @@ class HostedLLMProvider:
             "reasoning_effort": self.reasoning_effort,
             "max_completion_tokens": self.max_completion_tokens,
         }
-
-    def complete(self, *, instructions: str, data: str, schema: dict) -> str:
-        return request_plan(
-            self.endpoint, self.model_id, instructions, data, self._format(schema),
-            token_options=self._token_options(),
-        )
 
     def tool_turn(
         self, messages: list[dict], *, tools: list[dict] | None, schema: dict, timeout: float,

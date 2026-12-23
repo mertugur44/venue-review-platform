@@ -25,7 +25,30 @@ interface AppliedFilter {
 
 type ChatStatus = 'success' | 'retrieval_only' | 'insufficient_evidence' | 'no_matching_venue'
 
+interface SearchState {
+  query: string
+  district: string | null
+  category: string | null
+  score_filters: Partial<Record<ScoreDimension, number>>
+  exact_scores: ScoreDimension[]
+  min_rating: number | null
+  excluded_categories: string[]
+  excluded_districts: string[]
+  confirmed_scores: boolean
+  awaiting_preference: boolean
+  venue_ids: number[]
+}
+
+interface ConversationState {
+  search?: SearchState | null
+  recommendation?: SearchState | null
+  reference_ids?: number[]
+  seen_venue_keys?: number[]
+  seen_limit_reached?: boolean
+}
+
 export interface AssistantReply {
+  conversation?: ConversationState | null
   status: ChatStatus
   answer: string
   applied_filters: AppliedFilter[]
@@ -40,7 +63,8 @@ export interface AssistantTurn {
 }
 
 export async function sendAssistantChat(message: string, turns: AssistantTurn[], signal: AbortSignal) {
-  const history = turns.slice(-3).map(({ message: user_message, reply }) => ({
+  const conversation = turns.at(-1)?.reply.conversation
+  const history = conversation ? [] : turns.slice(-3).map(({ message: user_message, reply }) => ({
     user_message,
     filters: Object.fromEntries(reply.applied_filters.map(({ type, value }) => [type, value])),
     ...(reply.score_filters ? { score_filters: reply.score_filters } : {}),
@@ -50,7 +74,7 @@ export async function sendAssistantChat(message: string, turns: AssistantTurn[],
   const reply = await requestJson<AssistantReply>('/api/v1/assistant/chat', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ message, history }),
+    body: JSON.stringify({ message, history, conversation: conversation ?? {} }),
     signal,
   })
 

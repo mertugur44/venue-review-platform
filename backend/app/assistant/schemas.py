@@ -1,6 +1,9 @@
 from typing import Annotated, Literal
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
+from pydantic import (
+    AfterValidator, BaseModel, ConfigDict, Field, StringConstraints, field_validator,
+    model_serializer, model_validator,
+)
 from pydantic.json_schema import SkipJsonSchema
 
 from app.rag.repository import MAX_SNIPPET_LENGTH
@@ -20,6 +23,7 @@ MessageText = Annotated[
 DistrictText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
 CategoryText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
 VenueId = Annotated[int, Field(ge=1, le=2_147_483_647)]
+VenueKey = Annotated[int, Field(ge=-2_147_483_647, le=2_147_483_647)]
 FilterType = Literal["district", "category"]
 
 
@@ -34,6 +38,8 @@ ScoreMinimum = Annotated[
 ]
 ScoreFilters = dict[ScoreDimension, ScoreMinimum]
 MAX_SOURCES = 3
+MAX_SEEN_VENUES = 500
+MAX_SEARCH_TEXT = 1000
 MAX_ANSWER_LENGTH = 1200
 
 
@@ -70,9 +76,37 @@ class HistoryTurn(RequestModel):
         return values
 
 
+class ActiveSearch(RequestModel):
+    query: Annotated[str, StringConstraints(max_length=MAX_SEARCH_TEXT), AfterValidator(_message_without_nul)] = ""
+    district: DistrictText | None = None
+    category: CategoryText | None = None
+    score_filters: ScoreFilters = Field(default_factory=dict)
+    exact_scores: Annotated[list[ScoreDimension], Field(max_length=4)] = Field(default_factory=list)
+    min_rating: Annotated[float, Field(ge=1, le=5)] | None = None
+    excluded_categories: Annotated[list[CategoryText], Field(max_length=32)] = Field(default_factory=list)
+    excluded_districts: Annotated[list[DistrictText], Field(max_length=32)] = Field(default_factory=list)
+    confirmed_scores: bool = False
+    awaiting_preference: bool = False
+    venue_ids: list[VenueId] = Field(default_factory=list, max_length=MAX_SOURCES)
+
+
+class ConversationState(RequestModel):
+    search: ActiveSearch | None = None
+    recommendation: ActiveSearch | None = None
+    reference_ids: list[VenueId] = Field(default_factory=list, max_length=MAX_SOURCES)
+    seen_venue_keys: list[VenueKey] = Field(default_factory=list, max_length=MAX_SEEN_VENUES)
+    seen_limit_reached: bool = False
+
+    @property
+    def last_recommendation(self) -> ActiveSearch | None:
+        candidate = self.recommendation or self.search
+        return candidate if candidate and candidate.venue_ids else None
+
+
 class ChatRequest(RequestModel):
     message: MessageText
     history: list[HistoryTurn] = Field(default_factory=list, max_length=3)
+    conversation: ConversationState | None = None
 
 
 class AppliedFilter(BaseModel):
@@ -100,10 +134,18 @@ class SourceCard(BaseModel):
 
 
 class Result(BaseModel):
+    conversation: ConversationState | None = None
     score_filters: ScoreFilters | None = None
     exact_scores: list[ScoreDimension] | None = None
     answer: Annotated[str, Field(min_length=1, max_length=MAX_ANSWER_LENGTH)]
     applied_filters: list[AppliedFilter] = Field(max_length=2)
+
+    @model_serializer(mode="wrap")
+    def serialize(self, handler):
+        result = handler(self)
+        if self.conversation is None:
+            result.pop("conversation", None)
+        return result
 
 
 class Retrieved(Result):
