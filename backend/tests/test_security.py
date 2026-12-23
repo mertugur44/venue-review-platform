@@ -7,11 +7,10 @@ CHAT = "/api/v1/assistant/chat"
 
 
 def test_production_hardening_hides_docs_and_sets_headers(request_api, monkeypatch):
-    monkeypatch.delenv("APP_ENV", raising=False)
-    monkeypatch.setenv("RAG_MODE", "local")
+    monkeypatch.setenv("APP_ENV", "development")
     assert request_api("GET", "/openapi.json").status_code == 200
 
-    monkeypatch.setenv("RAG_MODE", "production")
+    monkeypatch.setenv("APP_ENV", "production")
     for path in ("/docs", "/docs/oauth2-redirect", "/redoc", "/openapi.json"):
         assert request_api("GET", path).status_code == 404
 
@@ -26,8 +25,7 @@ def test_production_hardening_hides_docs_and_sets_headers(request_api, monkeypat
 
 
 def test_production_assistant_rate_limit_returns_429(request_api, monkeypatch):
-    monkeypatch.delenv("APP_ENV", raising=False)
-    monkeypatch.setenv("RAG_MODE", "production")
+    monkeypatch.setenv("APP_ENV", "production")
     monkeypatch.setenv("RAG_ASSISTANT_RATE_LIMIT_REQUESTS", "1")
     monkeypatch.setenv("RAG_ASSISTANT_RATE_LIMIT_WINDOW_SECONDS", "60")
     monkeypatch.setenv("RAG_ASSISTANT_GLOBAL_RATE_LIMIT_REQUESTS", "100")

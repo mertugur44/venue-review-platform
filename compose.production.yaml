@@ -13,7 +13,6 @@ x-production-database: &production_database
   PGSSLMODE: ${PGSSLMODE:-require}
 
 x-hosted-embedding: &hosted_embedding
-  RAG_MODE: production
   RAG_HOSTED_EMBEDDING_BASE_URL: ${RAG_HOSTED_EMBEDDING_BASE_URL:?Set the hosted embedding base URL}
   RAG_HOSTED_EMBEDDING_API_KEY: ${RAG_HOSTED_EMBEDDING_API_KEY:?Set the hosted embedding API key}
   RAG_HOSTED_EMBEDDING_MODEL: ${RAG_HOSTED_EMBEDDING_MODEL:?Set the hosted embedding model}
@@ -25,15 +24,20 @@ x-hosted-embedding: &hosted_embedding
   RAG_HOSTED_EMBEDDING_TIMEOUT_SECONDS: ${RAG_HOSTED_EMBEDDING_TIMEOUT_SECONDS:-10}
 
 services:
+  db:
+    profiles: [development-db]
+
   migrate:
     <<: *production_image
     environment: *production_database
+    depends_on: !reset {}
     volumes: !reset []
 
   backend:
     <<: *production_image
     environment:
       <<: [*production_database, *hosted_embedding]
+      APP_ENV: production
       ADMIN_COOKIE_SECURE: "true"
       PHOTO_STORAGE_BACKEND: supabase
       SUPABASE_URL: ${SUPABASE_URL:?Set the Supabase project URL}
@@ -48,13 +52,10 @@ services:
       RAG_HOSTED_LLM_MAX_COMPLETION_TOKENS: ${RAG_HOSTED_LLM_MAX_COMPLETION_TOKENS:-256}
       RAG_HOSTED_LLM_TIMEOUT_SECONDS: ${RAG_HOSTED_LLM_TIMEOUT_SECONDS:-8}
     volumes: !reset []
-    networks: !override [default]
 
   indexer:
+    profiles: !reset []
     <<: *production_image
     environment:
       <<: [*production_database, *hosted_embedding]
     volumes: !reset []
-
-  llm:
-    profiles: [local-llm]

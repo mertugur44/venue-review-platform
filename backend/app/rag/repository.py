@@ -90,11 +90,17 @@ def _fingerprint_sql(source):
     return func.sha256(func.convert_to(source, literal_column("'UTF8'")))
 
 
-def _live_sources(*, district: str | None, category: str | None, place_ids: Sequence[int] | None,
-                  min_rating: Decimal | None = None, score_filters: Mapping[ScoreDimension, float] | None = None,
-                  exact_scores: frozenset[ScoreDimension] = frozenset()):
+def _live_sources(
+    *, district: str | None, category: str | None, place_ids: Sequence[int] | None,
+    min_rating: Decimal | None = None, score_filters: Mapping[ScoreDimension, float] | None = None,
+    exact_scores: frozenset[ScoreDimension] = frozenset(),
+    excluded_categories: Sequence[str] = (), excluded_districts: Sequence[str] = (),
+    excluded_venue_keys: Sequence[int] = (),
+):
     filters = (*public_fields, *place_filter_conditions(
-        district=district, category=category, place_ids=place_ids, min_rating=min_rating, score_filters=score_filters, exact_scores=exact_scores,
+        district=district, category=category, place_ids=place_ids, min_rating=min_rating,
+        score_filters=score_filters, exact_scores=exact_scores, excluded_categories=excluded_categories,
+        excluded_districts=excluded_districts, excluded_venue_keys=excluded_venue_keys,
     ))
     current = select(
         *_place_evidence_columns(), literal("short_review").label("source_field"),
@@ -116,20 +122,27 @@ def live_place_sources(
     place_ids: Sequence[int] | None, limit: int, max_content_length: int, min_rating: Decimal | None = None,
     score_filters: Mapping[ScoreDimension, float] | None = None,
     exact_scores: frozenset[ScoreDimension] = frozenset(),
+    excluded_categories: Sequence[str] = (), excluded_districts: Sequence[str] = (),
+    excluded_venue_keys: Sequence[int] = (),
     allow_review_prefix: bool = False,
     distinct_venues: bool = True,
+    content_pattern: str | None = None,
 ) -> list[PlaceEvidence]:
     """Read current excerpts without relying on the vector index."""
-    sources = _live_sources(district=district, category=category, place_ids=place_ids, min_rating=min_rating,
-                            score_filters=score_filters, exact_scores=exact_scores)
+    sources = _live_sources(
+        district=district, category=category, place_ids=place_ids, min_rating=min_rating,
+        score_filters=score_filters, exact_scores=exact_scores, excluded_categories=excluded_categories,
+        excluded_districts=excluded_districts, excluded_venue_keys=excluded_venue_keys,
+    )
     content = sources.c.content
     if allow_review_prefix:
         content = func.left(content, max_content_length).label("content")
     key = sources.c.venue_key if distinct_venues else sources.c.place_id
+    pattern_filters = [] if content_pattern is None else [content.op("~*")(content_pattern)]
     candidates = (
         select(*(content if column.key == "content" else column for column in sources.c))
         .distinct(key)
-        .where(content.op("~")("[^[:space:]]"), func.char_length(content) <= max_content_length)
+        .where(content.op("~")("[^[:space:]]"), func.char_length(content) <= max_content_length, *pattern_filters)
         .order_by(key, sources.c.place_id, sources.c.review_id.desc().nulls_last())
         .subquery()
     )
@@ -142,10 +155,15 @@ def revalidate_place_sources(
     min_rating: Decimal | None = None,
     score_filters: Mapping[ScoreDimension, float] | None = None,
     exact_scores: frozenset[ScoreDimension] = frozenset(),
+    excluded_categories: Sequence[str] = (), excluded_districts: Sequence[str] = (),
+    excluded_venue_keys: Sequence[int] = (),
 ) -> list[PlaceEvidence]:
     """Refresh metadata and discard sources that changed while the model was running."""
-    sources = _live_sources(district=district, category=category, place_ids=[item.place_id for item in evidence],
-                            min_rating=min_rating, score_filters=score_filters, exact_scores=exact_scores)
+    sources = _live_sources(
+        district=district, category=category, place_ids=[item.place_id for item in evidence], min_rating=min_rating,
+        score_filters=score_filters, exact_scores=exact_scores, excluded_categories=excluded_categories,
+        excluded_districts=excluded_districts, excluded_venue_keys=excluded_venue_keys,
+    )
     statement = select(sources).where(or_(*(
         and_(
             sources.c.place_id == item.place_id,
@@ -170,6 +188,8 @@ def metadata_place_sources(
     db: Session, *, district: str | None, category: str | None, place_ids: Sequence[int] | None,
     min_rating: Decimal | None, limit: int, score_filters: Mapping[ScoreDimension, float] | None = None,
     exact_scores: frozenset[ScoreDimension] = frozenset(),
+    excluded_categories: Sequence[str] = (), excluded_districts: Sequence[str] = (),
+    excluded_venue_keys: Sequence[int] = (),
     group_by_category: bool = False,
     include_scores: Sequence[ScoreDimension] = (),
 ) -> list[PlaceEvidence]:
@@ -180,7 +200,9 @@ def metadata_place_sources(
         order.insert(0, sum(score_columns).desc())
     candidates = select(*_place_evidence_columns(), *(getattr(Place, dimension) for dimension in selected_scores)).where(
         *public_fields, *place_filter_conditions(
-            district=district, category=category, place_ids=place_ids, min_rating=min_rating, score_filters=score_filters, exact_scores=exact_scores,
+            district=district, category=category, place_ids=place_ids, min_rating=min_rating,
+            score_filters=score_filters, exact_scores=exact_scores, excluded_categories=excluded_categories,
+            excluded_districts=excluded_districts, excluded_venue_keys=excluded_venue_keys,
         ),
     )
     ranked = candidates.add_columns(
@@ -250,6 +272,8 @@ def search_chunks(
     min_rating: Decimal | None = None,
     score_filters: Mapping[ScoreDimension, float] | None = None,
     exact_scores: frozenset[ScoreDimension] = frozenset(),
+    excluded_categories: Sequence[str] = (), excluded_districts: Sequence[str] = (),
+    excluded_venue_keys: Sequence[int] = (),
 ) -> list[SemanticHit]:
     if not model_id.strip():
         raise ValueError("Embedding model ID is required")
@@ -301,8 +325,11 @@ def search_chunks(
         .join(Place, Place.id == func.coalesce(ReviewChunk.place_id, Visit.place_id))
         .where(
             *public_fields,
-            *place_filter_conditions(district=district, category=category, place_ids=place_ids,
-                                     min_rating=min_rating, score_filters=score_filters, exact_scores=exact_scores),
+            *place_filter_conditions(
+                district=district, category=category, place_ids=place_ids, min_rating=min_rating,
+                score_filters=score_filters, exact_scores=exact_scores, excluded_categories=excluded_categories,
+                excluded_districts=excluded_districts, excluded_venue_keys=excluded_venue_keys,
+            ),
             same_model,
             *content_filters,
             ReviewChunk.source_fingerprint == live_fingerprint,

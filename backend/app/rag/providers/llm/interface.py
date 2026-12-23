@@ -1,14 +1,8 @@
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Annotated, Literal, Protocol, runtime_checkable
+from typing import Annotated, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, StringConstraints, field_validator
-
-
-class LLMProvider(Protocol):
-    model_id: str
-
-    def complete(self, *, instructions: str, data: str, schema: dict) -> str: ...
 
 
 class ToolFunction(BaseModel):
@@ -33,8 +27,9 @@ class ToolCall(BaseModel):
         return value
 
 
-@runtime_checkable
-class NativeToolProvider(Protocol):
+class LLMProvider(Protocol):
+    model_id: str
+
     def tool_turn(
         self, messages: list[dict], *, tools: list[dict] | None, schema: dict, timeout: float,
     ) -> ToolCall | str: ...

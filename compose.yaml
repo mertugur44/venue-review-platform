@@ -2,29 +2,23 @@ x-backend-image: &backend_image
   image: ${COMPOSE_PROJECT_NAME:-mekan-degerlendirme-platformu}-backend
   build:
     context: ./backend
-    target: local
+    target: development
 
 x-local-postgres: &local_postgres
   POSTGRES_DB: ${LOCAL_POSTGRES_DB:-places}
   POSTGRES_USER: ${LOCAL_POSTGRES_USER:-places}
   POSTGRES_PASSWORD: ${LOCAL_POSTGRES_PASSWORD:-local-dev-password}
 
-x-embedding-environment: &embedding_environment
-  RAG_MODE: local
-  HF_HUB_CACHE: /model-cache
-  HF_HUB_OFFLINE: "1"
-  RAG_EMBEDDING_MODEL: ${RAG_EMBEDDING_MODEL:-ytu-ce-cosmos/modernbert-tr-embed}
-  RAG_EMBEDDING_REVISION: ${RAG_EMBEDDING_REVISION:-}
-  RAG_EMBEDDING_QUERY_PROMPT:
-  RAG_EMBEDDING_DOCUMENT_PROMPT:
-
-x-embedding-cache: &embedding_cache
-  type: bind
-  source: ${RAG_EMBEDDING_CACHE_PATH:-./models/huggingface}
-  target: /model-cache
-  read_only: true
-  bind:
-    create_host_path: false
+x-hosted-embedding: &hosted_embedding
+  RAG_HOSTED_EMBEDDING_BASE_URL: ${RAG_HOSTED_EMBEDDING_BASE_URL:-}
+  RAG_HOSTED_EMBEDDING_API_KEY: ${RAG_HOSTED_EMBEDDING_API_KEY:-}
+  RAG_HOSTED_EMBEDDING_MODEL: ${RAG_HOSTED_EMBEDDING_MODEL:-}
+  RAG_HOSTED_EMBEDDING_DIMENSIONS: ${RAG_HOSTED_EMBEDDING_DIMENSIONS:-}
+  RAG_HOSTED_EMBEDDING_REVISION: ${RAG_HOSTED_EMBEDDING_REVISION:-}
+  RAG_HOSTED_EMBEDDING_QUERY_PREFIX: ${RAG_HOSTED_EMBEDDING_QUERY_PREFIX:-}
+  RAG_HOSTED_EMBEDDING_DOCUMENT_PREFIX: ${RAG_HOSTED_EMBEDDING_DOCUMENT_PREFIX:-}
+  RAG_HOSTED_EMBEDDING_MAX_INPUT_BYTES: ${RAG_HOSTED_EMBEDDING_MAX_INPUT_BYTES:-8192}
+  RAG_HOSTED_EMBEDDING_TIMEOUT_SECONDS: ${RAG_HOSTED_EMBEDDING_TIMEOUT_SECONDS:-10}
 
 services:
   redis:
@@ -59,7 +53,8 @@ services:
   backend:
     <<: *backend_image
     environment:
-      <<: [*local_database_client, *embedding_environment]
+      <<: [*local_database_client, *hosted_embedding]
+      APP_ENV: development
       REDIS_URL: ${REDIS_URL:-}
       FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-127.0.0.1,::1}
       RAG_ASSISTANT_RATE_LIMIT_REQUESTS: ${RAG_ASSISTANT_RATE_LIMIT_REQUESTS:-}
@@ -72,17 +67,19 @@ services:
       ADMIN_COOKIE_SECURE: ${ADMIN_COOKIE_SECURE:-false}
       PHOTO_STORAGE_BACKEND: local
       PHOTO_STORAGE_DIR: /var/lib/venue/photos
-      RAG_LLM_URL: ${RAG_LLM_URL-http://llm:8080}
-      RAG_LLM_MODEL: ${RAG_LLM_MODEL:-venue-assistant}
-      RAG_LLM_TIMEOUT_SECONDS:
+      RAG_HOSTED_LLM_BASE_URL: ${RAG_HOSTED_LLM_BASE_URL:-}
+      RAG_HOSTED_LLM_API_KEY: ${RAG_HOSTED_LLM_API_KEY:-}
+      RAG_HOSTED_LLM_MODEL: ${RAG_HOSTED_LLM_MODEL:-}
+      RAG_HOSTED_LLM_RESPONSE_FORMAT: ${RAG_HOSTED_LLM_RESPONSE_FORMAT:-json_object}
+      RAG_HOSTED_LLM_REASONING_EFFORT: ${RAG_HOSTED_LLM_REASONING_EFFORT:-low}
+      RAG_HOSTED_LLM_MAX_COMPLETION_TOKENS: ${RAG_HOSTED_LLM_MAX_COMPLETION_TOKENS:-256}
+      RAG_HOSTED_LLM_TIMEOUT_SECONDS: ${RAG_HOSTED_LLM_TIMEOUT_SECONDS:-8}
     command: ["python", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
     volumes:
       - ./backend:/app
       - place_photos:/var/lib/venue/photos
-      - *embedding_cache
     ports:
       - "127.0.0.1:8000:8000"
-    networks: [default, local_models]
     healthcheck:
       test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health', timeout=2).close()"]
       interval: 30s
@@ -93,62 +90,17 @@ services:
         condition: service_completed_successfully
 
   indexer:
+    profiles: [hosted-indexing]
     <<: *backend_image
     environment:
-      <<: [*local_database_client, *embedding_environment]
+      <<: [*local_database_client, *hosted_embedding]
     command: ["python", "-m", "app.rag.index_cli", "--watch", "30"]
     volumes:
       - ./backend:/app:ro
-      - *embedding_cache
     restart: unless-stopped
     depends_on:
       migrate:
         condition: service_completed_successfully
-
-  llm:
-    image: ghcr.io/ggml-org/llama.cpp@sha256:7749304db2a3d77d469eaebd7c7d094a54e132ad3e060955531bca4cdcba0373
-    entrypoint:
-      - /bin/sh
-      - -ec
-      - |
-        if [ ! -f /models/assistant.gguf ] || [ ! -s /models/assistant.gguf ]; then
-          echo "RAG_LLM_MODEL_PATH must point to an existing, nonempty GGUF file on the host." >&2
-          exit 1
-        fi
-        exec /app/llama-server "$$@"
-      - llama-server
-    command:
-      - -m
-      - /models/assistant.gguf
-      - --host
-      - 0.0.0.0
-      - --port
-      - "8080"
-      - --alias
-      - ${RAG_LLM_MODEL:-venue-assistant}
-      - --parallel
-      - "1"
-      - --ctx-size
-      - "2048"
-      - --threads
-      - "4"
-      - --threads-batch
-      - "4"
-      - --metrics
-    volumes:
-      - type: bind
-        source: ${RAG_LLM_MODEL_PATH:-./models/assistant.gguf}
-        target: /models/assistant.gguf
-        read_only: true
-        bind:
-          create_host_path: false
-    networks: [local_models]
-    restart: unless-stopped
-    healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/health"]
-      interval: 30s
-      timeout: 3s
-      retries: 20
 
   frontend:
     build: ./frontend
@@ -161,10 +113,6 @@ services:
     depends_on:
       backend:
         condition: service_healthy
-
-networks:
-  local_models:
-    internal: true
 
 volumes:
   postgres_data:

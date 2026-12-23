@@ -1,6 +1,6 @@
 import json
 import logging
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from concurrent.futures import Future
 from threading import BoundedSemaphore, Thread
 from time import perf_counter
@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.assistant.schemas import MAX_ANSWER_LENGTH, MAX_SNIPPET_LENGTH, MAX_SOURCES, VenueId
 from app.assistant.tools import review_payload, run_tools
 from app.places import public_reviewer_label
-from app.rag.providers.llm.interface import GenerationSettings, NativeToolProvider
+from app.rag.providers.llm.interface import GenerationSettings
 from app.rag.repository import PlaceEvidence
 
 
@@ -36,46 +36,47 @@ class AnswerPlan(BaseModel):
     style: Literal["suggestion", "quote"]
 
 
-def generate_plan(
-    settings: GenerationSettings, question: str, evidence: Sequence[PlaceEvidence], *, comparison: bool = False,
-) -> AnswerPlan | None:
+def bounded_completion(complete: Callable[[], object], timeout: float) -> object | None:
     if not generation_slot.acquire(blocking=False):
         return None
-    allowed = {item.place_id for item in evidence}
+    future: Future[object] = Future()
 
-    def complete():
+    def run():
         try:
-            provider = settings.provider
-            if isinstance(provider, NativeToolProvider):
-                raw = run_tools(
-                    provider, instructions=INSTRUCTIONS, data=payload, schema=schema,
-                    evidence=evidence, deadline=start + settings.timeout,
-                )
-            else:
-                raw = provider.complete(instructions=INSTRUCTIONS, data=payload, schema=schema)
-            future.set_result(raw)
+            future.set_result(complete())
         except Exception as exc:
             future.set_exception(exc)
         finally:
             generation_slot.release()
 
-    start = perf_counter()
     try:
-        candidates = [
-            {"venue_id": item.place_id, **review_payload(item), **({"name": item.place_name} if comparison else {})}
-            for item in evidence
-        ]
-        payload = json.dumps({"question": question, "evidence": candidates}, ensure_ascii=False)
-        schema = AnswerPlan.model_json_schema()
-        schema["properties"]["venue_ids"]["items"] = {"type": "integer", "enum": sorted(allowed)}
-        future: Future[str] = Future()
-        Thread(target=complete, daemon=True).start()
-    except Exception as exc:
+        Thread(target=run, daemon=True).start()
+    except Exception:
         generation_slot.release()
-        logger.warning("Assistant generation could not start kind=%s", type(exc).__name__)
-        return None
+        raise
+    return future.result(timeout=timeout)
+
+
+def generate_plan(
+    settings: GenerationSettings, question: str, evidence: Sequence[PlaceEvidence], *, comparison: bool = False,
+) -> AnswerPlan | None:
+    start = perf_counter()
+    allowed = {item.place_id for item in evidence}
+    candidates = [
+        {"venue_id": item.place_id, **review_payload(item), **({"name": item.place_name} if comparison else {})}
+        for item in evidence
+    ]
+    payload = json.dumps({"question": question, "evidence": candidates}, ensure_ascii=False)
+    schema = AnswerPlan.model_json_schema()
+    schema["properties"]["venue_ids"]["items"] = {"type": "integer", "enum": sorted(allowed)}
     try:
-        raw = future.result(timeout=settings.timeout)
+        raw = bounded_completion(
+            lambda: run_tools(
+                settings.provider, instructions=INSTRUCTIONS, data=payload, schema=schema,
+                evidence=evidence, deadline=start + settings.timeout,
+            ),
+            settings.timeout,
+        )
         if not isinstance(raw, str) or len(raw) > MAX_PLAN_LENGTH:
             return None
         plan = AnswerPlan.model_validate_json(raw)

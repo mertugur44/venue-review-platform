@@ -8,24 +8,12 @@ V1 için **`POST /api/v1/assistant/chat`** yeterli. Bir çağrı bir kullanıcı
 
 ## 1. İstek
 
-İlk tur için `{"message":"Kadıköy’de sakin kahve içilecek bir yer arıyorum."}` yeterlidir. Bir önceki turda iki mekan gösterilmişse takip isteği şu biçimdedir. Kimlikler ve mekan adları bu belgedeki örneklere aittir.
-
-```json
-{
-  "message": "Bunlardan hangisi çalışmak için daha iyi?",
-  "history": [
-    {
-      "user_message": "Kadıköy’de sakin kahve içilecek bir yer arıyorum.",
-      "filters": {"district": "Kadıköy"},
-      "venue_ids": [12, 27]
-    }
-  ]
-}
-```
+Widget ilk turda `{"message":"Kadıköy’de sakin kahve içilecek bir yer arıyorum.","conversation":{}}` gönderir. Sonraki istekte son başarılı yanıttaki `conversation` nesnesini olduğu gibi gönderir. Eski istemciler `conversation` göndermeden son üç turu `history` ile iletebilir.
 
 | Alan | Sözleşme |
 | --- | --- |
 | `message` | Zorunlu metin. Çevresindeki boşluklar temizlendikten sonra 1–500 Unicode karakteri. |
+| `conversation` | İsteğe bağlı. İlk turda boş nesne, sonraki turlarda önceki yanıttaki nesne. Verildiğinde `history` kullanılmaz. |
 | `history` | Varsayılan `[]`. En eski tur önce, en yeni tur sonda. En fazla son **3 tamamlanmış tur**. Şu anki mesaj yalnızca `message` alanında yer alır. |
 | `history[].user_message` | Önceki tamamlanmış turun kullanıcı metni. Mesajla aynı sınır. |
 | `history[].filters` | Varsayılan `{}`. Önceki yanıttaki uygulanmış filtrelerin yalnızca anahtar ve değerleri. `district` en fazla 120, `category` en fazla 80 karakter. Değerler verilirse trim sonrası boş olamaz. |
@@ -33,26 +21,26 @@ V1 için **`POST /api/v1/assistant/chat`** yeterli. Bir çağrı bir kullanıcı
 | `history[].score_filters` | İsteğe bağlı. Önceki yanıttan alınan puan tercihleri. Anahtarlar `taste_score`, `price_score`, `atmosphere_score`, `location_score` ve değerler 1–5 aralığında 0,5 adımlı JSON sayılarıdır. |
 | `history[].venue_ids` | Varsayılan `[]`. Önceki yanıtta gösterilen en fazla 3 benzersiz mekan kimliği, kart sırasıyla. JSON tamsayısı, aralık 1–2.147.483.647. |
 
-Bir history kaydı bir kullanıcı mesajı ve önceki asistan yanıtının bağlam özetidir. Alanın kendisi rolü belirler. Asistanın serbest metni, alıntılar, adlar ve mekan puanları tekrar gönderilmez. `role`, `conversation_id`, `session_id`, `locale` ve istemci metadata alanlarına V1’de ihtiyaç yoktur. Ürün dili sabit Türkçedir. Bilinmeyen alanlar ve `score_filters` ve `exact_scores` dışındaki açık `null` değerler 422 ile reddedilir.
+Bir history kaydı bir kullanıcı mesajı ve önceki asistan yanıtının bağlam özetidir. Alanın kendisi rolü belirler. Asistanın serbest metni, alıntılar, adlar ve mekan puanları tekrar gönderilmez. `role`, `conversation_id`, `session_id`, `locale` ve istemci metadata alanlarına V1’de ihtiyaç yoktur. Ürün dili sabit Türkçedir. Bilinmeyen alanlar 422 ile reddedilir. Eski `history[].filters` ipuçları için boş değer yerine ilgili anahtar atlanır.
 
 ## 2. Çok turlu konuşma ve retrieval
 
-1. Frontend tüm görünür konuşmayı `sessionStorage` ile sekme oturumu sırasında tutabilir. Depolama kapalıysa aynı sayfadaki bellek yeterli. Mesaj gönderirken son üç HTTP 200 turunu alır. Her tur için gönderilen metni, dönen `applied_filters` değerlerini, varsa `score_filters` ve `exact_scores` alanlarını ve `sources[].venue_id` listesini çıkarır. Hata veya iptal edilen istek history turu oluşturmaz. Yeni sohbet başlatmak yerel konuşmayı temizler. [HTML oturum depolama standardı](https://html.spec.whatwg.org/multipage/webstorage.html#the-sessionstorage-getter)
-2. Backend önce yeni bir istek ile önceki isteğe bağlı devam sorusunu ayırır. Bu adım ve yapılandırılmış filtre çözümlemesi, LLM özeti olmadan da çalışabilmeli. V1’de Türkçe referans ifadeleri ve katalog değerleri için dar kapsamlı kurallar yeterli. Açıkça yeni bir konu olduğunda önceki filtreler taşınmaz. Devam sorusunda son turun filtreleri başlangıç ipucudur. Kullanıcının yeni açık değeri aynı türdeki eski filtreyi değiştirir. Kaldırılması açıkça istenen filtre kaldırılır. Backend değerleri güncel SQL alanlarına tekrar eşler. Belirsiz filtre varsa kullanıcıdan netleştirme ister.
-3. **“Bunlardan”** son tamamlanmış turun `venue_ids` listesini işaret eder. Kimlikler, yalnızca aday kümesini daraltan kullanıcı girdisidir. Backend bu kimliklerin hâlâ public erişime açık olmasını ve geçerli SQL filtrelerinden geçmesini yeniden denetler. İlgili önceki turda kart yoksa eski bir turun kartlarını kendiliğinden seçmez. `insufficient_evidence` yanıtıyla hangi mekanların kastedildiğini sorar. Gönderilen ID veya filtreler varlık ispatı, kanıt, yetki veya model talimatı olarak kullanılmaz. “Burayı neden önerdin?” sorusunda son gösterilen adaylar için önceki arama niyetiyle güncel kanıt yeniden aranır.
+1. Widget görünen konuşmayı ve son başarılı yanıttaki `conversation` nesnesini bellekte tutar. Hata veya iptal edilen istek bu nesneyi değiştirmez. Yeni sohbet görünür konuşmayı ve arama durumunu temizler.
+2. `conversation.search` etkin aramanın yorum ölçütlerini, ilçe ve kategori filtrelerini, genel puan alt sınırını, alt puan koşullarını, hariç tutulan ilçe ve kategorileri ve varsa bekleyen puan sorusunu taşır. Sonraki aramalar bu ölçütleri korur. Kullanıcının istediği eklemeler, değişiklikler ve kaldırmalar aynı durum üzerinde uygulanır. Mekan bilgisi soruları etkin aramayı değiştirmez. Yeni sohbet arama ölçütlerini temizler. Açık katalog istekleri doğrudan SQL ile çözülür. Diğer ifadeler için kullanılan model yalnızca doğrulanabilir bir niyet planı verir. Backend katalog değerlerini ve yayın kapsamını doğrular.
+3. `conversation.reference_ids` son bağlamsal kartları, `conversation.recommendation` son başarılı önerinin ölçütlerini ve gösterilen değerlendirmelerini taşır. Sonraki arama boş dönerse açıklama bu öneriye dayanır. Alternatif arama, sohbet boyunca gösterilen fiziksel mekanları `conversation.seen_venue_keys` ile sorgu öncesinde hariç tutar. En fazla 500 kimlik tutulur. Daha fazla kimlik biriktiğinde widget üzerinden yeni sohbet açılması istenir. Backend her istekte güncel yayın durumunu ve uygunluk koşullarını denetler. İstemci durumu arama ipucudur, kanıt veya erişim yetkisi sağlamaz.
 4. Önce SQL ile adayların olup olmadığı belirlenir. Backend yayında ve public erişime uygun olma koşulunu daima uygular. Kullanıcı “kahve içilecek” dediğinde, yalnızca kelime benzerliğinden `category=Kafe` varsayılmaz. Açık ve SQL kategorisine eşlenebilen filtreler uygulanır. `applied_filters` gerçekten çalıştırılan ilçe ve kategoriyi bildirir. Public görünürlük her isteğin sabit kuralı olduğu için göstergeye girmez.
 5. Bir semantic istek için backend son kullanıcı mesajı ve gerekli bağlamdan arama niyetini çıkarır. “Bunlardan hangisi çalışmak için daha iyi?” sorgusunda güncel çalışma kanıtı, önceki iki mekanla sınırlı olarak aranır. Takip isteğindeki ID kapsamı SQL’de sıralama ve limit öncesinde uygulanır. Kaynaklar `places.short_review` ve tarihsel `reviews.body`. PostgreSQL + pgvector mevcut kaynak parmak izi, içerik ve model/boyut kontrollerini uygular. Sorgu yalnızca yapılandırılmış filtrelerden oluşuyorsa embedding adımı atlanır. SQL, kategori, ilçe ve açık asgari puan koşullarını değerlendirir. Kartlar doğrulanmış mekan alanlarını gösterir. Güncel yorum varsa alıntı da eklenebilir.
 6. Sonuç bir karşılaştırma istiyorsa, yalnızca desteklenen farklar belirtilir. Örneğin adaylardan biri yayından kalkmışsa iki mekan hakkında karşılaştırmalı hüküm kurulmaz. Hiç uygun SQL adayı kalmadıysa `no_matching_venue`. SQL adayı var ama istenen ölçütü destekleyen değerlendirme yoksa `insufficient_evidence`. Önceki turda bir mekanın gösterilmiş olması yeni ölçüt için kanıt sayılmaz.
 
 ## 3. Yanıt durumları
 
-Her 200 yanıtta `status`, `answer`, `applied_filters` ve `sources` bulunur. Ek `score_filters` alanı, uygulanan alt puan değerlerini veya `null` taşır. `exact_scores`, tam eşitlik uygulanan boyutları belirtir. Diğer boyutlarda değer alt sınırdır. `answer` ekranda doğrudan okunabilecek Türkçe düz metindir. Frontend görünümü `status` ile seçer.
+Her 200 yanıtta `status`, `answer`, `applied_filters` ve `sources` bulunur. `conversation` ile başlayan istemci her 200 yanıtta güncel konuşma durumunu alır. Ek `score_filters` alanı, uygulanan alt puan değerlerini veya `null` taşır. `exact_scores`, tam eşitlik uygulanan boyutları belirtir. Diğer boyutlarda değer alt sınırdır. `answer` ekranda doğrudan okunabilecek Türkçe düz metindir. Frontend görünümü `status` ile seçer.
 
 | HTTP | `status` veya `error.code` | Anlam ve frontend davranışı |
 | --- | --- | --- |
-| 200 | `success` | Yerel LLM’nin kullandığı kanıt doğrulandı. Yanıt balonu ve 1–3 kaynak kartı göster. |
+| 200 | `success` | Cloudflare Workers AI cevap planındaki kanıt doğrulandı. Yanıt balonu ve 1–3 kaynak kartı göster. |
 | 200 | `insufficient_evidence` | Uygun kayıtlar var ama güvenilir kanıt yetersiz veya konuşma referansı eksik. Açıklama ya da netleştirme sorusunu göster. Kart dizisi boş. |
-| 200 | `retrieval_only` | Güvenilir kaynaklar bulundu. LLM kapalı, zaman aşımına uğradı veya çıktısı doğrulanamadı. Backend’in özet fallback metnini ve 1–3 kartı göster. |
+| 200 | `retrieval_only` | Güvenilir kaynaklar bulundu. SQL alanları ya da doğrulanmış yorumlar yanıtı destekledi. Üretim gereksiz olduğunda veya kullanılamadığında bu durum döner. Backend’in özet fallback metnini ve 1–3 kartı göster. |
 | 200 | `no_matching_venue` | Etkin ilçe, kategori, puan, yayın ve varsa takip adayları koşullarından sonra SQL kümesi boş. Yanıt metni etkin puan ölçütlerini belirtir. Kart dizisi boş. |
 | 422 | `validation_error` | Geçersiz veya bozuk JSON, boş/geçersiz mesaj, alan ya da tip uyuşmazlığı. Mesaj taslağını koru. |
 | 413 | `payload_too_large` | Gövde byte sınırını aşıyor. Metni kısaltma uyarısı göster. |
@@ -171,7 +159,7 @@ Inference sırasında veri değişebileceğinden yanıtı biçimlendirmeden önc
 
 ### Hosted model araçları
 
-`RAG_MODE=production` içinde Cloudflare Workers AI Chat Completions, doğrulanmış kanıtla başlayan generation aşamasında `tool_choice=auto` kullanır. Model her turda en fazla bir işlev seçer. Backend çağrı kimliğini ve Pydantic argümanlarını doğrular, sonucu aynı kimlikle `tool` mesajı olarak geri verir. Model bir JSON cevap planı döndürdüğünde araç döngüsü biter. En fazla üç araç çağrısından sonra backend yalnızca mevcut JSON cevap planını ister. Aynı çağrı kimliği veya eşdeğer argümanlarla tekrarlanan araç çağrısı fallback'e gider. Bu turlar tek generation zaman bütçesini paylaşır.
+Cloudflare Workers AI Chat Completions, doğrulanmış kanıtla başlayan generation aşamasında `tool_choice=auto` kullanır. Model her turda en fazla bir işlev seçer. Backend çağrı kimliğini ve Pydantic argümanlarını doğrular, sonucu aynı kimlikle `tool` mesajı olarak geri verir. Model bir JSON cevap planı döndürdüğünde araç döngüsü biter. En fazla üç araç çağrısından sonra backend yalnızca mevcut JSON cevap planını ister. Aynı çağrı kimliği veya eşdeğer argümanlarla tekrarlanan araç çağrısı fallback'e gider. Bu turlar tek generation zaman bütçesini paylaşır.
 
 | Araç | Sonuç |
 | --- | --- |
@@ -180,7 +168,7 @@ Inference sırasında veri değişebileceğinden yanıtı biçimlendirmeden önc
 | `get_review_evidence` | Ortak retrieval’ın aday için doğruladığı alıntı. Başka yayınlanmış değerlendirmeler de destekliyorsa araç sonucu alıntıları değerlendirme bağlantısı, varsa kamusal değerlendirici adı, ziyaret tarihi ve ilgili puanlarıyla ayrı ayrı taşır. |
 | `compare_places` | İki veya üç doğrulanmış aday için aynı kamusal alanlar ve yorum alıntıları. |
 
-Araçlar yalnızca o isteğin retrieval sonucuna erişir. Doğrudan SQL, yeni arama kapsamı, harici ağ, admin verisi veya yazma yetkisi yoktur. Hatalı veya kapsam dışı çağrı generation fallback'ine gider. Son planın mekan kimlikleri ve canlı kaynaklar mevcut grounding kurallarıyla doğrulanır. Açık bul ve karşılaştır isteklerinde mevcut SQL filtreleri doğrulanmış adayları iki veya üç mekanla sınırlar. Kanıt yoksa veya istek mevcut yapılandırılmış yanıt dalında sonuçlanırsa model çalıştırılmaz. `RAG_MODE=local` llama.cpp ile mevcut tek plan çağrısını kullanır. Public HTTP sözleşmesi iki mod için aynıdır.
+Araçlar yalnızca o isteğin retrieval sonucuna erişir. Doğrudan SQL, yeni arama kapsamı, harici ağ, admin verisi veya yazma yetkisi yoktur. Hatalı veya kapsam dışı çağrı generation fallback'ine gider. Son planın mekan kimlikleri ve canlı kaynaklar mevcut grounding kurallarıyla doğrulanır. Açık bul ve karşılaştır isteklerinde mevcut SQL filtreleri doğrulanmış adayları iki veya üç mekanla sınırlar. Kanıt yoksa veya istek mevcut yapılandırılmış yanıt dalında sonuçlanırsa model çalıştırılmaz.
 
 ## 5. Pydantic model taslağı
 
@@ -204,7 +192,7 @@ Taslak alanları ve invariant’ları tanımlar. Request modellerinde sıkı tip
 - **Gövde ve alanlar.** En fazla **16 KiB** JSON gövdesi. Hem bildirilen boyut hem gerçekten okunan byte sayısı parse öncesinde denetlenir. Trim sonrası boş mesaj, fazladan history turn ve geçersiz ID inference’a girmeden reddedilir. Python ve frontend karakter sayımını Unicode code point bazında tutar.
 - **Model kapasitesi.** V1 için önerilen başlangıç ayarı IP başına dakikada **10 istek** ve bu endpoint için aynı anda **1** inference işi. Limit aynı instance veya mevcut ters proxy’de uygulanabilir. Yalnızca güvenilir proxy zinciri IP başlıklarını belirler. Limit aşımında 429, geçici model kapasitesi dolduğunda 503. Prompt, cevap ve işlem süresi sınırlanır. Model çağrısı gerçekten durana kadar model kapasitesi meşgul kabul edilir. İstemcide widget başına bir istek yürür.
 - **Girdi ve çıktı.** Kullanıcı mesajı, history ve alıntılar düz metin olarak render edilir. HTML, Markdown ve script çalıştırılmaz. Frontend React metin düğümü kullanır ve linkleri yalnızca doğrulanmış URL alanlarından oluşturur. Prompt içindeki metinler veri bölümünde tutulur. Prompt, SQL, yetki ve tool çağrısı kontrolü uygulama katmanından gelir. Filtreler ve kimlikler parametreli SQL ile kullanılır.
-- **Kamusal kapsam.** Taslak veya eksik yayın kaydı, kullanıcı mesajı ve history ile açılamaz. Modelin admin erişimi, dış URL çağrısı veya DB yazma yetkisi yoktur. Embedding ve LLM yerelde çalışır. Ayrı merkezi rate-limit altyapısı yerine mevcut servis kapasitesinden başlamak yeterlidir.
+- **Kamusal kapsam.** Taslak veya eksik yayın kaydı, kullanıcı mesajı ve history ile açılamaz. Modelin admin erişimi, dış URL çağrısı veya DB yazma yetkisi yoktur. Embedding ve LLM, gerekli olduğunda Cloudflare Workers AI ile çalışır. Ayrı merkezi rate-limit altyapısı yerine mevcut servis kapasitesinden başlamak yeterlidir.
 
 ## 7. Frontend ve backend sorumlulukları
 
@@ -228,14 +216,14 @@ Taslak alanları ve invariant’ları tanımlar. Request modellerinde sıkı tip
 
 ## 8. Versiyonlama ve uygulama planı
 
-V1 kapsamı JSON request/response ve tek public chat uç noktasıdır. Streaming, konuşma hesabı veya DB tablosu, konuşma token’ı, idempotency anahtarı, metadata alanları, debug skorları, dosya yükleme, istemciye açık araç çağrıları, prompt seçimi, admin sohbet ekranı ve çok dil desteği bu kapsamın dışında. İstemci ek yanıt alanlarını tolere eder ve tanımadığı durum için genel hata gösterir. Mevcut alanın anlamını veya zorunluluğunu değiştiren değişiklik yeni API versiyonu gerektirir. Enum genişletmeleri istemcinin durum eşlemesiyle birlikte değerlendirilir.
+V1 kapsamı JSON request/response ve tek public chat uç noktasıdır. Streaming, konuşma hesabı veya DB tablosu, idempotency anahtarı, metadata alanları, debug skorları, dosya yükleme, istemciye açık araç çağrıları, prompt seçimi, admin sohbet ekranı ve çok dil desteği bu kapsamın dışında. İstemci ek yanıt alanlarını tolere eder ve tanımadığı durum için genel hata gösterir. Mevcut alanın anlamını veya zorunluluğunu değiştiren değişiklik yeni API versiyonu gerektirir. Enum genişletmeleri istemcinin durum eşlemesiyle birlikte değerlendirilir.
 
 | İlerideki dosya | Sorumluluk |
 | --- | --- |
 | `backend/app/assistant/schemas.py` | Pydantic modelleri, durum ve hata enum’ları ve kaynak kartı. |
 | `backend/app/assistant/router.py`, `backend/app/main.py` | Public route, endpoint’e özel hata eşlemesi, no-store ve uygulamaya bağlama. |
 | `backend/app/assistant/service.py` | Context çözümü, SQL adayları, mevcut RAG servis/repository kullanımı, kaynak doğrulaması ve fallback kararı. |
-| `backend/app/assistant/generation.py`, `backend/app/rag/providers/llm/` | Doğrulanabilir cevap planı, backend metin biçimlendirmesi ve local/hosted LLM adaptörleri. |
+| `backend/app/assistant/generation.py`, `backend/app/rag/providers/llm/` | Doğrulanabilir cevap planı, backend metin biçimlendirmesi ve Cloudflare Workers AI istemcisi. |
 | `backend/tests/test_assistant_contract.py` | HTTP durumları, history sınırı, sahte ID ile taslağa erişim, eski adayın elenmesi, kaynak eşlemesi ve LLM fallback. |
 | `frontend/src/assistant-api.ts` | TypeScript request/response tipleri ve same-origin JSON çağrısı. |
 | `frontend/src/assistant.tsx`, `frontend/src/assistant.css` | Widget, konuşma state’i, durum görünümleri, filtre göstergeleri, kaynak kartları ve responsive davranış. |

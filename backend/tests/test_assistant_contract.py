@@ -361,9 +361,9 @@ class FakeGeneration:
         self.calls = []
         self.result = None
 
-    def complete(self, *, instructions, data, schema):
-        payload = json.loads(data)
-        self.calls.append((instructions, payload, schema))
+    def tool_turn(self, messages, *, tools, schema, timeout):
+        payload = json.loads(messages[1]["content"])
+        self.calls.append((messages[0]["content"], payload, schema))
         if self.result:
             return self.result(payload)
         return json.dumps({"venue_ids": [item["venue_id"] for item in payload["evidence"]], "style": "quote"})
@@ -599,11 +599,12 @@ def test_category_metadata_can_ground_a_card_without_review(db_api, data, provid
     assert not generator.calls
 
 
-def test_explicit_minimum_rating_uses_public_rating_metadata(db_api, data, provider):
+@pytest.mark.parametrize("message", ["en az 4,5 puan cafe öner", "Genel puanı 4,5 ve üstü olan cafe"])
+def test_explicit_minimum_rating_uses_public_rating_metadata(db_api, data, provider, message):
     add_place(data, category="Cafe", short_review=None, overall_rating=4)
     cafe = add_place(data, category="Cafe", short_review=None, overall_rating=4.5)
     data.commit()
-    result = db_api("POST", CHAT, json={"message": "en az 4,5 puan cafe öner"}).json()
+    result = db_api("POST", CHAT, json={"message": message, "conversation": {}}).json()
     assert [card["venue_id"] for card in result["sources"]] == [cafe.id]
     assert provider.queries == []
 
@@ -624,6 +625,368 @@ def next_turn(question, reply):
         "score_filters": reply["score_filters"],
         "exact_scores": reply["exact_scores"],
     }
+
+
+@pytest.mark.parametrize("question", [
+    "Peki fiyatı nasıl?",
+    "Üsküdar Sofrası'nın lezzeti nasıl?",
+])
+def test_attribute_turn_does_not_replace_pending_search(db_api, data, provider, question):
+    target = scored_place(data, category="Pizza", price=3, taste=4)
+    scored_place(data, category="Pizza", price=3, taste=2)
+    other = scored_place(data, name="Üsküdar Sofrası", district="Üsküdar", category="Pide", price=3)
+    data.commit()
+
+    search = "Kadıköy'de fiyatı uygun pizza"
+    initial = db_api("POST", CHAT, json={"message": search}).json()
+    assert initial["sources"] == []
+    assert initial["score_filters"] == {"price_score": 3}
+
+    history = [next_turn(search, initial)]
+    info = db_api("POST", CHAT, json={"message": question, "history": history}).json()
+    assert [card["venue_id"] for card in info["sources"]] == ([other.id] if "Sofrası" in question else [])
+    assert info["score_filters"] == initial["score_filters"]
+    assert info["applied_filters"] == initial["applied_filters"]
+    history.append(next_turn(question, info))
+
+    reply = db_api("POST", CHAT, json={"message": "lezzet", "history": history}).json()
+    assert reply["score_filters"] == {"price_score": 3, "taste_score": 3}
+    assert [card["venue_id"] for card in reply["sources"]] == [target.id]
+    assert not provider.queries
+
+
+def test_attribute_turn_does_not_enter_semantic_search_query(db_api, data, provider):
+    target = scored_place(data, category="Pizza", price=3, taste=4, short_review="Bahçede oturduk.")
+    indexed(data, target)
+    data.commit()
+
+    search = "bahçeli uygun fiyatlı pizza"
+    initial = db_api("POST", CHAT, json={"message": search}).json()
+    assert [card["venue_id"] for card in initial["sources"]] == [target.id]
+    history = [next_turn(search, initial)]
+    for question in ("Peki fiyatı nasıl?", "Bir de lezzeti nasıl?"):
+        info = db_api("POST", CHAT, json={"message": question, "history": history}).json()
+        assert [card["venue_id"] for card in info["sources"]] == [target.id]
+        assert info["score_filters"] == {"price_score": 3}
+        history.append(next_turn(question, info))
+
+    update = "lezzeti de iyi olsun"
+    reply = db_api("POST", CHAT, json={"message": update, "history": history}).json()
+    assert reply["score_filters"] == {"price_score": 3, "taste_score": 3}
+    assert [card["venue_id"] for card in reply["sources"]] == [target.id]
+    assert provider.queries == ["bahçeli", "bahçeli"]
+
+
+def test_structured_search_state_survives_three_attribute_turns(db_api, data, provider):
+    initial_venue = scored_place(data, category="Pizza", price=3, taste=2)
+    target = scored_place(data, category="Pizza", price=3, taste=4)
+    scored_place(data, category="Pizza", price=4, taste=4)
+    scored_place(data, category="Pide", price=3, taste=4)
+    scored_place(data, category="Pizza", district="Üsküdar", price=3, taste=4)
+    data.commit()
+
+    history = []
+    for question in ("Kadıköy'de fiyatı 3 olan pizza", "Peki fiyatı nasıl?", "Konumu nasıl?", "Nerede?"):
+        reply = db_api("POST", CHAT, json={"message": question, "history": history[-3:]}).json()
+        assert {card["venue_id"] for card in reply["sources"]} == {initial_venue.id, target.id}
+        assert reply["exact_scores"] == ["price_score"]
+        history.append(next_turn(question, reply))
+
+    reply = db_api("POST", CHAT, json={"message": "lezzeti de iyi olsun", "history": history[-3:]}).json()
+    assert reply["score_filters"] == {"price_score": 3, "taste_score": 3}
+    assert reply["exact_scores"] == ["price_score"]
+    assert [card["venue_id"] for card in reply["sources"]] == [target.id]
+    assert not provider.queries
+
+
+def test_conversation_alternatives_never_repeat_across_exhaustion(db_api, data, provider):
+    venues = [scored_place(data, name=f"Pizzacı {number}", category="Pizza", price=3) for number in range(10)]
+    scored_place(data, name="Başka Semt", category="Pizza", district="Üsküdar", price=3)
+    scored_place(data, name="Başka Fiyat", category="Pizza", price=4)
+    data.commit()
+
+    conversation = {}
+    shown = set()
+    for question in (
+        "Kadıköy'de fiyatı 3 olan pizza", "Başka var mı?", "Peki, başka önerin var mı?",
+        "Başka bir tane", "Farklı bir pizza", "Daha fazla", "Alternatif var mı?",
+    ):
+        response = db_api("POST", CHAT, json={"message": question, "conversation": conversation})
+        assert response.status_code == 200, response.text
+        reply = response.json()
+        fresh = {card["venue_id"] for card in reply["sources"]}
+        assert not fresh & shown
+        assert reply["score_filters"] == {"price_score": 3}
+        assert reply["exact_scores"] == ["price_score"]
+        assert {item["value"] for item in reply["applied_filters"]} == {"Kadıköy", "Pizza"}
+        if not fresh:
+            assert reply["status"] == "no_matching_venue"
+        shown.update(fresh)
+        conversation = reply["conversation"]
+    assert shown == {venue.id for venue in venues}
+    assert not provider.queries
+
+
+@pytest.mark.parametrize("follow_up", ["Daha sakin olsun", "Mümkünse daha sessiz olsun", "Biraz daha tenha"])
+def test_comparative_refinement_keeps_active_scope(db_api, data, provider, follow_up):
+    wanted = scored_place(data, category="Pide", price=3, short_review="Bahçesi sessiz ve sakin.")
+    indexed(data, wanted, vector=(2, 1, 0))
+    indexed(data, scored_place(data, category="Pide", district="Üsküdar", price=3))
+    indexed(data, scored_place(data, category="Pizza", price=3))
+    indexed(data, scored_place(data, category="Pide", price=4))
+    data.commit()
+
+    initial = db_api("POST", CHAT, json={
+        "message": "Kadıköy'de fiyatı 3 olan en az 4 puan bahçeli pide", "conversation": {},
+    }).json()
+    response = db_api("POST", CHAT, json={"message": follow_up, "conversation": initial["conversation"]})
+    assert response.status_code == 200, response.text
+    reply = response.json()
+    assert [card["venue_id"] for card in reply["sources"]] == [wanted.id]
+    assert reply["applied_filters"] == initial["applied_filters"]
+    assert reply["score_filters"] == {"price_score": 3}
+    assert reply["exact_scores"] == ["price_score"]
+    assert reply["conversation"]["search"]["min_rating"] == 4
+    assert provider.queries[-1] == f"bahçeli ve {follow_up}"
+
+
+def test_stateful_rationale_ranks_sentences_by_the_saved_query(db_api, data, provider, monkeypatch):
+    terrace = "Bahçesi ferah ve sessiz."
+    parking = "Sokakta park yeri var."
+    place = add_place(data, short_review=f"{parking} {terrace}")
+    indexed(data, place)
+    data.commit()
+
+    initial = db_api("POST", CHAT, json={"message": "bahçeli kafe", "conversation": {}}).json()
+    assert initial["sources"][0]["snippet"] == place.short_review
+    ranked = []
+
+    def embed_sentences(texts):
+        ranked.extend(texts)
+        return [(1, 0, 0) if sentence == terrace else (0, 1, 0) for sentence in texts]
+
+    monkeypatch.setattr(provider, "embed_documents", embed_sentences)
+    response = db_api("POST", CHAT, json={
+        "message": "Neden önerdin?", "conversation": initial["conversation"],
+    })
+    assert response.status_code == 200, response.text
+    reply = response.json()
+    assert ranked == [parking, terrace]
+    assert provider.queries == ["bahçeli", "bahçeli"]
+    assert reply["sources"][0]["snippet"] == terrace
+    assert terrace in reply["answer"] and parking not in reply["answer"]
+    assert reply["conversation"]["search"] == initial["conversation"]["search"]
+
+
+@pytest.mark.parametrize("message", [
+    "en az 5,5 puan kafe", "en az 0 puan kafe", "en az -1 puan kafe",
+    "en az 10 puan kafe", "minimum altı puan kafe", "puanı en az beş buçuk olan kafe",
+    "Genel puanı 5,5 ve üstü olan pizza", "6 puan ve üzeri pide",
+    "Beş buçuk ve üzeri puanlı kafe", "Genel puanı 6'dan yüksek olanlar",
+    "Genel puanı 0'ın altında olanlar", "6+ puanlı pizza",
+    "5,5 puanın üstünde pizza", "Altı puanın altında pizza",
+    "Genel puanı 5 üzerinden 6 olan pizza", "6/5 puanlı pizza",
+    "Beş üzerinden altı puanlı pizza",
+    "Genel puanı dört ile altı arasındaki pizza", "Puanı > 6 olan pizza",
+    "5 üzerinden 6 olan pizza", "Puanı en az 4 ve en fazla 6 olan pizza",
+    "Puanı 5 üzerinden en az 6 olan pizza",
+])
+@pytest.mark.parametrize("state", [{}, None])
+def test_invalid_overall_rating_is_rejected_before_retrieval(db_api, data, provider, message, state):
+    indexed(data, add_place(data))
+    data.commit()
+    response = db_api("POST", CHAT, json={"message": message, "conversation": state})
+    assert response.status_code == 422, response.text
+    assert "1 ile 5 arasında" in response.json()["error"]["message"]
+    assert not provider.queries
+
+
+@pytest.mark.parametrize("message", [
+    "Puanı 3 ile 4 arasında olan pizza", "En fazla 4 puan pizza",
+    "Puanı en az 4/10 olan pizza", "Genel puanı yaklaşık dört olan pizza",
+    "Genel puanı 10 üzerinden 8 olan pizza", "4,5 puanın üstünde pizza",
+    "Puanı ≥ 4 olan pizza", "Puanı en az dört ile beş arasında olan pizza",
+    "Genel puanı en az 4 olmayan pizza", "Lezzeti en az 3 ve en fazla 4 olan pizza",
+    "Puanı 10 üzerinden en az 6 ve en fazla 8 olan pizza",
+    "En az 3 puan veya en az 4 puan pizza",
+    "En az puanlı pizza", "Lezzet puanı 3 ila 4 arası pizza",
+    "En az 3 puan, genel puanı 4 civarı pizza", "Puanı en az 3 ve en fazla 4 olan pizza",
+])
+def test_unparsed_rating_constraints_ask_before_retrieval(db_api, data, provider, message):
+    indexed(data, add_place(data, category="Pizza"))
+    data.commit()
+    response = db_api("POST", CHAT, json={"message": message})
+    assert response.status_code == 200, response.text
+    reply = response.json()
+    assert reply["status"] == "insufficient_evidence"
+    assert "puan" in reply["answer"].lower()
+    assert reply["sources"] == [] and not provider.queries
+
+
+def test_unrelated_numbers_are_not_rating_constraints(db_api, data, provider):
+    place = add_place(data, category="Pizza", short_review="2025'te açıldı. İki kişi 500 TL ödedik.")
+    indexed(data, place)
+    data.commit()
+    response = db_api("POST", CHAT, json={
+        "message": "2025'te açılan, 2 kişilik, 500 TL bütçeyle pizza", "conversation": {},
+    })
+    assert response.status_code == 200, response.text
+    reply = response.json()
+    assert [card["venue_id"] for card in reply["sources"]] == [place.id]
+    assert reply["conversation"]["search"]["min_rating"] is None
+    assert provider.queries
+
+
+def test_unmarked_review_refinement_preserves_saved_sql_constraints(db_api, data, provider):
+    wanted = scored_place(data, category="Pide", price=3, short_review="Bahçesi var, servis hızlı.")
+    indexed(data, wanted, vector=(2, 1, 0))
+    indexed(data, scored_place(data, category="Pide", district="Üsküdar", price=3))
+    indexed(data, scored_place(data, category="Pizza", price=3))
+    data.commit()
+    initial = db_api("POST", CHAT, json={
+        "message": "Kadıköy'de fiyatı 3 olan bahçeli pide", "conversation": {},
+    }).json()
+
+    reply = db_api("POST", CHAT, json={
+        "message": "Servis hızlı olsa iyi olur", "conversation": initial["conversation"],
+    }).json()
+    assert [card["venue_id"] for card in reply["sources"]] == [wanted.id]
+    assert reply["applied_filters"] == initial["applied_filters"]
+    assert reply["score_filters"] == {"price_score": 3}
+    assert reply["exact_scores"] == ["price_score"]
+
+
+def test_conversation_retains_subjective_and_rating_constraints_after_facts(db_api, data, provider):
+    venue = scored_place(data, name="Avlu Pide", category="Pide", short_review="Bahçede sessizce oturduk.")
+    indexed(data, venue)
+    indexed(data, scored_place(data, category="Pide", taste=3, price=3, atmosphere=3, location=3))
+    data.commit()
+
+    conversation = {}
+    for question in (
+        "Kadıköy'de en az 4 puan bahçeli pide", "Peki fiyatı nasıl?", "Orası nerede?",
+        "Ya ortamı nasıl?", "Bir de konumu iyi olsun",
+    ):
+        response = db_api("POST", CHAT, json={"message": question, "conversation": conversation})
+        assert response.status_code == 200, response.text
+        reply = response.json()
+        assert [card["venue_id"] for card in reply["sources"]] == [venue.id]
+        conversation = reply["conversation"]
+
+    assert reply["score_filters"] == {"location_score": 3}
+    assert provider.queries == ["bahçeli", "bahçeli"]
+
+
+def test_conversation_persists_category_exclusions_until_explicit_selection(db_api, data, provider):
+    coffee = scored_place(data, name="Avlu Kahve", category="Cafe", district="Kadıköy")
+    legacy_coffee = scored_place(data, name="Köşe Kahve", category="Kafe", district="Kadıköy")
+    pide = scored_place(data, name="Avlu Pide", category="Pide", district="Kadıköy")
+    for venue in (coffee, legacy_coffee, pide):
+        indexed(data, venue)
+    data.commit()
+
+    conversation = {}
+    for question, expected in (
+        ("Kadıköy'de kahve de istemiyorum, sessiz bir yer öner", [pide.id]),
+        ("Bir de konumu iyi olsun", [pide.id]),
+        ("Kafe", [legacy_coffee.id]),
+    ):
+        response = db_api("POST", CHAT, json={"message": question, "conversation": conversation})
+        assert response.status_code == 200, response.text
+        reply = response.json()
+        assert [card["venue_id"] for card in reply["sources"]] == expected
+        conversation = reply["conversation"]
+
+
+def test_conversation_excludes_a_district_during_filter_updates(db_api, data, provider):
+    first = scored_place(data, name="Yeldeğirmeni Pide", district="Kadıköy", category="Pide")
+    higher = scored_place(data, name="Kuzguncuk Pide", district="Üsküdar", category="Pide", price=5)
+    data.commit()
+    conversation = {}
+    for question, wanted in (
+        ("Üsküdar da olmasın, pide öner", first),
+        ("Peki fiyatı 4 olsun", first),
+        ("Üsküdar", higher),
+    ):
+        response = db_api("POST", CHAT, json={"message": question, "conversation": conversation})
+        assert response.status_code == 200, response.text
+        reply = response.json()
+        if wanted is higher:
+            assert reply["status"] == "no_matching_venue"
+            assert reply["score_filters"] == {"price_score": 4}
+            assert {item["value"] for item in reply["applied_filters"]} == {"Üsküdar", "Pide"}
+        else:
+            assert [card["venue_id"] for card in reply["sources"]] == [wanted.id]
+        conversation = reply["conversation"]
+    assert not provider.queries
+
+
+def test_conversation_does_not_treat_subjective_negation_as_positive_evidence(db_api, data, provider):
+    venue = add_place(data, short_review="İçerisi çok gürültülü.")
+    indexed(data, venue)
+    data.commit()
+    reply = db_api("POST", CHAT, json={"message": "gürültülü olmayan bir kafe", "conversation": {}}).json()
+    assert reply["status"] == "insufficient_evidence"
+    assert reply["sources"] == []
+    assert not provider.queries
+
+
+def test_conversation_alternative_excludes_a_venue_after_its_shown_evaluation_is_deleted(db_api, data, provider):
+    venue = Venue(name="Avlu Pizza", district="Kadıköy", category="Pizza")
+    data.add(venue)
+    data.flush()
+    shown = scored_place(data, name=venue.name, category="Pizza", price=3, venue_id=venue.id)
+    scored_place(data, name=venue.name, category="Pizza", price=3, venue_id=venue.id)
+    data.commit()
+
+    initial = db_api("POST", CHAT, json={"message": "fiyatı 3 olan pizza", "conversation": {}}).json()
+    assert [card["venue_id"] for card in initial["sources"]] == [shown.id]
+    data.delete(shown)
+    alternative = scored_place(data, name="Köşe Pizza", category="Pizza", price=3)
+    data.commit()
+
+    reply = db_api("POST", CHAT, json={
+        "message": "Peki başka var mı?", "conversation": initial["conversation"],
+    }).json()
+    assert [card["venue_id"] for card in reply["sources"]] == [alternative.id]
+    assert not provider.queries
+
+
+@pytest.mark.parametrize("name", ["Coq", "Efe Kemal"])
+def test_conversation_unique_name_tokens_and_general_rating_use_public_metadata(db_api, data, provider, name):
+    venue = add_place(data, name="Coq Efe Kemal Maslak", overall_rating=4.5)
+    add_place(data, name="Coq Efe Kemal Taslak", status="draft")
+    data.commit()
+
+    initial = db_api("POST", CHAT, json={"message": name, "conversation": {}}).json()
+    assert [card["venue_id"] for card in initial["sources"]] == [venue.id]
+    reply = db_api("POST", CHAT, json={
+        "message": "Peki genel puanı kaç?", "conversation": initial["conversation"],
+    }).json()
+    assert [card["venue_id"] for card in reply["sources"]] == [venue.id]
+    assert "Tadimetre 4,5/5" in reply["answer"]
+    assert not provider.queries
+
+
+def test_conversation_name_lookup_precedes_category_and_keeps_active_search(db_api, data, provider):
+    pizza = scored_place(data, name="Köşe Pizza", category="Pizza", price=3)
+    named = scored_place(data, name="Pide Pizza", district="Üsküdar", category="Pide")
+    data.commit()
+
+    conversation = {}
+    for question, expected in (
+        ("Kadıköy'de fiyatı 3 olan pizza", [pizza.id]),
+        ("Pide Pizza", [named.id]),
+        ("Peki nerede?", [named.id]),
+        ("fiyatı 3 olsun", [pizza.id]),
+    ):
+        response = db_api("POST", CHAT, json={"message": question, "conversation": conversation})
+        assert response.status_code == 200, response.text
+        reply = response.json()
+        assert [card["venue_id"] for card in reply["sources"]] == expected
+        assert reply["score_filters"] == {"price_score": 3}
+        conversation = reply["conversation"]
+    assert not provider.queries
 
 
 def test_clarification_and_preference_context(db_api, data, provider):
@@ -673,8 +1036,15 @@ def test_clarification_and_preference_context(db_api, data, provider):
     ("pahalı olmasın", "Pizza", "price_score", 3),
     ("konumu çok iyi bir cafe", "Cafe", "location_score", 4),
     ("çok lezzetli bir hamburger", "Hamburger", "taste_score", 4),
+    ("lezzeti güzel bir yer arıyorum", "Hamburger", "taste_score", 3),
+    ("lezzeti de güzel olsun", "Hamburger", "taste_score", 3),
+    ("lezzetide güzel bir yer istiyorum", "Hamburger", "taste_score", 3),
+    ("konumuda iyi olsun", "Cafe", "location_score", 3),
+    ("ortamıda güzel olsun", "Cafe", "atmosphere_score", 3),
+    ("fiyatı da iyi olsun", "Pizza", "price_score", 3),
+    ("fiyatıda güzel bir yer istiyorum", "Pizza", "price_score", 3),
 ])
-def test_score_filters_work_without_review_embeddings(db_api, data, provider, message, category, dimension, minimum):
+def test_score_filters_work_without_review_embeddings(db_api, data, provider, generator, message, category, dimension, minimum):
     key = dimension.removesuffix("_score")
     wanted = scored_place(data, category=category, short_review=None, **{key: minimum})
     scored_place(data, category=category, **{key: minimum - 0.5})
@@ -682,11 +1052,14 @@ def test_score_filters_work_without_review_embeddings(db_api, data, provider, me
     add_place(data, category=category, short_review="Fiyatı uygun. Çok lezzetli.", overall_rating=5)
     data.commit()
 
-    reply = db_api("POST", CHAT, json={"message": message}).json()
+    response = db_api("POST", CHAT, json={"message": message})
+    assert response.status_code == 200, response.text
+    reply = response.json()
+    assert reply["status"] == "retrieval_only"
     assert reply["score_filters"] == {dimension: minimum}
     card, = reply["sources"]
     assert card["venue_id"] == wanted.id and card["source_type"] == "venue_metadata"
-    assert not provider.queries
+    assert not provider.queries and not generator.calls
 
 
 @pytest.mark.parametrize(("message", "filters", "category", "district"), [
@@ -844,17 +1217,18 @@ def test_explicit_score_refines_pending_price_and_survives_history(db_api, data,
     ("burger", "Hamburger", "Barto's Burger Place"),
     ("cafe", "Cafe", "Coffeetopia"),
 ])
-def test_bare_category_returns_the_first_top_rated_place(db_api, data, provider, generator, message, category, name):
-    add_place(data, category=category, overall_rating=3.5)
+def test_bare_category_returns_top_rated_places_in_order(db_api, data, provider, generator, message, category, name):
+    lower = add_place(data, category=category, overall_rating=3.5)
     wanted = add_place(data, name=name, category=category, overall_rating=4)
-    add_place(data, category=category, overall_rating=4)
+    tied = add_place(data, category=category, overall_rating=4)
     data.commit()
 
     response = db_api("POST", CHAT, json={"message": message})
     assert response.status_code == 200, response.text
     reply = response.json()
     assert reply["score_filters"] is None
-    assert [(card["venue_id"], card["name"]) for card in reply["sources"]] == [(wanted.id, name)]
+    assert [card["venue_id"] for card in reply["sources"]] == [wanted.id, tied.id, lower.id]
+    assert reply["sources"][0]["name"] == name
     assert not provider.queries and not generator.calls
 
 
@@ -988,46 +1362,6 @@ def test_short_confirmation_does_not_open_a_score_filter_without_pending_context
     assert provider.queries == ["sadece ortam"]
 
 
-@pytest.mark.parametrize(("message", "dimension"), [
-    ("lezzeti iyi", "taste"),
-    ("lezzeti güzel", "taste"),
-    ("lezzeti de iyi", "taste"),
-    ("lezzeti de güzel", "taste"),
-    ("lezzetide iyi", "taste"),
-    ("lezzetide güzel", "taste"),
-    ("lezzeti iyi olsun", "taste"),
-    ("lezzeti güzel olsun", "taste"),
-    ("lezzeti de iyi olsun", "taste"),
-    ("lezzeti de güzel olsun", "taste"),
-    ("lezzetide güzel olsun", "taste"),
-    ("lezzeti iyi bir yer arıyorum", "taste"),
-    ("lezzeti güzel bir yer arıyorum", "taste"),
-    ("lezzeti de iyi bir yer arıyorum", "taste"),
-    ("lezzetide güzel yer arıyorum", "taste"),
-    ("lezzetide güzel bir yer istiyorum", "taste"),
-    ("konumu da iyi olsun", "location"),
-    ("konumuda iyi olsun", "location"),
-    ("ortamı da güzel olsun", "atmosphere"),
-    ("ortamıda güzel olsun", "atmosphere"),
-    ("fiyatı da iyi olsun", "price"),
-    ("fiyatıda iyi olsun", "price"),
-    ("fiyatıda güzel bir yer istiyorum", "price"),
-])
-def test_turkish_score_variants_use_only_the_structured_filter(db_api, data, provider, generator, message, dimension):
-    wanted = scored_place(data, short_review=None, **{dimension: 3})
-    scored_place(data, **{dimension: 2.5})
-    data.commit()
-
-    response = db_api("POST", CHAT, json={"message": message})
-    assert response.status_code == 200, response.text
-    result = response.json()
-    assert result["status"] == "retrieval_only"
-    assert result["score_filters"] == {f"{dimension}_score": 3}
-    card, = result["sources"]
-    assert card["venue_id"] == wanted.id and card["source_type"] == "venue_metadata"
-    assert not provider.queries and not generator.calls
-
-
 @pytest.mark.parametrize("follow_up", ["lezzeti de güzel olsun", "lezzetide güzel olsun"])
 def test_turkish_additive_variants_keep_prior_location_filter(db_api, data, provider, generator, follow_up):
     wanted = scored_place(data, location=3, taste=3)
@@ -1128,7 +1462,7 @@ def test_short_answer_refines_pending_score(db_api, data, provider, question, fi
 
 
 @pytest.mark.parametrize("prior_candidates", [None, 0, 1])
-def test_bare_preference_requires_a_pending_clarification(db_api, data, provider, prior_candidates):
+def test_bare_preference_distinguishes_a_reported_venue_from_no_context(db_api, data, provider, prior_candidates):
     scored_place(data, price=2)
     for _ in range(prior_candidates or 0):
         scored_place(data, price=4)
@@ -1141,8 +1475,14 @@ def test_bare_preference_requires_a_pending_clarification(db_api, data, provider
         history.append(next_turn(question, initial))
 
     reply = db_api("POST", CHAT, json={"message": "lezzet", "history": history}).json()
-    assert reply["score_filters"] is None
-    assert provider.queries == ["lezzet"]
+    if prior_candidates == 1:
+        assert reply["score_filters"] == {"price_score": 3}
+        assert [card["venue_id"] for card in reply["sources"]] == history[0]["venue_ids"]
+        assert "Lezzet puanı" in reply["answer"]
+        assert not provider.queries
+    else:
+        assert reply["score_filters"] is None
+        assert provider.queries == ["lezzet"]
 
 
 def test_repeating_short_preference_keeps_its_stronger_threshold(db_api, data, provider):
@@ -1345,7 +1685,7 @@ def test_generic_venue_tail_does_not_supply_missing_evidence(
     place = add_place(data, short_review="Sessiz bir kafe. Laptopla calismak icin rahat bir yer.")
     indexed(data, place)
     data.commit()
-    # Rounded observations from the local embedding model, with no model required in CI.
+    # Deterministic distances exercise the ambiguity rule without provider calls.
     distances = {message: raw_distance, semantic_query: focused_distance}
 
     def embed_query(text):

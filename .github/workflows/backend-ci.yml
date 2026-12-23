@@ -17,6 +17,15 @@ jobs:
       POSTGRES_PASSWORD: ci-only-password
       POSTGRES_HOST: 127.0.0.1
     services:
+      redis:
+        image: redis:7.4-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 3s
+          --health-timeout 5s
+          --health-retries 20
       postgres:
         image: pgvector/pgvector:0.8.7-pg17-bookworm
         env:
@@ -42,8 +51,11 @@ jobs:
       - run: python -m pytest
         env:
           RUN_POSTGRES_TESTS: "1"
+          TEST_REDIS_URL: redis://127.0.0.1:6379/0
       - name: Verify migrations and ORM metadata
         run: |
           python -m alembic check
           python -m alembic downgrade base
           python -m alembic upgrade head
+      - name: Build production backend image
+        run: docker build --target production .

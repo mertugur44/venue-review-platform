@@ -7,7 +7,7 @@ from sqlalchemy import Connection, func, select
 
 from app.db import create_database_engine
 from app.rag.embeddings import IndexEmbeddingProvider
-from app.rag.factory import load_index_embeddings
+from app.rag.production_pipeline import load_embeddings
 from app.rag.indexing import backfill
 
 
@@ -30,8 +30,6 @@ def reconcile(
 def main() -> int:
     parser = argparse.ArgumentParser(description="Backfill venue review embeddings with the configured RAG provider.")
     parser.add_argument("--place", type=int, help="Only reconcile the given place and its historical reviews.")
-    parser.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto")
-    parser.add_argument("--download", action="store_true", help="Allow downloading public model weights.")
     parser.add_argument("--watch", type=int, metavar="SECONDS", help="Continuously reconcile committed source changes.")
     args = parser.parse_args()
     if args.place is not None and not 1 <= args.place <= 2_147_483_647:
@@ -49,9 +47,8 @@ def main() -> int:
             if not locked:
                 raise RuntimeError("Another RAG backfill is running")
             try:
-                provider = load_index_embeddings(allow_download=args.download, device=args.device)
-                device = getattr(provider, "device", "hosted")
-                print(f"model={provider.model_id} dimensions={provider.dimensions} device={device}", flush=True)
+                provider = load_embeddings()
+                print(f"model={provider.model_id} dimensions={provider.dimensions}", flush=True)
                 return reconcile(connection, provider, place_id=args.place, interval=args.watch)
             finally:
                 if not connection.invalidated:

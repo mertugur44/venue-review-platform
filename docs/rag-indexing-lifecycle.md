@@ -7,7 +7,7 @@ Venue Review Platform için öneri, içerik değişikliğiyle birlikte PostgreSQ
 ## 1. Veri ve süreç sorumlulukları
 
 - **Yazma yolu** mevcut admin kaydetme işlemi içinde yayın uygunluğunu ve kaynak değişikliğini değerlendirir. Gerekirse deterministik parçaları ve `pending` işlerini aynı DB transaction’ında yazar. Modeli yüklemez.
-- **İndeksleyici** aktif modelin dosyalarını yerelden bir kez yükler, hazır işleri tüketir ve sonuçları kısa transaction’larda kaydeder. Docker’da API ve worker aynı backend kodunu, PostgreSQL’i ve model kimliği ayarını kullanır. Worker, migration başarıyla tamamlandıktan sonra başlar.
+- **İndeksleyici** Cloudflare Workers AI sağlayıcısıyla vektör üretir ve sonuçları kısa transaction’larda kaydeder. Docker’da API ve worker aynı backend kodunu, PostgreSQL’i ve model kimliği ayarını kullanır. Worker, migration başarıyla tamamlandıktan sonra başlar.
 - **Repository** güncel kaynağın parmak izini, alıntının o kaynağa ait olmasını, public yayın koşullarını ve model/boyut uyumunu aramada doğrulamaya devam eder. İndeksin hazır olmadığı kaynaklar mekan listesi ve detay sayfasında yayın koşullarına göre görünür. Semantik aramada yalnızca güncel kanıt bulunur. [RAG veri modeli](data-model.md#rag-parçaları-ve-kaynakları)
 
 **Parça kimliği** kaynak türü, kaynak kimliği ve pozisyondur. Kısa yorumu bütçeye uyduğunda tek parça olarak sakla. Uzun kaynakları sabit kuralla, kaynak metinden birebir kesitler halinde böl. Parça üretimi DB yazma yolunda ucuz ve deterministik çalışmalı. Model tokenizer’ı ve inference worker tarafında çalışır. Seçilen modelin girdi bütçesini aşan parça sessizce kırpılırsa alıntı ile embedding’in kapsamı ayrışabilir. Bu yüzden sınırı worker’da doğrula ve gerekiyorsa parçalama kuralını düzeltip yeniden indeksle.
@@ -61,7 +61,7 @@ Admin kaydı inference hatası yüzünden geri alınmaz. Kaynak değişikliği v
 
 Mevcut şema bir kaynak ve pozisyon için bir chunk, chunk başına da tek vektör taşıyor. `embedding_model` aramada embedding uzaylarını ayırıyor, fakat aynı parçanın iki model vektörünü yan yana tutmaya izin vermiyor. Model kimliği ağırlık ve revizyonla birlikte çıktı boyutu, pooling, normalizasyon ve query/document ayarlarını temsil etmeli. Değişen embedding ayarı yeni kimlik alır. Model adı kullanıcıya gösterilen kısa etiket olarak kalabilir.
 
-V1’de `granite-v1 → modernbert-v1` için kısa bir **semantik arama bakım penceresi** kullan. Normal mekan listeleme/detay işlemleri bu pencereye bağlı değildir.
+Cloudflare Workers AI embedding modeli veya revizyonu değiştiğinde kısa bir **semantik arama bakım penceresi** kullan. Normal mekan listeleme/detay işlemleri bu pencereye bağlı değildir.
 
 1. Yeni modeli değerlendirmede ve izole test verisinde doğrula. Bakım sırasında admin yazımlarını kısa süreliğine durdur ve eski worker’ı kapat. Böylece kaynaklar ve planlanan iş kümesi geçiş boyunca sabit kalır.
 2. CLI ile yeni hedef model için tüm public kaynakları planla ve işleri tüket. Yeni vektör hazır olduğunda ilgili satıra atomik yazılır. Henüz işlenmemiş eski vektörleri topluca silmeye gerek yoktur. Vektörü değişen satırda eski model vektörü yerini yenisine bırakır.
@@ -99,7 +99,7 @@ V1 kapsamı tek model, tek tüketici, PostgreSQL iş tablosu, basit CLI ve yapı
 | `backend/app/rag/indexing.py` | Kaynak parça planı, tam metin hash’i, yayın geçişi ve işi aynı transaction’da planlama. |
 | `backend/app/rag/jobs.py` | İş alma, koşullu tamamlama, retry ve restart kurtarması. |
 | `backend/app/rag/index_cli.py` | Sürekli tüketim, tek seferlik tüketim, kapsam seçimi, dry run ve durum özeti. |
-| `backend/app/rag/embeddings.py` ve yerel provider modülü | Seçilen model yapılandırması ve doğrulaması. Mevcut provider sözleşmesi kullanılır. |
+| `backend/app/rag/embeddings.py` ve Cloudflare Workers AI provider modülü | Seçilen model yapılandırması ve doğrulaması. Mevcut provider sözleşmesi kullanılır. |
 | `backend/app/rag/repository.py`, `backend/app/places.py` ve ilerideki review yazıcısı | Mevcut saklama ve arama kurallarını yeniden kullanma, planlayıcıyı ortak içerik commit’ine bağlama. |
 | `backend/app/models.py`, sonraki Alembic revizyonu, `compose.yaml` | Job hedefi ve zaman alanları. Sonraki revizyon, onaylı foundation migration’ının üzerine eklenir. Compose tek isteğe bağlı yerel servis sağlar. |
 | `backend/tests/test_indexing_lifecycle.py` | Fake provider ve gerçek PostgreSQL ile yayın geçişi, A → B → A yarışı, silme, retry/kurtarma, işlem rollback’i ve model değişimi senaryoları. |

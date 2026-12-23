@@ -203,36 +203,11 @@ Tool execution is bounded to prevent uncontrolled agent loops.
 
 ---
 
-## Local and Production AI Architecture
+## Hosted AI Architecture
 
-Tadimetre supports separate local and production AI configurations.
+Tadimetre uses Cloudflare Workers AI for BGE-M3 embeddings and grounded answer plans. The API and indexer must use the same hosted embedding model, revision, dimensions and prompt configuration. PostgreSQL with pgvector stores the evidence index. SQL filters, public visibility and live-review verification apply before generation.
 
-### Local Development
-
-Local AI uses:
-
-- `ytu-ce-cosmos/modernbert-tr-embed`
-- Sentence Transformers
-- Qwen2.5-0.5B-Instruct GGUF
-- llama.cpp / llama-server
-
-The local Docker environment runs the backend, PostgreSQL, pgvector, embedding indexer, frontend, and optional LLM services.
-
-The same embedding model is used for indexing and chat retrieval.
-
-### Production
-
-Production uses hosted AI providers while preserving the retrieval and evidence-validation pipeline.
-
-The production AI stack includes:
-
-- Cloudflare Workers AI
-- BGE-M3 embeddings
-- Hosted Qwen-based LLM generation
-- PostgreSQL + pgvector
-- Redis / Valkey rate limiting
-
-The production environment uses the same chat endpoint, pgvector retrieval, score filtering, and evidence verification as the local pipeline.
+The embedding and chat compatibility base URLs end in the Cloudflare account's `/ai/v1` path. Hosted embedding settings are required for semantic retrieval. Hosted LLM settings enable generation and tool calls. Structured catalogue requests and the rest of the application can run without AI credentials in development.
 
 ---
 
@@ -294,8 +269,6 @@ The backend exposes public venue APIs, admin and editor APIs, moderation workflo
 | Vector Search | pgvector |
 | ORM & Migrations | SQLAlchemy, Alembic |
 | AI / RAG | Embeddings, Semantic Search, RAG, LLM |
-| Local Embeddings | Sentence Transformers, ModernBERT |
-| Local LLM | Qwen2.5, llama.cpp |
 | Production AI | Cloudflare Workers AI |
 | Rate Limiting | Redis / Valkey |
 | Containerization | Docker, Docker Compose |
@@ -390,7 +363,9 @@ docker compose up -d --build
 docker compose ps -a
 ```
 
-The default local configuration uses `RAG_MODE=local`.
+Development uses the same hosted AI integration as production. The default stack starts PostgreSQL, migrations, the backend and frontend. To exercise semantic search, set the hosted embedding configuration in .env, then start the hosted indexer with `docker compose --profile hosted-indexing up -d indexer`. Configure the hosted chat settings to exercise generation. Use test credentials and test venue data for development.
+
+The production Docker target sets APP_ENV=production and runs migrations before Uvicorn. The production Compose overlay uses the deployment database and storage configuration and enables the hosted indexer. Its database service is excluded from the default deployment profile.
 
 ### Local Services
 
@@ -456,6 +431,8 @@ docker compose --env-file .env.example -p venue-mvp-check down
 Additional technical documentation is available in the repository:
 
 - [Architecture and Git Workflow](docs/architecture.md)
+- [Assistant quality audit](docs/assistant-quality-audit.md)
+- [Retrieval evaluation](docs/rag-retrieval-evaluation.md)
 - [Data Model](docs/data-model.md)
 - [API Contract](docs/api-contract.md)
 - [Assistant API Contract](docs/assistant-api-contract.md)

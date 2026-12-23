@@ -14,14 +14,19 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from app.assistant.catalogue import (
+    ALTERNATIVE_PREFIX, attribute_question, catalogue_name, match_public_venue, name_key,
+)
 from app.assistant.context import (
-    SearchContext, comparison_names, follow_up_comparison_criteria, resolve_context, resolve_public_comparison,
-    structured_comparison, structured_multi_search,
+    SearchContext, comparison_names, follow_up_comparison_criteria, pending_preference, resolve_context,
+    resolve_public_comparison, structured_comparison, structured_multi_search,
 )
 from app.assistant.generation import generate_plan, render_answer, review_quote
-from app.assistant.preferences import LABELS
+from app.assistant.intent import apply_search_intent, interpret
+from app.assistant.preferences import LABELS, score_intent, short_preference, validate_rating_thresholds
 from app.assistant.schemas import (
-    MAX_ANSWER_LENGTH, MAX_SNIPPET_LENGTH, MAX_SOURCES, ChatRequest, ChatResult, NoEvidence, Retrieved, SourceCard,
+    MAX_ANSWER_LENGTH, MAX_SEEN_VENUES, MAX_SNIPPET_LENGTH, MAX_SOURCES, ActiveSearch, ChatRequest, ChatResult,
+    ConversationState, HistoryTurn, NoEvidence, Retrieved, SourceCard,
 )
 from app.categories import TURKISH_LOWER, category_key
 from app.models import Photo, Place
@@ -29,7 +34,7 @@ from app.photo_storage import is_managed, managed_photo_url
 from app.place_queries import physical_venue_key, place_filter_conditions, public_fields
 from app.places import public_router
 from app.rag.embeddings import EmbeddingLoader, EmbeddingProvider, normalize_embedding
-from app.rag.providers.llm.interface import GenerationLoader, GenerationSettings, NativeToolProvider
+from app.rag.providers.llm.interface import GenerationLoader, GenerationSettings
 from app.rag.repository import (
     PlaceEvidence, live_place_sources, metadata_place_sources, revalidate_place_sources, search_chunks,
     sibling_evaluation_ids,
@@ -45,6 +50,8 @@ photo_url = TypeAdapter(PhotoUrl)
 DEFAULT_MAX_DISTANCE = 0.48
 MIN_DISTANCE_GAP = 0.035
 SENTENCE_BREAK = re.compile(r"(?<=[.!?])\s+")
+CLEANLINESS_CONTENT = r"\m(?:temiz|hijyen|kirli|pis\M)"
+CLEANLINESS_MENTION = re.compile(CLEANLINESS_CONTENT.replace(r"\m", r"\b").replace(r"\M", r"\b"), re.IGNORECASE)
 CARD_SOURCE_TYPES = {"short_review": "short_review", "body": "historical_review", "metadata": "venue_metadata"}
 SCORE_PHRASES: dict[ScoreDimension, tuple[str, str]] = {
     "taste_score": ("lezzeti iyi", "lezzeti çok iyi"),
@@ -155,6 +162,8 @@ def _revalidate_evidence(
         key(item): item for item in revalidate_place_sources(
             db, snapshots, district=context.district, category=context.category,
             min_rating=context.min_rating, score_filters=context.score_filters, exact_scores=context.exact_scores,
+            excluded_categories=context.excluded_categories, excluded_districts=context.excluded_districts,
+            excluded_venue_keys=context.excluded_venue_keys,
         )
     }
     return [
@@ -191,7 +200,7 @@ def _semantic_evidence(db: Session, loader: EmbeddingLoader, context: SearchCont
         if len(hits) == 2 and hits[1].cosine_distance - hits[0].cosine_distance < MIN_DISTANCE_GAP:
             return []
         best = hits[0]
-        if context.original_question:
+        if context.wants_reason:
             best = _reason_excerpt(
                 db, provider, best, query,
                 original_question=context.original_question if context.original_question != context.query else None,
@@ -207,7 +216,7 @@ def _semantic_evidence(db: Session, loader: EmbeddingLoader, context: SearchCont
             except Exception as exc:
                 raise AssistantUnavailable("semantic_retrieval") from exc
             best = _with_support(best, supporting)
-        return _revalidate_evidence(db, [best], context) if context.original_question else [best]
+        return _revalidate_evidence(db, [best], context) if context.wants_reason else [best]
     finally:
         inference_slot.release()
 
@@ -270,10 +279,11 @@ def _recommendation_answer(context: SearchContext, count: int, *, partial: bool 
 
 
 def _metadata_reply(
-    db: Session, context: SearchContext, *, browse_categories: bool = False, max_results: int = MAX_SOURCES,
+    db: Session, context: SearchContext, *, max_results: int = MAX_SOURCES, allow_unfiltered: bool = False,
 ) -> ChatResult | None:
-    if not any((
+    if not allow_unfiltered and not any((
         context.category, context.district, context.min_rating, context.score_filters,
+        context.excluded_categories, context.excluded_districts,
     )):
         return None
     filters = {
@@ -281,7 +291,7 @@ def _metadata_reply(
         "exact_scores": sorted(context.exact_scores) or None,
     }
     grouped = context.confirmed_scores and not (context.category or context.query or context.place_ids)
-    limit = 1 if context.query or (context.bare_category and not browse_categories) else max_results
+    limit = 1 if context.query else max_results
     matches = metadata_place_sources(db, **context.scope, limit=limit, group_by_category=grouped)
     if not matches:
         return None
@@ -300,6 +310,11 @@ def _metadata_reply(
             for item in matches
         ]
         answer = "Aradığın puan ölçütlerini karşılıyor.\n" + "\n".join(reasons)
+        if context.query:
+            answer += " Aradığın diğer özellikleri doğrulayamadım."
+    elif context.wants_reason:
+        reasons = [f"{item.place_name} · {item.category} · {item.district} · Tadimetre {item.rating:g}/5" for item in matches]
+        answer = "Arama ölçütlerinle eşleşiyor.\n" + "\n".join(reasons)
         if context.query:
             answer += " Aradığın diğer özellikleri doğrulayamadım."
     else:
@@ -364,7 +379,7 @@ def _comparison_answer(evidence: Sequence[PlaceEvidence], *, include_notes: bool
 
 
 def _compare_places(
-    db: Session, question: str, context: SearchContext, settings: GenerationSettings, count: int,
+    db: Session, question: str, context: SearchContext, settings: GenerationSettings | None, count: int,
     *, require_all: bool = True,
 ) -> ChatResult:
     if context.place_ids == []:
@@ -387,9 +402,11 @@ def _compare_places(
             sources=_source_cards(db, evidence), applied_filters=context.applied_filters,
             score_filters=context.score_filters or None, exact_scores=sorted(context.exact_scores) or None,
         )
-    evidence = [_live_support(db, item, context) for item in evidence]
-    db.rollback()
-    plan = generate_plan(settings, question, evidence, comparison=True)
+    plan = None
+    if settings is not None and reviews:
+        evidence = [_live_support(db, item, context) for item in evidence]
+        db.rollback()
+        plan = generate_plan(settings, question, evidence, comparison=True)
 
     # Refresh public metadata even when a candidate never had a usable review.
     metadata = metadata_place_sources(db, **context.scope, limit=MAX_SOURCES, include_scores=SCORE_DIMENSIONS)
@@ -410,65 +427,360 @@ def _compare_places(
     )
 
 
+def _catalogue_reply(
+    db: Session, ids: list[int], attribute: str | None, *, preferences: SearchContext | None = None,
+) -> ChatResult:
+    scope = SearchContext("", None, None, ids).scope
+    filters = _reply_filters(preferences)
+    records = metadata_place_sources(db, **scope, limit=MAX_SOURCES, include_scores=SCORE_DIMENSIONS)
+    if not records:
+        return NoEvidence(
+            status="insufficient_evidence", answer="Hangi mekanı kastettiğini biraz daha açık yazar mısın?",
+            **filters,
+        )
+    if attribute == "cleanliness":
+        evidence = live_place_sources(
+            db, **scope, limit=MAX_SOURCES, max_content_length=MAX_SNIPPET_LENGTH,
+            content_pattern=CLEANLINESS_CONTENT,
+        )
+        notes = []
+        for item in evidence:
+            if match := CLEANLINESS_MENTION.search(item.content):
+                excerpt = item.content[max(0, match.start() - 35):]
+                notes.append(f"{item.place_name} · {review_quote(item, excerpt, max_length=120)}")
+        if notes:
+            return Retrieved(
+                status="retrieval_only", answer="\n".join(notes), sources=_source_cards(db, evidence), **filters,
+            )
+    elif attribute == "district":
+        return Retrieved(
+            status="retrieval_only", answer="\n".join(f"{item.place_name} · {item.district}" for item in records),
+            sources=_source_cards(db, records), **filters,
+        )
+    elif attribute == "address":
+        addresses = dict(db.execute(select(Place.id, Place.address).where(
+            *public_fields, Place.id.in_([item.place_id for item in records]),
+        )).all())
+        records = [item for item in records if addresses.get(item.place_id)]
+        if records:
+            return Retrieved(
+                status="retrieval_only", sources=_source_cards(db, records), **filters,
+                answer="\n".join(f"{item.place_name} · {addresses[item.place_id]}" for item in records),
+            )
+    elif attribute == "rating":
+        return Retrieved(
+            status="retrieval_only", sources=_source_cards(db, records), **filters,
+            answer="\n".join(
+                f"{item.place_name} · Tadimetre {format(item.rating.normalize(), 'f').replace('.', ',')}/5" for item in records
+            ),
+        )
+    elif attribute in SCORE_DIMENSIONS:
+        scores = [item for item in records if attribute in item.scores]
+        if scores:
+            answer = "\n".join(
+                f"{item.place_name} · {LABELS[attribute]} puanı {format(item.scores[attribute], 'g').replace('.', ',')}/5"
+                for item in scores
+            )
+            return Retrieved(
+                status="retrieval_only", answer=answer, sources=_source_cards(db, scores), **filters,
+            )
+    elif attribute is None:
+        return Retrieved(
+            status="retrieval_only", answer=f"Aradığın mekan {records[0].place_name} 👇",
+            sources=_source_cards(db, records), **filters,
+        )
+    return NoEvidence(
+        status="insufficient_evidence", answer="Bu konuda doğrulayabileceğim yeterli değerlendirme yok.", **filters,
+    )
+
+
+def _reply_filters(context: SearchContext | None) -> dict:
+    return {
+        "applied_filters": context.applied_filters if context else [],
+        "score_filters": (context.score_filters or None) if context else None,
+        "exact_scores": (sorted(context.exact_scores) or None) if context else None,
+    }
+
+
+def _conversation_reply(
+    db: Session, state: ConversationState | None, reply: ChatResult, context: SearchContext | None = None,
+    *, awaiting_preference: bool = False, keep_reference: bool = False,
+) -> ChatResult:
+    if state is None:
+        return reply
+    ids = [source.venue_id for source in reply.sources]
+    keys = db.scalars(select(physical_venue_key).where(*public_fields, Place.id.in_(ids))) if ids else ()
+    seen = list(dict.fromkeys([*state.seen_venue_keys, *keys]))
+    search = state.search
+    recommendation = state.last_recommendation
+    if context is not None and not context.wants_reason:
+        search = ActiveSearch(
+            query=context.query, district=context.district, category=context.category,
+            score_filters=context.score_filters, exact_scores=sorted(context.exact_scores),
+            min_rating=float(context.min_rating) if context.min_rating is not None else None,
+            excluded_categories=list(context.excluded_categories), excluded_districts=list(context.excluded_districts),
+            confirmed_scores=context.confirmed_scores,
+            awaiting_preference=awaiting_preference, venue_ids=ids,
+        )
+        if ids:
+            recommendation = search
+    return reply.model_copy(update={"conversation": ConversationState(
+        search=search, recommendation=recommendation, reference_ids=ids or (state.reference_ids if context is None or keep_reference else []),
+        seen_venue_keys=seen[:MAX_SEEN_VENUES],
+        seen_limit_reached=state.seen_limit_reached or len(seen) > MAX_SEEN_VENUES,
+    )})
+
+
+def _informational_attribute(
+    db: Session, message: str, reference_ids: list[int], search_history: list[HistoryTurn],
+) -> tuple[list[int], str] | None:
+    question = attribute_question(db, message, reference_ids)
+    if (
+        question and reference_ids and search_history and not message.endswith("?")
+        and short_preference(message.translate(TURKISH_LOWER).lower())
+        and pending_preference(db, search_history) is not None
+    ):
+        return None
+    return question
+
+
 def respond(
     db: Session, request: ChatRequest, loader: EmbeddingLoader, generation_loader: GenerationLoader,
 ) -> ChatResult:
+    state = request.conversation
+    name = name_key(request.message)
+    full_name_match = match_public_venue(db, name)
+    exact_name = full_name_match is not None and full_name_match[0] == 0
+    unparsed_rating = not exact_name and validate_rating_thresholds(request.message.translate(TURKISH_LOWER).lower())
+    search_snapshot = None
+    preferences = None
+    if state is not None:
+        request = request.model_copy(update={"history": []})
+        reference_ids = state.reference_ids
+        question = None if exact_name else attribute_question(db, request.message, reference_ids)
+        if state.search is not None:
+            preferences = SearchContext.from_search(state.search)
+            if (
+                state.search.awaiting_preference and not request.message.endswith("?")
+                and short_preference(request.message.translate(TURKISH_LOWER).lower())
+            ):
+                question = None
+    else:
+        search_history = []
+        reference_ids = []
+        for turn in request.history:
+            if _informational_attribute(db, turn.user_message, reference_ids, search_history) is None:
+                search_history.append(turn)
+                reference_ids = turn.venue_ids
+            elif turn.venue_ids:
+                reference_ids = turn.venue_ids
+        previous = search_history[-1] if search_history else (request.history[-1] if request.history else None)
+        if previous:
+            preferences = SearchContext(
+                "", previous.filters.district, previous.filters.category, None,
+                score_filters=previous.score_filters or {}, exact_scores=frozenset(previous.exact_scores or ()),
+            )
+        question = None if exact_name else _informational_attribute(db, request.message, reference_ids, search_history)
+        search_snapshot = previous if not search_history else None
+        request = request.model_copy(update={"history": search_history})
+
+    if exact_name:
+        return _conversation_reply(db, state, _catalogue_reply(db, full_name_match[1], None, preferences=preferences))
+    if unparsed_rating:
+        return _conversation_reply(db, state, NoEvidence(
+            status="insufficient_evidence",
+            answer="Puan ölçütünü belirtir misin? Örneğin genel puanı en az 4 veya lezzet puanı en az 4.",
+            **_reply_filters(preferences),
+        ))
+    if question is not None and (state is None or question[0]):
+        ids, attribute = question
+        return _conversation_reply(db, state, _catalogue_reply(db, ids, attribute, preferences=preferences))
+
     workflow = structured_comparison(request.message)
     follow_up = follow_up_comparison_criteria(request.message)
     names = comparison_names(request.message) if workflow is None and follow_up is None else []
     comparison_requested = bool(names or workflow or follow_up is not None)
     comparison_settings = _load_generation(generation_loader) if comparison_requested else None
-    if comparison_settings is not None and isinstance(comparison_settings.provider, NativeToolProvider):
+    if comparison_requested:
         if follow_up is not None:
-            ids = request.history[-1].venue_ids if request.history else []
+            ids = reference_ids
             if len(ids) < 2:
-                return NoEvidence(
+                return _conversation_reply(db, state, NoEvidence(
                     status="insufficient_evidence", answer="Karşılaştırmak istediğin mekanları belirtir misin?",
                     applied_filters=[],
-                )
-            context = resolve_context(db, request, browse_categories=True, comparison_criteria=follow_up)
+                ))
+            context = resolve_context(
+                db, request, comparison_criteria=follow_up, reference_ids=ids, search_snapshot=search_snapshot,
+            )
             if context.clarification or context.query:
-                return NoEvidence(
+                return _conversation_reply(db, state, NoEvidence(
                     status="insufficient_evidence",
                     answer=context.clarification or "Bu ölçütü doğrulamak için yeterli değerlendirme bulamadım.",
-                    applied_filters=context.applied_filters,
-                    score_filters=context.score_filters or None,
-                    exact_scores=sorted(context.exact_scores) or None,
-                )
+                    **_reply_filters(context),
+                ))
             keys = dict(db.execute(select(Place.id, physical_venue_key).where(
                 *public_fields, Place.id.in_(ids),
             )).all())
             if len(keys) != len(ids):
-                return _no_matching(context)
+                return _conversation_reply(db, state, _no_matching(context))
             distinct = {}
             for evaluation_id in ids:
                 distinct.setdefault(keys[evaluation_id], evaluation_id)
             ids = list(distinct.values())
-            return _compare_places(
+            reply = _compare_places(
                 db, request.message, replace(context, place_ids=ids), comparison_settings, len(ids), require_all=False,
             )
+            return _conversation_reply(db, state, reply)
         if names and (ids := resolve_public_comparison(db, names)) is not None:
-            return _compare_places(db, request.message, SearchContext("", None, None, ids), comparison_settings, len(ids))
+            reply = _compare_places(db, request.message, SearchContext("", None, None, ids), comparison_settings, len(ids))
+            return _conversation_reply(db, state, reply)
         if workflow:
             criteria, count = workflow
-            comparison = resolve_context(db, request.model_copy(update={"message": criteria}), browse_categories=True)
+            comparison = resolve_context(
+                db, request.model_copy(update={"message": criteria}), search_snapshot=search_snapshot,
+            )
             if not (comparison.query or comparison.clarification) and any((
                 comparison.district, comparison.category, comparison.score_filters, comparison.min_rating,
             )):
-                return _compare_places(db, request.message, comparison, comparison_settings, count)
-    browse_categories = os.getenv("RAG_MODE", "local").strip() == "production"
-    if browse_categories and (multi := structured_multi_search(request.message)):
+                reply = _compare_places(db, request.message, comparison, comparison_settings, count)
+                return _conversation_reply(db, state, reply, comparison)
+    if multi := structured_multi_search(request.message):
         criteria, count = multi
-        context = resolve_context(db, request.model_copy(update={"message": criteria}), browse_categories=True)
+        context = resolve_context(
+            db, request.model_copy(update={"message": criteria}), search_snapshot=search_snapshot,
+        )
         if not (context.query or context.clarification) and context.category:
-            return _metadata_reply(db, context, browse_categories=True, max_results=count) or _no_matching(context)
-    context = resolve_context(db, request, browse_categories=browse_categories)
+            reply = _metadata_reply(db, context, max_results=count) or _no_matching(context)
+            return _conversation_reply(db, state, reply, context, awaiting_preference=reply.status == "insufficient_evidence")
+    alternative_prefix = ALTERNATIVE_PREFIX.match(request.message)
+    alternative = bool(alternative_prefix and not score_intent(request.message.lower()).confirmed)
+    match = None
+    if not (alternative or comparison_requested):
+        subject = catalogue_name(request.message)
+        match = full_name_match if subject == name else match_public_venue(db, subject)
+    if match is not None and match[0] == 0:
+        return _conversation_reply(db, state, _catalogue_reply(db, match[1], None, preferences=preferences))
+
+    criteria = request
+    if alternative and alternative_prefix:
+        criteria = request.model_copy(update={"message": request.message[alternative_prefix.end():].strip(" .?!")})
+    context = resolve_context(
+        db, criteria, reference_ids=reference_ids, search_snapshot=search_snapshot, continuing_search=alternative,
+    )
+    if match is not None and context.query and not context.clarification:
+        return _conversation_reply(db, state, _catalogue_reply(db, match[1], None, preferences=preferences))
+
+    interpreted = False
+    unresolved_query = context.query and (preferences is None or context.query != preferences.query)
+    if state is not None and not (context.wants_reason or comparison_requested) and (
+        question is not None or unresolved_query or context.clarification
+    ):
+        clarification = "Hangi mekanı veya hangi ölçütü istediğini biraz daha açık belirtir misin?"
+        try:
+            settings = generation_loader()
+        except Exception as exc:
+            logger.warning("Assistant intent unavailable kind=%s", type(exc).__name__)
+            settings = None
+            clarification_needed = True
+        else:
+            clarification_needed = False
+
+        result = interpret(db, settings, request.message, state.search, bool(reference_ids)) if settings else None
+        if result is not None:
+            plan, categories = result
+            if plan.action in {"lookup", "fact"} and not context.stated_constraints:
+                if plan.venue:
+                    subject = match_public_venue(db, catalogue_name(plan.venue))
+                    ids = subject[1] if subject else []
+                else:
+                    ids = reference_ids
+                reply = _catalogue_reply(db, ids, plan.attribute if plan.action == "fact" else None, preferences=preferences)
+                return _conversation_reply(db, state, reply)
+            if plan.action == "explain" and (recommendation := state.last_recommendation):
+                if not context.stated_constraints:
+                    context = replace(
+                        SearchContext.from_search(recommendation), wants_reason=True, place_ids=recommendation.venue_ids,
+                    )
+                    alternative = False
+                    interpreted = True
+            elif plan.action in {"search", "alternative"}:
+                if (updated := apply_search_intent(plan, context, preferences, categories)) is not None:
+                    alternative = alternative or plan.action == "alternative"
+                    scoped_ids = (reference_ids if plan.shown_only else context.place_ids) if not alternative else None
+                    context = replace(updated, place_ids=scoped_ids)
+                    interpreted = True
+            if not interpreted:
+                answer = (
+                    "Bu bilgiyi yayınlanmış mekan verilerinden doğrulayamıyorum."
+                    if plan.action == "unsupported" else clarification
+                )
+                return _conversation_reply(db, state, NoEvidence(
+                    status="insufficient_evidence", answer=answer, **_reply_filters(preferences),
+                ))
+        elif settings is not None or clarification_needed:
+            return _conversation_reply(db, state, NoEvidence(
+                status="insufficient_evidence", answer=context.clarification or clarification, **_reply_filters(preferences),
+            ))
+    if question is not None and not interpreted:
+        return _conversation_reply(db, state, _catalogue_reply(db, *question, preferences=preferences))
+
+    if alternative:
+        if state is not None and state.seen_limit_reached:
+            return _conversation_reply(db, state, NoEvidence(
+                status="insufficient_evidence", answer="Daha fazla tekrar etmeyen öneri için yeni bir sohbet başlatabilirsin.",
+                **_reply_filters(preferences),
+            ))
+        if state is not None:
+            shown_keys = state.seen_venue_keys
+        else:
+            shown_ids = {identifier for turn in request.history for identifier in turn.venue_ids}
+            shown_keys = list(db.scalars(select(physical_venue_key).where(Place.id.in_(shown_ids)))) if shown_ids else []
+        context = replace(context, excluded_venue_keys=tuple(shown_keys))
+        if state is not None and state.search is None and not any((
+            context.query, context.category, context.district, context.min_rating, context.score_filters,
+            context.excluded_categories, context.excluded_districts,
+        )):
+            categories = set(db.scalars(select(Place.category).where(
+                *public_fields, Place.id.in_(reference_ids),
+            ))) if reference_ids else set()
+            if len(categories) == 1:
+                context = replace(context, category=categories.pop())
+            else:
+                return _conversation_reply(db, state, NoEvidence(
+                    status="insufficient_evidence", answer="Hangi tür mekana alternatif bakayım?",
+                    applied_filters=[],
+                ))
+    if interpreted and not (alternative or context.wants_reason or any((
+        context.query, context.category, context.district, context.min_rating, context.score_filters,
+        context.excluded_categories, context.excluded_districts,
+    ))):
+        return _conversation_reply(db, state, NoEvidence(
+            status="insufficient_evidence", answer="Nasıl bir mekan aradığını biraz daha açık belirtir misin?",
+            **_reply_filters(preferences),
+        ))
     if context.clarification:
-        return NoEvidence(status="insufficient_evidence", answer=context.clarification, applied_filters=[])
+        reply = NoEvidence(status="insufficient_evidence", answer=context.clarification, **_reply_filters(context))
+        return _conversation_reply(db, state, reply, context if context.excluded_categories or context.excluded_districts else None)
     if not _has_candidates(db, context):
-        return _no_matching(context)
-    if (context.score_filters or context.bare_category) and not context.query:
-        return _metadata_reply(db, context, browse_categories=browse_categories) or _no_matching(context)
+        reply = _no_matching(context)
+        if alternative:
+            reply = reply.model_copy(update={"answer": "Bu ölçütlerle gösterebileceğim başka bir mekan kalmadı."})
+        return _conversation_reply(db, state, reply, context, keep_reference=bool(alternative))
+    structured = context.score_filters or context.bare_category or alternative or (
+        state is not None and (
+            context.district or context.category or context.min_rating or context.excluded_categories or context.excluded_districts
+        )
+    )
+    if structured and not context.query:
+        reply = _metadata_reply(db, context, allow_unfiltered=bool(alternative)) or _no_matching(context)
+        return _conversation_reply(db, state, reply, context, awaiting_preference=reply.status == "insufficient_evidence")
+    reply = _grounded_reply(db, request.message, context, loader, None if interpreted else generation_loader)
+    return _conversation_reply(db, state, reply, context, keep_reference=bool(alternative))
+
+
+def _grounded_reply(
+    db: Session, question: str, context: SearchContext, loader: EmbeddingLoader, generation_loader: GenerationLoader | None,
+) -> ChatResult:
     if context.query:
         # Release the catalogue read transaction before loading a model or running inference.
         db.rollback()
@@ -481,11 +793,11 @@ def respond(
     if evidence:
         if not context.query:
             evidence = [_live_support(db, item, context) for item in evidence]
-        settings = comparison_settings if comparison_requested else _load_generation(generation_loader)
+        settings = _load_generation(generation_loader) if generation_loader else None
         if settings is not None:
             # Do not hold the retrieval transaction open during generation.
             db.rollback()
-            plan = generate_plan(settings, request.message, evidence)
+            plan = generate_plan(settings, question, evidence)
             evidence = _revalidate_evidence(db, evidence, context)
     if not evidence:
         if not _has_candidates(db, context):

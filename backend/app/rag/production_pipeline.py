@@ -1,5 +1,4 @@
 import os
-from typing import Literal
 
 from app.rag.providers.embeddings.hosted import HostedEmbeddingProvider
 from app.rag.providers.http import JsonEndpoint, timeout_seconds
@@ -7,11 +6,7 @@ from app.rag.providers.llm.hosted import HostedLLMProvider
 from app.rag.providers.llm.interface import GenerationSettings
 
 
-def load_embeddings(
-    *, allow_download: bool = False, device: Literal["auto", "cpu", "cuda"] = "auto",
-) -> HostedEmbeddingProvider:
-    if allow_download or device != "auto":
-        raise ValueError("--download and --device apply only to local embeddings")
+def load_embeddings() -> HostedEmbeddingProvider:
     timeout = timeout_seconds(os.getenv("RAG_HOSTED_EMBEDDING_TIMEOUT_SECONDS") or "10")
     endpoint = JsonEndpoint.hosted(
         os.getenv("RAG_HOSTED_EMBEDDING_BASE_URL", "").strip(), timeout,

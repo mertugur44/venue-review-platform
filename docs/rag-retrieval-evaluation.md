@@ -1,6 +1,6 @@
 # Türkçe mekan arama değerlendirme taslağı
 
-Venue Review Platform için seçim ölçütü, Türkçe bir sorgunun doğru mekanı ve sorguyu destekleyen değerlendirme metnini ne kadar üst sırada bulduğudur. İlk karşılaştırma Granite 97M, YTÜ ModernBERT-TR-Embed, Harrier 270M ve önceki araştırmada güçlü bir Türkçe referans olan Multilingual E5 Base ile yapılır. Bu taslak 30 sorgu tanımlar. Sonuç etiketleri gerçek mekan verisiyle tamamlanır.
+Bu değerlendirme 30 Türkçe sorgu ile Cloudflare Workers AI ve pgvector semantik aramasının doğru mekanı ve doğrulanmış değerlendirme metnini bulma oranını ölçer.
 
 ## 1. Evaluation veri şeması
 
@@ -105,65 +105,10 @@ Küçük sette oranların yanında payı ve paydayı raporla. **Hit örneği** `
 
 Sıralama metriklerini eşiği uygulamadan ölç. FPR için ayrı bir cosine mesafesi eşiğini, gerçek korpustan ayrılmış geliştirme örneklerinde her model için sabitle. Geliştirme verisinde önceden tanımlanan ortak Hit@3 kayıp sınırını aşmayan eşiklerden en düşük FPR’yi vereni seç. Böylece bütün sorguları reddetmek avantaj sağlamaz. Finalde eşiği aynen uygula ve FPR ile birlikte eşik sonrası answerable Hit@3’ü göster. Uygun geliştirme etiketi veya dolu SQL kümesine sahip kanıtsız örnek yoksa ölçülemeyen oranı işaretle. Ham top-k’nın sonuç döndürme oranı ayrıca gösterilebilir. İlk sıradaki alıntının yeterliliği ve E grubunda ilk üçte açıkça ters kanıt sunulan sorgu sayısı ayrıca raporlanır.
 
-## 5. Benchmark çalıştırma protokolü
+## 5. Çalıştırma protokolü
 
-| Sabit | Çalıştırma kuralı |
-| --- | --- |
-| Cihaz ve çalışma ortamı | Aynı Ryzen 9 8940HX makine, prize bağlı aynı güç profili ve aynı işletim/çalışma ortamı. CPU zorunlu referans. RTX 5060 karşılaştırması ayrı bir koşu. Aynı testte CPU ve GPU rakamlarını birleştirme. |
-| Hassasiyet ve backend | Ortak CPU referansı FP32 ve aynı yerel runtime. GPU çalıştırılırsa bütün adayların ortak desteklediği tek hassasiyet ve aynı CUDA koşulu. INT8, ONNX veya başka optimizasyonlar ayrı koşu. Her model için sürüm, revision, pooling ve normalizasyon kaydedilir. |
-| Token bütçesi | İlk karşılaştırmada tokenizer üst sınırı her adayda **128 token**. Special token ve modelin zorunlu talimatı bütçeye dahil. Tokenizer modele özgüdür. Aynı ham parçalar kullanılır. Herhangi bir adayın kırptığı ortak parça varsa önce sınırları herkes için düzelt, sonra korpusu sabitle. Sorgu kırpması varsa raporla. |
-| Sorgular ve prompt | Aynı sorgu yazımı, aynı `semantic_query`, aynı SQL koşulları. Granite düz metin, YTÜ `query` prompt’u, Harrier `web_search_query`, E5 Base `query:` ve `passage:` ile çalışır. Her modelin prompt biçimi koşu boyunca sabit kalır. |
-| PostgreSQL ve pgvector | Aynı sürüm, ayar, sorgu yolu, public koşulları, adaylar ve parça kimlikleri. İzole test veritabanında aynı snapshot’tan model başına kopya al. Her kopyada aynı parçaların yalnızca o modelle üretilmiş embeddingleri bulunur. Tam cosine sıralaması kullanılır. |
-| Batch ve thread | Sorgu batch’i **1**, doküman batch’i **8**, eşzamanlı sorgu **1**. CPU runtime’da başlangıç **8 intra-op**, destekleniyorsa **1 inter-op** thread. Bir aday batch’i karşılayamazsa ortak yeni değerle tüm adayları yeniden ölç. DB ve uygulama süreç sayısını sabit tut. |
-| Soğuk ve sıcak koşu | Her adayda **5** bağımsız süreç başlangıcı ve aynı ilk sorgu. Yerel disk önbelleğinin durumu sabit ve raporda belirtilir. Her sıcak oturumdan önce aynı **10** ölçüm dışı embedding ve SQL çalışması. Ardından aynı 30 sorgu, sabit tohumla karıştırılmış sırada **10 tur**. Donanım etkisini azaltmak için adayların çalışma sırasını döndür. |
-
-| Ölçüm | Başlangıç ve bitiş |
-| --- | --- |
-| Cold model load | Yeni süreçte yerel model/tokenizer yükleme çağrısından kullanıma hazır olana kadar. |
-| First query | Yükleme sonrası ilk kullanıcı sorgusunun hazır sonuç süresi. Cold load ayrı raporlanır. |
-| Warm embedding p50/p95 | Sorgu metninin tokenizer’a verilmesinden normalize vektörün çağırana dönmesine kadar. GPU koşusunda senkronizasyon ve gerekli aktarım dahil. |
-| Search p50/p95 | Hazır vektörle SQL çağrısından sonuç satırları alınıncaya kadar. Filtreleme, kaynak doğrulaması ve mesafe sıralaması dahil. |
-| End-to-end p50/p95 | Sorgunun servis girişinden tekilleştirilmiş mekan ve kanıt listesinin hazır olmasına kadar. Her istek için doğrudan ölçülür. |
-| Full indexing time, chunks/sec | Model hazır ve ortak parçalar belli iken ilk belge batch’inden son DB commit’ine kadar. Tokenization, embedding, normalizasyon ve yazım dahil. `chunks/sec = başarıyla yazılan parça / toplam süre`. |
-| Idle RAM, peak RAM, peak VRAM | Model yüklü ve boşta süreç RSS’si, arama ve indeksleme sırasında ayrı tepe RSS. GPU koşusunda süreç bazlı tepe VRAM. Model yüklemeden önceki değer ve örnekleme aralığı raporlanır. |
-
-## 6. Model seçim matrisi
-
-Ön koşullar, ağırlık dosyaları yerelde hazır olduğunda çevrimdışı çalışabilme, API anahtarı gerektirmeme, projenin dağıtımına uygun lisans ve hedef CPU’da çalışabilirlik. Uygunluk araştırmadan ve çalışma kaydından doğrulanır. Uygun modeller aşağıdaki başlangıç ağırlıklarıyla puanlanır. Kalite tarafına toplam **65 puan** ayrılması, bu ürün için yanlış mekanı veya zayıf kanıtı göstermenin birkaç KiB depolama ya da kısa bir gecikmeden daha önemli olmasına dayanır.
-
-| Ölçüt | Ağırlık | Puanlama | Gerekçe |
-| --- | ---: | --- | --- |
-| Türkçe retrieval kalitesi | 35 | A/C/D/F için MRR@10 ve nDCG@3 eşit ağırlıkla. | Doğru mekanın ilk sıralarda çıkması ve kısmi kanıtın derecesi temel ürün işlevi. |
-| Olumsuzluk ve paraphrase dayanıklılığı | 20 | E grubunda Hit@3 ve B çiftlerinde top-3 consistency eşit ağırlıkla. Sıra kaybı ve ters kanıt sayısı beraber incelenir. | Benzer kelimeler farklı niyet taşıyabilir. Aynı niyet farklı söyleyişle aynı mekanı bulabilmeli. B/E ana kalite puanına bu yüzden ikinci kez girmez. |
-| Kanıt yetersizken öneri sunmama | 10 | SQL kümesi dolu G sorgularında `1 − FPR`. | Tam sıralama her zaman aday bulabilir. Desteksiz öneri riski başlı başına ölçülür. |
-| Gecikme | 15 | Önceden belirlenen CPU end-to-end p95 bütçesi. Embedding ve SQL ayrımı teşhis için. | Kullanıcı bekleme süresini hisseder. İndeksleme seyrek çalıştığı için ayrı raporlanır. |
-| Çalışma belleği | 8 | CPU tepe RAM bütçesi. GPU ayrıca raporlanır, CPU seçiminin parçası olarak iki kez puanlanmaz. | Model, uygulama ve PostgreSQL aynı makinede çalışabilmeli. |
-| Model boyutu | 4 | Kullanılan tek ağırlık formatının disk boyutu. | İlk kurulum, dağıtım ve önbellek maliyeti var. Sorgu kalitesine etkisi dolaylı. |
-| Vektör ve pgvector maliyeti | 3 | 100.000 parça için ham vektör baytı `100000 × (4d + 8)`. Fixture boyutu ve SQL ölçümü de raporlanır. | Bugünkü korpus küçük. Maliyet büyüme tahmininde anlamlı fakat gecikme sütununu tekrar saymamalı. |
-| Uygulama karmaşıklığı | 5 | Yerel yükleme, model prompt/pooling yolu ve seçilen çalışma ortamı için önceden tanımlı 0/50/100 ölçeği. | Bakımı etkiler. Basit model, açık kalite farkına ancak bu dar ağırlık kadar karşılık verir. |
-
-Oranları 0–100 ölçeğine çevir. Düşük değerin iyi olduğu maliyetlerde önceden iki sınır belirle. Hedef veya altı 100, üst maliyet sınırı veya üzeri 0, arası doğrusal. Karmaşıklıkta 100 standart yerel provider yolu, 50 belgeyle desteklenen ek adaptasyon, 0 özel ve bakımı üstlenilmemiş yol. Toplam puan `Σ(ağırlık × ölçüt_puanı / 100)`. Ölçülemeyen bir sütunu 0 varsayma ve ağırlığını diğer sütunlara dağıtma.
-
-Ağırlıkları sonuçları görmeden kaydet. Sonra kalite ve gecikme arasında 5 puan kaydırarak ve bir niyet grubunu sırayla çıkararak sıralamanın değişip değişmediğine bak. Üç paraphrase çifti veya birkaç G sorgusu sonucu belirliyorsa, kazanan ilan etmeden önce farkı doğuran niyetlere gerçek örnek ekle. Sayılar yakınsa doğru alıntıları ve CPU maliyetini sorgu düzeyinde karşılaştır.
-
-## 7. Gerçek mekan verisiyle tamamlama
-
-1. İlk pilot korpusunu izole bir snapshot olarak sabitle ve her sorgunun SQL aday listesini çıkar.
-2. İlçe ve kategori değerlerini korpusa göre doğrula. A–F’de yeterince güçlü örneği olmayan niyetleri model çalıştırılmadan önce düzenle. G grubunda hem SQL kümesi dolu ve kanıtı yetersiz sorguları hem varsa boş SQL filtrelerini kapsa.
-3. Mekan kimliklerini, 0/1/2 puanları, gerçek alıntıları, nedenleri, kaynak parmak izlerini ve son answerability etiketlerini doldur. Paraphrase çiftlerini ve ters niyetli A04/E03 kontrolünü birlikte gözden geçir.
-4. Final 30 sorgu ve eşik ayarı için kullanılacak bağımsız geliştirme örneklerini ayrı sabitle. Her çıktı korpus sürümü, model revision, precision ve çalışma koşuluyla ilişkilendirilsin.
-5. Aynı korpusla dört modelin koşusunu yap. Etiketli sorgu başına sonuç, grup metrikleri, kaynak ölçümleri ve karar matrisini birlikte sakla. Üretim seçimi, bu sonuçlar tamamlandığında yapılır.
-
-## Yerel benchmark komutu
-
-`backend` dizininde embedding ortamından çalıştır. Adayların ağırlıkları önceden Hugging Face önbelleğinde bulunmalı. Komut inference sırasında çevrimdışı çalışır. RSS ölçümü için benchmark ortamında `psutil` gerekir.
-
-```powershell
-python -m benchmarks.rag_embeddings --device cuda --fixture <snapshot.json> --output <results.json>
-```
-
-`POSTGRES_*` değişkenleri Alembic ile hazırlanmış ayrı bir `venue_embedding_benchmark` veritabanını göstermeli. Komut her çalıştırmada geçici bir şema oluşturur ve sonunda kaldırır. CPU referansı için aynı girdilerle `--device cpu` kullan.
-
-Snapshot JSON dosyasında `provenance`, `venues` ve `grades` alanları bulunur. Her mekanın `id`, `name`, `district` ve `category` alanları ile varsa `short_review` metni ve `reviews` metin dizisi verilir. `grades`, 30 sorgu kimliğini ilgili mekan kimliği ve 0–2 puan sözlüklerine eşler. Yazılmamış mekan puanları 0 kabul edilir. Güçlü kanıtı bulunmayan sorgunun sonuçları kanıtsız sorgu olarak raporlanır.
-
-Ölçüm her aday için bir yeni süreç, 10 ısınma sorgusu ve varsayılan 10 tur kullanır. İlk sorgu süresi indeksleme sonrasında ölçülür. Ayrı eşik geliştirme verisi olmadan ham sonuç dönme oranı ve en iyi mesafeler raporlanır. Kalibre FPR bu koşuda boş kalır. Pilot veya sentetik snapshot üretim modeli seçimi için tek başına yeterli kanıt sağlamaz.
+1. Yayındaki mekan ve doğrulanmış değerlendirme snapshot’ını izole bir pgvector veritabanına yükle. Üretim verisine yazma.
+2. Model kimliğini, revizyonu, boyutu, sorgu ve belge ayarlarını sabitle. Aynı Cloudflare Workers AI ayarlarını API ve indeksleme işinde kullan.
+3. Önce model çağrısı yapmadan kategori, ilçe, puan, görünürlük ve konuşma kapsamını test et. Sağlayıcı sözleşmesi ve hata yollarını CI içinde sahte HTTP yanıtlarıyla doğrula.
+4. Sağlayıcı erişimi ve test bütçesi onaylandığında etiketli sorguları gerçek sağlayıcıyla çalıştır. Retrieval doğruluğunu, kanıtsız yanıt oranını, kaynak geçerliliğini ve embedding, SQL, toplam gecikme p50/p95 değerlerini ayrı kaydet. Tam indeksleme süresini ve sağlayıcı hata oranını ayrıca raporla.
+5. Kalibrasyon için değerlendirme setinden ayrı örnekler kullan. Model sürümü, kayıt kapsamı ve Cloudflare çalışma bölgesi veya gözlenen kısıtları sonuçlarla birlikte kaydet.
