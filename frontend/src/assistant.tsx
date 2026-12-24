@@ -5,6 +5,7 @@ import { displayLabel, TadimetreScore } from './components'
 import { analytics } from './analytics'
 import { Link } from './navigation'
 import { useSpeechInput } from './speech-input'
+import { useSpeechOutput } from './speech-output'
 import './assistant.css'
 
 const welcomeSessionKey = 'tadimetre.assistant.welcome-seen'
@@ -171,6 +172,68 @@ function ComparisonEvidence({ source, excerpt, lookupReviewer = false }: {
   )
 }
 
+function comparisonNotes(reply: AssistantReply) {
+  const tail = reply.answer.split('\n').slice(2 + comparisonDimensions.length).join('\n')
+  const notes = new Map<string, { source: AssistantSource; text: string; lookupReviewer?: boolean }>()
+  for (const record of tail.split(/\n(?=\d+\. (?:not · |mekan için ))/u)) {
+    // Only read the venue ordinal. The formatted payload has no separate author field.
+    const match = /^(\d+)\. not · ([\s\S]+)$/u.exec(record)
+    if (!match) continue
+    const [, ordinal, text] = match
+    const source = reply.sources[Number(ordinal) - 1]
+    if (source) notes.set(JSON.stringify([source.venue_id, text]), { source, text })
+  }
+  for (const source of reply.sources) {
+    const snippet = source.snippet.trim()
+    const quotedSnippet = `“${snippet}”`
+    const alreadyShown = Array.from(notes.values()).some((note) => {
+      if (note.source.venue_id !== source.venue_id) return false
+      // Match the complete quote in the backend envelope without reading its author.
+      return note.text === snippet || note.text === quotedSnippet ||
+        (!note.text.startsWith('“') && note.text.endsWith(` · ${quotedSnippet}`))
+    })
+    if (snippet && !alreadyShown) {
+      notes.set(JSON.stringify([source.venue_id, snippet]), { source, text: source.snippet, lookupReviewer: true })
+    }
+  }
+  return [...notes.values()]
+}
+
+function spokenAnswer({ reply, shownVenueIds }: Pick<DisplayTurn, 'reply' | 'shownVenueIds'>) {
+  const comparison = comparisonRows(reply)
+  const lines: string[] = []
+  if (comparison) {
+    for (const { label, scores } of comparison) {
+      const values = scores.map((score, index) => {
+        const name = reply.sources[index].name
+        return score === '—' ? name + ' için puan yok' : name + ' beş üzerinden ' + score
+      })
+      lines.push(label + '. ' + values.join(', ') + '.')
+    }
+    for (const { source, text } of comparisonNotes(reply)) {
+      lines.push(source.name + ' için değerlendirme. ' + text)
+    }
+  } else {
+    lines.push(reply.answer)
+    const sources = reply.sources.filter(({ venue_id }) => shownVenueIds.includes(venue_id))
+    if (reply.sources.length === 0 || sources.length) {
+      for (const { label, value } of reply.applied_filters) lines.push(label + ' ' + value + '.')
+    }
+    for (const source of sources) {
+      lines.push(source.name + '. ' + displayLabel(source.district) + ', ' + displayLabel(source.category) +
+        '. Tadimetre puanı beş üzerinden ' + String(source.rating).replace('.', ',') + '.')
+      if (reply.status === 'retrieval_only' && source.snippet && !reply.answer.includes(source.snippet)) {
+        lines.push('Değerlendirme. ' + source.snippet)
+      }
+    }
+  }
+  return lines.join(' ')
+    .replace(/\[([^\]]+)\]\([^)]+\)/gu, '$1')
+    .replace(/(?:[a-z]+:\/\/|www\.|\/mekanlar\/|\b(?:[\p{L}\d-]+\.)+[\p{L}]{2,}\/?)\S*/giu, ' ')
+    .replace(/\b([1-5](?:[.,]5)?)\s*\/\s*5\b/gu, 'beş üzerinden $1')
+    .replace(/\s+/gu, ' ').trim()
+}
+
 function Answer({ reply, shownVenueIds, dismiss }: {
   reply: AssistantReply
   shownVenueIds: number[]
@@ -178,34 +241,10 @@ function Answer({ reply, shownVenueIds, dismiss }: {
 }) {
   const comparison = comparisonRows(reply)
   if (comparison) {
-    const tail = reply.answer.split('\n').slice(2 + comparisonDimensions.length).join('\n')
-    const notes = new Map<string, { source: AssistantSource; text: string }>()
-    for (const record of tail.split(/\n(?=\d+\. (?:not · |mekan için ))/u)) {
-      // Only read the venue ordinal. The formatted payload has no separate author field.
-      const match = /^(\d+)\. not · ([\s\S]+)$/u.exec(record)
-      if (!match) continue
-      const [, ordinal, text] = match
-      const source = reply.sources[Number(ordinal) - 1]
-      if (source) notes.set(JSON.stringify([source.venue_id, text]), { source, text })
-    }
-    const evidence = Array.from(notes, ([key, { source, text }]) => (
-      <ComparisonEvidence key={key} source={source} excerpt={text} />
+    const evidence = comparisonNotes(reply).map(({ source, text, lookupReviewer }) => (
+      <ComparisonEvidence key={JSON.stringify([source.venue_id, text])} source={source} excerpt={text} lookupReviewer={lookupReviewer} />
     ))
-    for (const source of reply.sources) {
-      const snippet = source.snippet.trim()
-      const quotedSnippet = `“${snippet}”`
-      const alreadyShown = Array.from(notes.values()).some((note) => {
-        if (note.source.venue_id !== source.venue_id) return false
-        // Match the complete quote in the backend envelope without reading its author.
-        return note.text === snippet || note.text === quotedSnippet ||
-          (!note.text.startsWith('“') && note.text.endsWith(` · ${quotedSnippet}`))
-      })
-      if (snippet && !alreadyShown) {
-        evidence.push(
-          <ComparisonEvidence key={`source-${source.venue_id}`} source={source} excerpt={source.snippet} lookupReviewer />,
-        )
-      }
-    }
+
     return (
       <div className="assistant-answer">
         <ComparisonTable rows={comparison} sources={reply.sources} dismiss={dismiss} />
@@ -240,7 +279,11 @@ export function Assistant({ isHome }: { isHome: boolean }) {
   const modal = welcome || mobile
   const welcomeSeen = useRef(false)
   const [draft, setDraft] = useState('')
+  const dictated = useRef(false)
+  const readNext = useRef(false)
+  const output = useSpeechOutput(open)
   const voice = useSpeechInput(open, (text) => {
+    dictated.current = true
     setDraft((current) => current + (current && !/\s$/.test(current) ? ' ' : '') + text)
   })
   const voiceActive = voice.phase !== 'idle'
@@ -261,6 +304,14 @@ export function Assistant({ isHome }: { isHome: boolean }) {
   const canSend = !sending && !retryUntil && !voiceActive && draft.trim().length > 0
 
   useEffect(() => () => request.current?.abort(), [])
+
+  useEffect(() => {
+    if (!open) readNext.current = false
+    if (!readNext.current || sending) return
+    readNext.current = false
+    const last = turns.at(-1)
+    if (last && output.autoRead) output.play(turns.length - 1, spokenAnswer(last))
+  }, [open, sending, turns, output.autoRead, output.play])
 
   useEffect(() => {
     if (!isHome) {
@@ -333,12 +384,17 @@ export function Assistant({ isHome }: { isHome: boolean }) {
   }, [retryUntil])
 
   function dismiss(restoreFocus = true) {
+    readNext.current = false
+    output.stop()
     voice.cancel()
     restoreLauncherFocus.current = restoreFocus
     setView('closed')
   }
 
   function reset() {
+    readNext.current = false
+    dictated.current = false
+    output.stop()
     voice.cancel()
     request.current?.abort()
     request.current = null
@@ -354,6 +410,10 @@ export function Assistant({ isHome }: { isHome: boolean }) {
     const message = draft.trim()
     if (!message || request.current || voiceActive || retryUntil > Date.now()) return
 
+    const wasDictated = dictated.current
+    readNext.current = wasDictated && output.autoRead && output.supported
+    dictated.current = false
+    output.stop()
     voice.cancel()
     analytics.track('assistant_question')
     const controller = new AbortController()
@@ -376,6 +436,8 @@ export function Assistant({ isHome }: { isHome: boolean }) {
       })
     } catch (failure) {
       if (controller.signal.aborted) return
+      readNext.current = false
+      dictated.current = wasDictated
       setDraft(draft)
       const problem = describeAssistantError(failure)
       setError(problem.message)
@@ -454,6 +516,25 @@ export function Assistant({ isHome }: { isHome: boolean }) {
                   <Fragment key={index}>
                     <p className="assistant-message assistant-message--user">{message}</p>
                     <Answer reply={reply} shownVenueIds={shownVenueIds} dismiss={() => dismiss(false)} />
+                    {output.supported && (
+                      <button
+                        type="button"
+                        className="ui-button assistant-listen"
+                        data-active={output.reading === index}
+                        disabled={voiceActive}
+                        onClick={() => {
+                          if (output.reading === index) output.stop()
+                          else output.play(index, spokenAnswer({ reply, shownVenueIds }))
+                        }}
+                      >
+                        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          {output.reading === index ? <rect x="6" y="6" width="12" height="12" rx="2" /> : (
+                            <path d="M3 9h4l5-4v14l-5-4H3zM16 9a5 5 0 0 1 0 6m3-9a9 9 0 0 1 0 12" />
+                          )}
+                        </svg>
+                        {output.reading === index ? 'Durdur' : 'Dinle'}
+                      </button>
+                    )}
                   </Fragment>
                 ))}
                 {pending && <p className="assistant-message assistant-message--user">{pending}</p>}
@@ -477,7 +558,12 @@ export function Assistant({ isHome }: { isHome: boolean }) {
               rows={1}
               readOnly={sending}
               value={draft}
-              onChange={(event) => setDraft(event.currentTarget.value)}
+              onChange={(event) => {
+                const text = event.currentTarget.value
+                const edit = event.nativeEvent as InputEvent
+                if (!text.trim() || (edit.data && edit.data === text && draft !== text)) dictated.current = false
+                setDraft(text)
+              }}
               onKeyDown={(event) => {
                 if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return
                 event.preventDefault()
@@ -496,7 +582,10 @@ export function Assistant({ isHome }: { isHome: boolean }) {
                 disabled={sending}
                 onClick={() => {
                   if (voice.phase === 'listening') voice.stop()
-                  else if (voice.phase === 'idle') voice.start()
+                  else if (voice.phase === 'idle') {
+                    output.stop()
+                    voice.start()
+                  }
                 }}
               >
                 <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
@@ -514,9 +603,25 @@ export function Assistant({ isHome }: { isHome: boolean }) {
                 <path d="M12 19V5m-6 6 6-6 6 6" />
               </svg>
             </button>
-            {voice.supported && (
+            {(voice.supported || output.privacy || output.error) && (
               <div className="assistant-voice-feedback">
-                <p id="assistant-voice-status" role="status">{voice.status}</p>
+                {voice.supported && <p id="assistant-voice-status" role="status">{voice.status}</p>}
+                {voice.supported && output.supported && !voiceActive && (
+                  <button
+                    type="button"
+                    className="ui-button assistant-auto-read"
+                    role="switch"
+                    aria-checked={output.autoRead}
+                    aria-label="Mikrofonla gönderilen soruların yanıtlarını otomatik oku"
+                    onClick={() => {
+                      if (output.autoRead) readNext.current = false
+                      output.toggleAutoRead()
+                    }}
+                  >Otomatik oku</button>
+                )}
+                {(output.privacy || output.error) && (
+                  <p className="assistant-speech-notice" role="status">{output.error || output.privacy}</p>
+                )}
                 {voiceActive && (
                   <button className="ui-button" type="button" onClick={() => {
                     voice.cancel()

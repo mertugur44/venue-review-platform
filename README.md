@@ -151,6 +151,14 @@ Voice input requires a secure context (HTTPS or localhost), microphone permissio
 
 The browser or operating system may send microphone audio to its speech recognition provider. Processing and retention depend on that provider, and recognition may require an internet connection. Tadimetre does not record or store microphone audio or upload it to its backend. The assistant receives the text when you send the message.
 
+### Spoken replies
+
+Use **Dinle** to hear a reply and **Durdur** to stop it. **Otomatik oku** controls automatic playback for manually submitted dictated messages, including edited transcripts. The setting is remembered in this browser. Typed questions use manual playback. Starting the microphone, resetting the conversation or closing the assistant stops playback.
+
+The browser's [Web Speech API](https://developer.mozilla.org/en-US/docs/Web/API/SpeechSynthesis) prefers an installed Turkish voice, then another Turkish voice, then the browser's default for `tr-TR`. Availability depends on the device and browser. Some browsers restrict automatic speech until a user gesture. If playback fails, use **Dinle** or continue reading the chat.
+
+A [remote voice](https://developer.mozilla.org/en-US/docs/Web/API/SpeechSynthesisVoice/localService) may send the reply text to the browser or operating system's speech provider. The assistant shows a notice when a local voice is unavailable. Processing and retention depend on that provider. Tadimetre adds no audio service or recording.
+
 ### Semantic Search
 
 Review text is converted into embeddings and stored in PostgreSQL with **pgvector**.
