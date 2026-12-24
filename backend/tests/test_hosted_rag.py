@@ -46,6 +46,59 @@ def hosted_env(monkeypatch):
     factory.cached_embeddings.cache_clear()
 
 
+def test_independent_review_request_and_unmatched_intent(db_api, postgres_connection, monkeypatch, hosted_env):
+    with Session(postgres_connection, join_transaction_mode="create_savepoint", expire_on_commit=False) as db:
+        add_place(db, name="Bronzo Pizza", category="Pizza")
+        quiet = add_place(db, name="ÇiÇi Beşiktaş", district="Beşiktaş", category="Börekçi",
+                          short_review="Mekan sakin bir yerde kalıyor.")
+        chunk = ReviewChunk(content=quiet.short_review, position=0, place_id=quiet.id, source_field="short_review")
+        store_chunk_embedding(chunk, [1, 0, 0], model_id=production_pipeline.load_embeddings().model_id,
+                              dimensions=3, source_text=quiet.short_review)
+        db.add(chunk)
+        db.commit()
+
+    def post(self, path, body, **kwargs):
+        if path == "/embeddings":
+            assert body["input"] == ["query: sessiz sakin"]
+            return {"data": [{"index": 0, "embedding": [1, 0, 0]}]}
+        request = json.loads(body["messages"][-1]["content"])
+        if request["question"] == "Bu kez huzurlu bir ortam arıyorum":
+            plan = {"action": "search", "new_search": True, "review_query": "sessiz sakin"}
+        elif request["question"].startswith("Sessiz"):
+            assert request["active_search"] is None
+            plan = {"action": "search", "review_query": "sessiz sakin"}
+        elif request["question"] == "Ankara'da pizza öner":
+            plan = {"action": "search", "district": "Ankara", "category": "Pizza"}
+        elif request["question"] == "Mantı":
+            plan = {"action": "unmatched"}
+        else:
+            plan = {"action": "unsupported"}
+        return {"choices": [{"finish_reason": "stop", "message": {"content": json.dumps(plan)}}]}
+
+    monkeypatch.setattr(JsonEndpoint, "post", post)
+    initial = db_api("POST", "/api/v1/assistant/chat", json={
+        "message": "Kadıköy'de pizza öner", "conversation": {},
+    }).json()
+    for message in ("Sessiz sakin bir mekân önerir misin?", "Sessiz mekan arıyorum", "Bu kez huzurlu bir ortam arıyorum"):
+        reply = db_api("POST", "/api/v1/assistant/chat", json={
+            "message": message, "conversation": initial["conversation"],
+        }).json()
+        assert [card["venue_id"] for card in reply["sources"]] == [quiet.id], reply
+        assert reply["sources"][0]["snippet"] == quiet.short_review
+        assert reply["applied_filters"] == []
+    for message, status in (
+        ("Ankara'da pizza öner", "no_matching_venue"),
+        ("Mantı", "no_matching_venue"),
+        ("Bana bir uçak bileti alır mısın?", "insufficient_evidence"),
+    ):
+        reply = db_api("POST", "/api/v1/assistant/chat", json={
+            "message": message, "conversation": initial["conversation"],
+        }).json()
+        assert reply["status"] == status and not reply["sources"], reply
+        assert "yayınlanmış" in reply["answer"]
+        assert reply["conversation"] == initial["conversation"]
+
+
 def test_intent_interpretation_routes_a_realistic_conversation(
     db_api, postgres_connection, monkeypatch, hosted_env,
 ):
@@ -106,7 +159,7 @@ def test_intent_interpretation_routes_a_realistic_conversation(
 
 @pytest.mark.parametrize("model_edits", [
     {},
-    {"category": "Pizza", "district": "Üsküdar", "min_rating": 5, "score_filters": {"price_score": 4},
+    {"new_search": True, "category": "Pizza", "district": "Üsküdar", "min_rating": 5, "score_filters": {"price_score": 4},
      "clear": ["category", "district", "price_score", "min_rating", "query"], "exclude_categories": ["Mantı"]},
 ])
 @pytest.mark.parametrize("inherit", [False, True], ids=["explicit", "inherited"])
