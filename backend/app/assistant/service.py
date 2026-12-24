@@ -23,7 +23,9 @@ from app.assistant.context import (
 )
 from app.assistant.generation import generate_plan, render_answer, review_quote
 from app.assistant.intent import apply_search_intent, interpret
-from app.assistant.preferences import LABELS, score_intent, short_preference, validate_rating_thresholds
+from app.assistant.preferences import (
+    LABELS, PRICE_COMPARISON, TURKISH_SPELLING, score_intent, short_preference, validate_rating_thresholds,
+)
 from app.assistant.schemas import (
     MAX_ANSWER_LENGTH, MAX_SEEN_VENUES, MAX_SNIPPET_LENGTH, MAX_SOURCES, ActiveSearch, ChatRequest, ChatResult,
     ConversationState, HistoryTurn, NoEvidence, Retrieved, SourceCard,
@@ -655,6 +657,10 @@ def respond(
     alternative_prefix = ALTERNATIVE_PREFIX.match(request.message)
     alternative = bool(alternative_prefix and not score_intent(request.message.lower()).confirmed)
     match = None
+    price_comparison = PRICE_COMPARISON.search(
+        request.message.translate(TURKISH_LOWER).lower().translate(TURKISH_SPELLING)
+    ) if not comparison_requested else None
+    alternative = alternative or price_comparison is not None
     if not (alternative or comparison_requested):
         subject = catalogue_name(request.message)
         match = full_name_match if subject == name else match_public_venue(db, subject)
@@ -662,7 +668,10 @@ def respond(
         return _conversation_reply(db, state, _catalogue_reply(db, match[1], None, preferences=preferences))
 
     criteria = request
-    if alternative and alternative_prefix:
+    if price_comparison:
+        start, end = price_comparison.span()
+        criteria = request.model_copy(update={"message": (request.message[:start] + request.message[end:]).strip(" .?!")})
+    elif alternative and alternative_prefix:
         criteria = request.model_copy(update={"message": request.message[alternative_prefix.end():].strip(" .?!")})
     context = resolve_context(
         db, criteria, reference_ids=reference_ids, search_snapshot=search_snapshot, continuing_search=alternative,
@@ -685,7 +694,8 @@ def respond(
         else:
             clarification_needed = False
 
-        result = interpret(db, settings, request.message, state.search, bool(reference_ids)) if settings else None
+        active_search = None if context.fresh_search else state.search
+        result = interpret(db, settings, request.message, active_search, bool(reference_ids)) if settings else None
         if result is not None:
             plan, categories = result
             if plan.action in {"lookup", "fact"} and not context.stated_constraints:
@@ -704,12 +714,20 @@ def respond(
                     alternative = False
                     interpreted = True
             elif plan.action in {"search", "alternative"}:
-                if (updated := apply_search_intent(plan, context, preferences, categories)) is not None:
+                prior = None if context.fresh_search else preferences
+                if (updated := apply_search_intent(plan, context, prior, categories)) is not None:
                     alternative = alternative or plan.action == "alternative"
                     scoped_ids = (reference_ids if plan.shown_only else context.place_ids) if not alternative else None
                     context = replace(updated, place_ids=scoped_ids)
                     interpreted = True
+            if plan.action == "unmatched":
+                return _conversation_reply(db, state, NoEvidence(
+                    status="no_matching_venue", answer="Bu istekle eşleşen yayınlanmış bir mekan bulamadım.",
+                    applied_filters=[],
+                ))
             if not interpreted:
+                if plan.action == "clarify" and len(name.split()) == 1:
+                    clarification = "Bu arama için doğrulanmış bir eşleşme bulamadım. Mekan adı veya kategori belirtebilirsin."
                 answer = (
                     "Bu bilgiyi yayınlanmış mekan verilerinden doğrulayamıyorum."
                     if plan.action == "unsupported" else clarification
@@ -761,6 +779,11 @@ def respond(
     if context.clarification:
         reply = NoEvidence(status="insufficient_evidence", answer=context.clarification, **_reply_filters(context))
         return _conversation_reply(db, state, reply, context if context.excluded_categories or context.excluded_districts else None)
+    if price_comparison:
+        reply = _price_alternative(db, context, reference_ids, loader)
+        if reply.sources:
+            context = replace(context, score_filters=reply.score_filters or {}, exact_scores=frozenset(reply.exact_scores or ()))
+        return _conversation_reply(db, state, reply, context if reply.sources else None)
     if not _has_candidates(db, context):
         reply = _no_matching(context)
         if alternative:
@@ -776,6 +799,52 @@ def respond(
         return _conversation_reply(db, state, reply, context, awaiting_preference=reply.status == "insufficient_evidence")
     reply = _grounded_reply(db, request.message, context, loader, None if interpreted else generation_loader)
     return _conversation_reply(db, state, reply, context, keep_reference=bool(alternative))
+
+
+def _price_alternative(
+    db: Session, context: SearchContext, reference_ids: list[int], loader: EmbeddingLoader,
+) -> ChatResult:
+    # A price score measures value for money. It cannot establish a lower bill.
+    baseline = db.scalars(select(Place.price_score).where(*public_fields, Place.id.in_(reference_ids))).all()
+    if not baseline or len(baseline) != len(reference_ids) or None in baseline:
+        return NoEvidence(
+            status="insufficient_evidence",
+            answer="Menü fiyatlarını karşılaştıramıyorum. Karşılaştırma için önce fiyat puanı olan bir mekan seçebilirsin.",
+            **_reply_filters(context),
+        )
+    threshold = max(float(max(baseline)) + 0.5, context.score_filters.get("price_score", 0))
+    scope = replace(
+        context, score_filters={**context.score_filters, "price_score": threshold},
+        exact_scores=context.exact_scores - {"price_score"}, explicit_scores=True,
+    )
+    if threshold <= 5 and _has_candidates(db, scope):
+        evidence = []
+        if scope.query:
+            db.rollback()
+            evidence = _semantic_evidence(db, loader, scope)
+            if not evidence:
+                return NoEvidence(
+                    status="insufficient_evidence",
+                    answer="Fiyat puanı daha yüksek seçeneklerde aradığın özelliği doğrulayan bir yorum bulamadım.",
+                    **_reply_filters(context),
+                )
+            scope = replace(scope, place_ids=[item.place_id for item in evidence])
+        matches = metadata_place_sources(db, **scope.scope, limit=MAX_SOURCES)
+        if matches:
+            lines = [
+                f"{item.place_name} · {format(item.scores['price_score'], 'g').replace('.', ',')}/5"
+                for item in matches
+            ]
+            return Retrieved(
+                status="retrieval_only", sources=_source_cards(db, evidence or matches),
+                answer="Menü fiyatlarını karşılaştıramıyorum. Fiyat puanı daha yüksek olan mekanlar:\n" + "\n".join(lines),
+                **_reply_filters(scope),
+            )
+    return NoEvidence(
+        status="no_matching_venue",
+        answer="Menü fiyatlarını karşılaştıramıyorum. Bu ölçütlerle fiyat puanı daha yüksek başka bir mekan bulamadım.",
+        **_reply_filters(context),
+    )
 
 
 def _grounded_reply(

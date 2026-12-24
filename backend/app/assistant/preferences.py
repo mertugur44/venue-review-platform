@@ -42,6 +42,9 @@ POSITIVE = {
     )
     for dimension, term in TERMS.items()
 }
+PRICE_COMPARISON = _pattern(
+    r"\b(?:biraz\s+)?daha\s+(?:ucuz|hesaplı|uygun\s+fiyatlı|ekonomik)(?:s?[ıiuü]|[ae])?\b"
+)
 STRONG = _pattern(r"\b(?:çok|gayet|oldukça)\b")
 ADDITIVE = _pattern(r"\b(?:d[ae]\s+(?:çok\s+)?(?:iyi|güzel|uygun|kolay)|bir de|ayrıca|üstüne)\b")
 COMFORT_PURPOSE_BEFORE = _pattern(r"\biçin\s*$")

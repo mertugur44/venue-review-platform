@@ -68,7 +68,8 @@ CATEGORY_INTENT_ALIASES = CATEGORY_ALIASES | {
 }
 CATEGORY_REQUEST_VERBS = {"yemek", "icmek", "yiyelim", "icelim"}
 GENERIC_VENUE_TAIL = re.compile(
-    r"\s+(?:(?:olan|bulunan|sunan)\s+)?bir\s+(?:yer|mek[aâ]n)(?:\s+(?:arıyorum|istiyorum|var mı))?$",
+    r"\s+(?:(?:olan|bulunan|sunan)\s+)?(?:bir\s+)?(?:yer|mek[aâ]n)"
+    r"(?:\s+(?:arıyorum|istiyorum|var mı|öner(?:ir misin)?|bul(?:abilir misin)?))?$",
     re.IGNORECASE,
 )
 
@@ -104,6 +105,8 @@ class SearchContext:
     excluded_districts: tuple[str, ...] = ()
     excluded_venue_keys: tuple[int, ...] = ()
     stated_constraints: frozenset[str] = frozenset()
+    independent_query: bool = False
+    fresh_search: bool = False
 
     @classmethod
     def from_search(cls, search: ActiveSearch) -> "SearchContext":
@@ -420,7 +423,13 @@ def resolve_context(
     if previous is None and (category_switch or structured_update):
         previous = last_turn
 
-    # The browser carries active constraints until an edit or a new chat.
+    # A self-contained request for a general venue starts a new search.
+    # References, refinements and explicit filter edits still inherit their scope.
+    independent_query = bool(active and not (continuation or structured_only or stated_constraints or negative_filters))
+    fresh_search = independent_query and bool(GENERIC_VENUE_TAIL.search(query))
+    if fresh_search:
+        active = None
+        exclusions = {kind: set() for kind, _ in FILTERS}
     score_filters = intent.minimums.copy()
     exact_scores = intent.exact
     explicit_scores = intent.explicit or bare_minimum is not None or category_switch or continuing_search
@@ -514,7 +523,7 @@ def resolve_context(
         exact_scores=exact_scores, excluded_categories=excluded_categories, excluded_districts=excluded_districts,
         stated_constraints=frozenset(stated_constraints),
         confirmed_scores=bool(active and active.confirmed_scores and not intent.minimums),
-        explicit_scores=explicit_scores,
+        explicit_scores=explicit_scores, independent_query=independent_query, fresh_search=fresh_search,
         bare_category=(
             bare_category or category_only or (structured_only and bool(negative_filters or remove_price)
                                                and "category" in stated_filters)

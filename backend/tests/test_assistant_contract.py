@@ -699,6 +699,45 @@ def test_structured_search_state_survives_three_attribute_turns(db_api, data, pr
     assert not provider.queries
 
 
+def test_relative_price_uses_verified_scores_and_retains_scope(db_api, data, provider):
+    scored_place(data, name="Bronzo Pizza", category="Pizza", price=4)
+    scored_place(data, name="Ucuz sandviç", category="Hamburger", price=5)
+    scored_place(data, name="Diğer semt", category="Pizza", district="Üsküdar", price=5)
+    data.commit()
+    question = "Kadıköy'de pizza öner"
+    initial = db_api("POST", CHAT, json={"message": question, "conversation": {}}).json()
+    for context in ({"conversation": initial["conversation"]}, {"history": [next_turn(question, initial)]}):
+        reply = db_api("POST", CHAT, json={"message": "Daha ucuzu var mı?", **context}).json()
+        assert reply["status"] == "no_matching_venue", reply
+        assert "fiyat puanı" in reply["answer"].lower()
+        assert not reply["sources"]
+        assert reply["applied_filters"] == initial["applied_filters"]
+
+    better = scored_place(data, name="Avlu Pizza", category="Pizza", price=4.5)
+    data.commit()
+    reply = db_api("POST", CHAT, json={
+        "message": "Biraz daha hesaplı bir yer var mı?", "conversation": initial["conversation"],
+    }).json()
+    assert [card["venue_id"] for card in reply["sources"]] == [better.id]
+    assert "4,5/5" in reply["answer"] and "menü" in reply["answer"].lower()
+    assert reply["conversation"]["search"]["score_filters"] == {"price_score": 4.5}
+    assert not provider.queries
+
+
+def test_relative_price_does_not_drop_a_saved_review_criterion(db_api, data, provider):
+    original = scored_place(data, name="Sakin Pizza", category="Pizza", price=3)
+    indexed(data, original)
+    scored_place(data, name="Avlu Pizza", category="Pizza", price=5, short_review="Lezzetliydi.")
+    data.commit()
+    initial = db_api("POST", CHAT, json={"message": "Sessiz pizza", "conversation": {}}).json()
+    assert [card["venue_id"] for card in initial["sources"]] == [original.id]
+    reply = db_api("POST", CHAT, json={
+        "message": "Daha ucuz bir yer var mı?", "conversation": initial["conversation"],
+    }).json()
+    assert reply["status"] == "insufficient_evidence" and not reply["sources"], reply
+    assert reply["conversation"] == initial["conversation"]
+
+
 def test_conversation_alternatives_never_repeat_across_exhaustion(db_api, data, provider):
     venues = [scored_place(data, name=f"Pizzacı {number}", category="Pizza", price=3) for number in range(10)]
     scored_place(data, name="Başka Semt", category="Pizza", district="Üsküdar", price=3)

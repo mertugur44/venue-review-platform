@@ -27,7 +27,9 @@ INSTRUCTIONS = (
     "Interpret the Turkish question for a venue catalogue. Return one JSON object with action. "
     "Actions: search (find or refine), alternative (different venues), lookup (find a named venue), "
     "fact (question about a known venue), explain (why previously recommended), clarify (ambiguous), "
-    "unsupported (no available field or review criterion). Output only applicable keys. "
+    "unsupported (outside the catalogue or asking for unavailable facts), "
+    "unmatched (a clear venue, product, category or location request with no catalogue match). "
+    "Use clarify only when the request itself is unclear. Output only applicable keys. "
     "For lookup or a named fact, copy the venue name verbatim from the question into venue. "
     "Omit venue for a factual question about the displayed cards. For fact set attribute to "
     "district, address, rating, cleanliness, taste_score, price_score, atmosphere_score or location_score. "
@@ -38,7 +40,8 @@ INSTRUCTIONS = (
     "review_query (Turkish phrasing of new subjective criteria only), "
     "clear (fields explicitly removed: query, category, district, min_rating, or a score key). "
     "Use catalogue category and district strings exactly as given. If an explicitly named category or district "
-    "is absent, or a requested condition is unclear, choose clarify. "
+    "is absent, choose unmatched. For an independent new search, set new_search=true and use only the new criteria. "
+    "Never set new_search for refinements, references, alternatives or additional preferences. "
     "Preserve active constraints by omitting edits the user did not request. "
     "Never turn an excluded value into a positive filter. For a subjective absence that reviews cannot prove, "
     "choose clarify. If the user explicitly wants to replace subjective criteria, clear query and send review_query. "
@@ -47,7 +50,7 @@ INSTRUCTIONS = (
 
 
 class IntentPlan(RequestModel):
-    action: Literal["search", "alternative", "lookup", "fact", "explain", "clarify", "unsupported"]
+    action: Literal["search", "alternative", "lookup", "fact", "explain", "clarify", "unsupported", "unmatched"]
     venue: MessageText | None = None
     attribute: Literal["district", "address", "rating", "cleanliness"] | ScoreDimension | None = None
     category: CategoryText | None = None
@@ -59,6 +62,7 @@ class IntentPlan(RequestModel):
     exclude_districts: Annotated[list[DistrictText], Field(max_length=32)] = Field(default_factory=list)
     review_query: MessageText | None = None
     shown_only: bool = False
+    new_search: bool = False
     clear: Annotated[list[Literal["query", "category", "district", "min_rating"] | ScoreDimension], Field(max_length=8)] = Field(default_factory=list)
 
 
@@ -88,6 +92,13 @@ def interpret(
     except Exception as exc:
         logger.info("Assistant intent fallback kind=%s", type(exc).__name__)
         return None
+    # A copied but unavailable filter is a catalogue miss. Invented filters still fail validation.
+    if plan.action == "search":
+        question = f" {name_key(message)} "
+        for value, choices in ((plan.category, categories), (plan.district, districts)):
+            if value and value not in choices and name_key(value) and f" {name_key(value)} " in question:
+                if all(name_key(value) != name_key(choice) for choice in choices):
+                    return IntentPlan(action="unmatched"), categories
     if (
         (plan.venue and (not name_key(plan.venue) or name_key(plan.venue) not in name_key(message)))
         or (plan.action == "lookup" and not plan.venue)
@@ -106,6 +117,8 @@ def apply_search_intent(
     plan: IntentPlan, parsed: SearchContext, previous: SearchContext | None, categories: set[str],
 ) -> SearchContext | None:
     prior = previous or SearchContext("", None, None, None)
+    if plan.action == "search" and plan.new_search and parsed.independent_query and plan.review_query:
+        prior = parsed = SearchContext("", None, None, None)
     stated = parsed.stated_constraints
     if parsed.clarification and stated:
         return None
