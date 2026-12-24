@@ -274,6 +274,9 @@ h2 {
 
 .results { padding-bottom: var(--space-16); }
 
+/* Keep the scrollbar and footer stable while the venue grid loads. */
+.results-loading { min-block-size: 75vh; }
+
 .section-heading {
   display: flex;
   justify-content: space-between;

@@ -7,7 +7,7 @@ type SpeechSession = {
   interimResults: boolean
   onstart: (() => void) | null
   onaudioend: (() => void) | null
-  onresult: ((event: { results: SpeechResults }) => void) | null
+  onresult: ((event: { results: SpeechResults; resultIndex: number }) => void) | null
   onerror: ((event: { error: string }) => void) | null
   onnomatch: (() => void) | null
   onend: (() => void) | null
@@ -57,12 +57,12 @@ export function useSpeechInput(open: boolean, onTranscript: (text: string) => vo
   const speechWindow = window as SpeechWindow
   const Recognition = speechWindow.SpeechRecognition ?? speechWindow.webkitSpeechRecognition
   const supported = window.isSecureContext && Boolean(Recognition)
-  const current = useRef<SpeechSession | null>(null)
+  const current = useRef<{ session: SpeechSession; stop(): void } | null>(null)
   const [phase, setPhase] = useState<VoicePhase>('idle')
   const [notice, setNotice] = useState('')
 
   const abort = useCallback(() => {
-    const session = current.current
+    const session = current.current?.session
     current.current = null
     try {
       session?.abort()
@@ -84,69 +84,85 @@ export function useSpeechInput(open: boolean, onTranscript: (text: string) => vo
 
   function start() {
     if (!open || !supported || !Recognition || current.current) return
+    const SpeechRecognition = Recognition
+    const segments: string[] = []
+    let retriedEmptySession = false
     setNotice('')
-    setPhase('starting')
-    try {
-      const session = new Recognition()
-      current.current = session
-      session.lang = 'tr-TR'
-      session.continuous = false
-      session.interimResults = false
 
-      let transcript = ''
-      let failure = ''
-      session.onstart = () => {
-        if (current.current === session) setPhase('listening')
-      }
-      session.onaudioend = () => {
-        if (current.current === session) setPhase('processing')
-      }
-      session.onresult = ({ results }) => {
-        if (current.current !== session) return
-        transcript = Array.from(results)
-          .filter(result => result.isFinal)
-          .map(result => result[0].transcript.trim())
-          .filter(Boolean)
-          .join(' ')
-      }
-      session.onnomatch = () => {
-        failure = noSpeech
-      }
-      session.onerror = ({ error }) => {
-        if (current.current !== session) return
-        current.current = null
-        setPhase('idle')
-        setNotice(speechError(error))
-      }
-      session.onend = () => {
-        if (current.current !== session) return
-        current.current = null
-        setPhase('idle')
-        if (transcript && !failure) {
-          onTranscript(transcript)
-          setNotice('Metin hazır. Düzenleyip gönderebilirsin.')
-        } else {
-          setNotice(failure || noSpeech)
-        }
-      }
-      session.start()
-    } catch (error) {
-      abort()
+    function finish(error?: string) {
+      current.current = null
       setPhase('idle')
-      setNotice(speechError(error instanceof Error ? error.name : ''))
+      const transcript = segments.filter(Boolean).join(' ')
+      if (transcript) onTranscript(transcript)
+      setNotice(error || (transcript ? 'Metin hazır. Düzenleyip gönderebilirsin.' : noSpeech))
     }
+
+    function listen() {
+      setPhase('starting')
+      try {
+        const session = new SpeechRecognition()
+        const offset = segments.length
+        let stopping = false
+        let noMatch = false
+        current.current = {
+          session,
+          stop() {
+            stopping = true
+            setPhase('processing')
+            try {
+              session.stop()
+            } catch {
+              abort()
+              finish(speechError(''))
+            }
+          },
+        }
+        session.lang = 'tr-TR'
+        session.continuous = true
+        session.interimResults = false
+
+        session.onstart = () => {
+          if (current.current?.session === session && !stopping) setPhase('listening')
+        }
+        session.onaudioend = () => {
+          if (current.current?.session === session) setPhase('processing')
+        }
+        session.onresult = ({ results, resultIndex = 0 }) => {
+          if (current.current?.session !== session) return
+          // Results are cumulative within a session. Replace slots instead of appending snapshots.
+          for (let i = resultIndex; i < results.length; i++) {
+            const result = results[i]
+            if (result.isFinal) segments[offset + i] = result[0].transcript.trim()
+          }
+        }
+        session.onnomatch = () => { noMatch = true }
+        session.onerror = ({ error }) => {
+          if (current.current?.session === session) finish(speechError(error))
+        }
+        session.onend = () => {
+          if (current.current?.session !== session) return
+          current.current = null
+          const hasNewText = segments.length > offset
+          // Some engines end a continuous session early. Avoid an endless loop on silence.
+          if (!stopping && !noMatch && !document.hidden && (hasNewText || !retriedEmptySession)) {
+            retriedEmptySession = !hasNewText
+            listen()
+          } else {
+            finish()
+          }
+        }
+        session.start()
+      } catch (error) {
+        abort()
+        finish(speechError(error instanceof Error ? error.name : ''))
+      }
+    }
+
+    listen()
   }
 
   function stop() {
-    if (phase !== 'listening' || !current.current) return
-    setPhase('processing')
-    try {
-      current.current.stop()
-    } catch {
-      abort()
-      setPhase('idle')
-      setNotice(speechError(''))
-    }
+    if (phase === 'listening') current.current?.stop()
   }
 
   return { phase, supported, status: phase === 'idle' ? notice || privacyHint : statusText[phase], start, stop, cancel }
