@@ -4,6 +4,8 @@ Venue Review Platform için öneri, içerik değişikliğiyle birlikte PostgreSQ
 
 Çalışan sürümde `python -m app.rag.index_cli --watch 30`, yayınlanan ve güncellenen kaynakları commit sonrasında tarar. Kaynak ve kayıtlı parmak izi yeniden başlatmalarda da değişikliğin tespitini sağlar. Parçalar 320 karakterlik kaynak kartı sınırına ve modelin token sınırına uyar. Aşağıdaki iş tablosu akışı gelecekteki kuyruk taslağıdır.
 
+Render'da üretim API'si açılırken aynı uzlaştırma işlemi çalışır. API, mevcut hosted embedding ayarlarıyla en fazla 30 saniye bekleyerek yeni bir tarama başlatır. Admin kayıtları embedding sonucunu beklemez. Düzenlenen eski metin, parmak izi kontrolü nedeniyle yeni vektör gelene kadar semantik aramadan çıkar. Silme, bağlı parçaları PostgreSQL foreign key zinciriyle kaldırır. Uygulama yeniden açıldığında eksikler ilk taramada ele alınır. Ayrı Compose indeksleyicisi kullanıldığında API içindeki tarama `RAG_INDEX_WATCH=0` ile kapatılır.
+
 ## 1. Veri ve süreç sorumlulukları
 
 - **Yazma yolu** mevcut admin kaydetme işlemi içinde yayın uygunluğunu ve kaynak değişikliğini değerlendirir. Gerekirse deterministik parçaları ve `pending` işlerini aynı DB transaction’ında yazar. Modeli yüklemez.

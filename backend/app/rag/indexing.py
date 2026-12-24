@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import re
 from collections.abc import Iterator
@@ -6,13 +7,16 @@ from dataclasses import dataclass
 from sqlalchemy import Connection, and_, delete, func, select
 from sqlalchemy.orm import Session
 
+from app.db import application_engine
 from app.models import Place, Review, ReviewChunk, Visit
 from app.place_queries import public_fields
 from app.rag.embeddings import IndexEmbeddingProvider, validate_dimensions
+from app.rag.factory import cached_embeddings
 from app.rag.repository import MAX_SNIPPET_LENGTH, source_fingerprint, store_chunk_embedding
 
 
 logger = logging.getLogger(__name__)
+INDEX_INTERVAL_SECONDS = 30
 SENTENCE_END = re.compile(r"[.!?](?=\s)")
 
 
@@ -226,3 +230,20 @@ def backfill(
                 result.removed_chunks += len(remove)
             result.reused_chunks += len(keep)
     return result
+
+
+def _reconcile_index() -> BackfillResult:
+    provider = cached_embeddings()
+    with application_engine().connect() as connection:
+        return backfill(connection, provider)
+
+
+async def watch_index() -> None:
+    while True:
+        try:
+            result = await asyncio.to_thread(_reconcile_index)
+            if result.indexed_chunks or result.removed_chunks or result.failed_sources or result.changed_sources:
+                logger.info("Web review index reconciled: %s", result)
+        except Exception as exc:
+            logger.warning("Web review index reconciliation failed kind=%s", type(exc).__name__)
+        await asyncio.sleep(INDEX_INTERVAL_SECONDS)

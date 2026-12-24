@@ -249,6 +249,56 @@ def test_watch_indexes_admin_creates_edits_and_publishes_without_reembedding(
                 connection.execute(delete(Place).where(Place.id.in_(ids)))
 
 
+def test_production_web_service_reconciles_admin_review_changes(admin_headers, postgres_engine, monkeypatch):
+    from time import monotonic, sleep
+
+    from fastapi.testclient import TestClient
+
+    from app.rag import indexing
+
+    provider = FakeProvider(max_chars=500)
+    monkeypatch.setenv("APP_ENV", "production")
+    monkeypatch.setenv("RAG_HOSTED_EMBEDDING_BASE_URL", "https://embeddings.example/v1")
+    monkeypatch.delenv("RAG_INDEX_WATCH", raising=False)
+    monkeypatch.setattr(indexing, "INDEX_INTERVAL_SECONDS", 0.05)
+    monkeypatch.setattr(indexing, "application_engine", lambda: postgres_engine)
+    monkeypatch.setattr(indexing, "cached_embeddings", lambda: provider)
+    endpoint = "/api/v1/admin/places"
+
+    def wait_for_chunk(text):
+        deadline = monotonic() + 3
+        while monotonic() < deadline:
+            with postgres_engine.connect() as connection:
+                if [row.content for row in chunk_rows(connection) if row.place_id == place_id] == [text]:
+                    return
+            sleep(0.02)
+        pytest.fail(f"Published review did not become indexed: {text}")
+
+    place_id = None
+    try:
+        with TestClient(app, headers=admin_headers) as client:
+            response = client.post(endpoint, json={
+                "name": "Otomatik indeks", "city": "İstanbul", "district": "Moda", "address": "Sahil Sokak",
+                "category": "Pizza", "overall_rating": 4, "last_visit_date": "2026-11-01",
+                "status": "published", "short_review": "İlk değerlendirme.",
+            })
+            assert response.status_code == 201, response.text
+            place_id = response.json()["id"]
+            wait_for_chunk("İlk değerlendirme.")
+            detail = f"{endpoint}/{place_id}"
+            response = client.patch(detail, json={"short_review": "Güncel değerlendirme."})
+            assert response.status_code == 200, response.text
+            wait_for_chunk("Güncel değerlendirme.")
+            assert client.delete(detail).status_code == 204
+            with postgres_engine.connect() as connection:
+                assert not [row for row in chunk_rows(connection) if row.place_id == place_id]
+        assert provider.embedded == ["İlk değerlendirme.", "Güncel değerlendirme."]
+    finally:
+        if place_id is not None:
+            with postgres_engine.begin() as connection:
+                connection.execute(delete(Place).where(Place.id == place_id))
+
+
 def test_concurrent_source_edit_during_inference_discards_result(postgres_connection, corpus):
     places, _ = corpus
     db = postgres_connection

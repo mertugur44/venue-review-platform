@@ -1214,6 +1214,7 @@ def test_explicit_score_refines_pending_price_and_survives_history(db_api, data,
 
 @pytest.mark.parametrize(("message", "category", "name"), [
     ("pizza", "Pizza", "Bronzo Pizza"),
+    ("PIZZA", "Pizza", "Bronzo Pizza"),
     ("burger", "Hamburger", "Barto's Burger Place"),
     ("cafe", "Cafe", "Coffeetopia"),
 ])

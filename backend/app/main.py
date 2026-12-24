@@ -1,3 +1,6 @@
+import asyncio
+import os
+from contextlib import asynccontextmanager, suppress
 from typing import Literal
 
 from fastapi import FastAPI, Request, Response
@@ -10,6 +13,7 @@ from app.assistant.router import router as assistant_router
 from app.auth import session_router
 from app.editors import router as editors_router
 from app.places import admin_router, public_router
+from app.rag.indexing import watch_index
 from app.runtime import production_mode
 
 
@@ -17,7 +21,25 @@ class HealthResponse(BaseModel):
     status: Literal["ok"]
 
 
-app = FastAPI(title="Mekan Değerlendirme API", version="0.1.0")
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    if not (
+        production_mode() and os.getenv("RAG_HOSTED_EMBEDDING_BASE_URL", "").strip()
+        and os.getenv("RAG_INDEX_WATCH", "1") != "0"
+    ):
+        yield
+        return
+
+    indexer = asyncio.create_task(watch_index())
+    try:
+        yield
+    finally:
+        indexer.cancel()
+        with suppress(asyncio.CancelledError):
+            await indexer
+
+
+app = FastAPI(title="Mekan Değerlendirme API", version="0.1.0", lifespan=lifespan)
 app.include_router(public_router)
 app.include_router(admin_router)
 app.include_router(session_router)

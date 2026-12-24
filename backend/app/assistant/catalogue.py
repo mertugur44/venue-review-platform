@@ -41,8 +41,15 @@ ALTERNATIVE_PREFIX = re.compile(
 )
 
 
+NAME_CASE_SUFFIX = re.compile(r"['’](?:[yn]?[aeıiuü]|n?[ıiuü]n|n?[dt][ae](?:n|ki)?)\b", re.IGNORECASE)
+
+
+def strip_name_case(text: str) -> str:
+    return NAME_CASE_SUFFIX.sub("", text)
+
+
 def _question_key(message: str) -> str:
-    return name_key(re.sub(r"['’](?:n?[ıiuü]n|[ıiuü])\b", "", message, flags=re.IGNORECASE))
+    return name_key(strip_name_case(message))
 
 
 def attribute_question(
