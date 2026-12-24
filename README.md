@@ -143,6 +143,14 @@ The main assistant endpoint is:
 POST /api/v1/assistant/chat
 ```
 
+### Turkish voice input
+
+In Taksi Durağı, select the microphone and allow microphone access to dictate in Turkish (`tr-TR`). Select **Dinlemeyi durdur** to finish or **İptal** to discard the current dictation. The transcript is added to the editable draft. Select **Gönder** when you are ready to send it.
+
+Voice input requires a secure context (HTTPS or localhost), microphone permission and a browser that provides `SpeechRecognition` or `webkitSpeechRecognition`. Support varies by browser, device and recognition service. Check the [browser compatibility table](https://developer.mozilla.org/en-US/docs/Web/API/SpeechRecognition#browser_compatibility). You can type whenever voice input is unavailable.
+
+The browser or operating system may send microphone audio to its speech recognition provider. Processing and retention depend on that provider, and recognition may require an internet connection. Tadimetre does not record or store microphone audio or upload it to its backend. The assistant receives the text when you send the message.
+
 ### Semantic Search
 
 Review text is converted into embeddings and stored in PostgreSQL with **pgvector**.

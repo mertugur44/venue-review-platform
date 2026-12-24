@@ -4,6 +4,7 @@ import { getPlaceReviews } from './api'
 import { displayLabel, TadimetreScore } from './components'
 import { analytics } from './analytics'
 import { Link } from './navigation'
+import { useSpeechInput } from './speech-input'
 import './assistant.css'
 
 const welcomeSessionKey = 'tadimetre.assistant.welcome-seen'
@@ -239,6 +240,11 @@ export function Assistant({ isHome }: { isHome: boolean }) {
   const modal = welcome || mobile
   const welcomeSeen = useRef(false)
   const [draft, setDraft] = useState('')
+  const voice = useSpeechInput(open, (text) => {
+    setDraft((current) => current + (current && !/\s$/.test(current) ? ' ' : '') + text)
+  })
+  const voiceActive = voice.phase !== 'idle'
+  const microphone = useRef<HTMLButtonElement>(null)
   const [turns, setTurns] = useState<DisplayTurn[]>([])
   const [pending, setPending] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -252,7 +258,7 @@ export function Assistant({ isHome }: { isHome: boolean }) {
   const restoreLauncherFocus = useRef(false)
   const sending = pending !== null
   const intro = welcome && !sending && turns.length === 0 && !error
-  const canSend = !sending && !retryUntil && draft.trim().length > 0
+  const canSend = !sending && !retryUntil && !voiceActive && draft.trim().length > 0
 
   useEffect(() => () => request.current?.abort(), [])
 
@@ -327,11 +333,13 @@ export function Assistant({ isHome }: { isHome: boolean }) {
   }, [retryUntil])
 
   function dismiss(restoreFocus = true) {
+    voice.cancel()
     restoreLauncherFocus.current = restoreFocus
     setView('closed')
   }
 
   function reset() {
+    voice.cancel()
     request.current?.abort()
     request.current = null
     setTurns([])
@@ -344,8 +352,9 @@ export function Assistant({ isHome }: { isHome: boolean }) {
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const message = draft.trim()
-    if (!message || request.current || retryUntil > Date.now()) return
+    if (!message || request.current || voiceActive || retryUntil > Date.now()) return
 
+    voice.cancel()
     analytics.track('assistant_question')
     const controller = new AbortController()
     request.current = controller
@@ -475,11 +484,47 @@ export function Assistant({ isHome }: { isHome: boolean }) {
                 if (canSend) event.currentTarget.form?.requestSubmit()
               }}
             />
+            {voice.supported && (
+              <button
+                ref={microphone}
+                className="ui-button assistant-mic"
+                type="button"
+                aria-label={voice.phase === 'listening' ? 'Dinlemeyi durdur' : 'Sesle yaz'}
+                aria-describedby="assistant-voice-status"
+                data-active={voiceActive}
+                aria-disabled={voice.phase === 'starting' || voice.phase === 'processing'}
+                disabled={sending}
+                onClick={() => {
+                  if (voice.phase === 'listening') voice.stop()
+                  else if (voice.phase === 'idle') voice.start()
+                }}
+              >
+                <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
+                  {voice.phase === 'listening' ? <rect x="7" y="7" width="10" height="10" rx="2" /> : (
+                    <>
+                      <rect x="9" y="3" width="6" height="12" rx="3" />
+                      <path d="M5 11v1a7 7 0 0 0 14 0v-1m-7 8v3m-3 0h6" />
+                    </>
+                  )}
+                </svg>
+              </button>
+            )}
             <button className="ui-button ui-button--primary assistant-send" type="submit" aria-label="Gönder" disabled={!canSend}>
               <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
                 <path d="M12 19V5m-6 6 6-6 6 6" />
               </svg>
             </button>
+            {voice.supported && (
+              <div className="assistant-voice-feedback">
+                <p id="assistant-voice-status" role="status">{voice.status}</p>
+                {voiceActive && (
+                  <button className="ui-button" type="button" onClick={() => {
+                    voice.cancel()
+                    microphone.current?.focus({ preventScroll: true })
+                  }}>İptal</button>
+                )}
+              </div>
+            )}
           </form>
         </dialog>
       )}
