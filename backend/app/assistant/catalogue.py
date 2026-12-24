@@ -36,7 +36,7 @@ ATTRIBUTE_REFERENCE = re.compile(
 LOOKUP_PREFIX = re.compile(r"^(?:mekan|yer) +")
 LOOKUP_SUFFIX = re.compile(r" (?:hakkinda bilgi(?: ver)?|neresi|goster)$")
 ALTERNATIVE_PREFIX = re.compile(
-    r"^(?:(?:peki|ya|bir de|ayrıca|ayrica)[\s,]+)*(?:başka|baska|farklı|farkli|alternatif|daha fazla)"
+    r"^(?:(?:peki|ya|bir de|ayrıca|ayrica)[\s,]+)*(?:başka|baska|farklı|farkli|diğer|diger|alternatif|daha fazla)"
     r"(?:\s+bir\b)?(?:[\s,]+|$)", re.IGNORECASE,
 )
 

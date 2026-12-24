@@ -223,16 +223,32 @@ def _semantic_evidence(db: Session, loader: EmbeddingLoader, context: SearchCont
         inference_slot.release()
 
 
-def _no_matching(context: SearchContext) -> NoEvidence:
-    answer = "Bu filtrelerle eşleşen bir mekan bulamadım."
-    if context.score_filters:
-        criteria = [
-            f"{LABELS[dimension].lower()} puanı "
-            f"{'' if dimension in context.exact_scores else 'en az '}{minimum:g}".replace(".", ",")
-            for dimension, minimum in context.score_filters.items()
-        ]
-        criteria.extend(f"{item.label.lower()} {item.value}" for item in context.applied_filters)
-        answer = f"Şu ölçütlerin tümünü karşılayan bir mekan bulamadım ({', '.join(criteria)})."
+def _no_matching(context: SearchContext, *, alternative: bool = False) -> NoEvidence:
+    criteria = [item.value for item in context.applied_filters]
+    if context.min_rating is not None:
+        criteria.append(f"genel puan en az {context.min_rating:g}".replace(".", ","))
+    for dimension, minimum in context.score_filters.items():
+        bound = "" if dimension in context.exact_scores else "en az "
+        criteria.append(f"{LABELS[dimension].lower()} puanı {bound}{minimum:g}".replace(".", ","))
+    for excluded in (context.excluded_districts, context.excluded_categories):
+        if excluded:
+            criteria.append(f"{', '.join(excluded)} hariç")
+    if context.query:
+        criteria.append(f"“{context.query}”")
+    answer = "Bu ölçütlerle başka bir mekan kalmadı" if alternative else "Bu ölçütlere uygun bir mekan bulamadım"
+    if criteria:
+        details = " · ".join(criteria)
+        if len(details) <= 900:
+            answer += f" ({details})"
+    answer += "."
+    if context.district:
+        answer += " İstersen başka ilçelerde de arayabilirim."
+    elif context.score_filters or context.min_rating is not None:
+        answer += " İstersen puan koşullarını değiştirebiliriz."
+    elif context.category:
+        answer += " İstersen başka bir kategoriye bakabiliriz."
+    else:
+        answer += " İstersen farklı bir ilçe veya kategori deneyebiliriz."
     return NoEvidence(
         status="no_matching_venue", answer=answer,
         applied_filters=context.applied_filters,
@@ -671,8 +687,6 @@ def respond(
     if price_comparison:
         start, end = price_comparison.span()
         criteria = request.model_copy(update={"message": (request.message[:start] + request.message[end:]).strip(" .?!")})
-    elif alternative and alternative_prefix:
-        criteria = request.model_copy(update={"message": request.message[alternative_prefix.end():].strip(" .?!")})
     context = resolve_context(
         db, criteria, reference_ids=reference_ids, search_snapshot=search_snapshot, continuing_search=alternative,
     )
@@ -722,7 +736,8 @@ def respond(
                     interpreted = True
             if plan.action == "unmatched":
                 return _conversation_reply(db, state, NoEvidence(
-                    status="no_matching_venue", answer="Bu istekle eşleşen yayınlanmış bir mekan bulamadım.",
+                    status="no_matching_venue",
+                    answer="Bu istekle eşleşen yayınlanmış bir mekan bulamadım. İstersen farklı bir ilçe veya kategori deneyebiliriz.",
                     applied_filters=[],
                 ))
             if not interpreted:
@@ -785,9 +800,7 @@ def respond(
             context = replace(context, score_filters=reply.score_filters or {}, exact_scores=frozenset(reply.exact_scores or ()))
         return _conversation_reply(db, state, reply, context if reply.sources else None)
     if not _has_candidates(db, context):
-        reply = _no_matching(context)
-        if alternative:
-            reply = reply.model_copy(update={"answer": "Bu ölçütlerle gösterebileceğim başka bir mekan kalmadı."})
+        reply = _no_matching(context, alternative=alternative)
         return _conversation_reply(db, state, reply, context, keep_reference=bool(alternative))
     structured = context.score_filters or context.bare_category or alternative or (
         state is not None and (
@@ -795,7 +808,9 @@ def respond(
         )
     )
     if structured and not context.query:
-        reply = _metadata_reply(db, context, allow_unfiltered=bool(alternative)) or _no_matching(context)
+        reply = _metadata_reply(db, context, allow_unfiltered=bool(alternative)) or _no_matching(
+            context, alternative=alternative,
+        )
         return _conversation_reply(db, state, reply, context, awaiting_preference=reply.status == "insufficient_evidence")
     reply = _grounded_reply(db, request.message, context, loader, None if interpreted else generation_loader)
     return _conversation_reply(db, state, reply, context, keep_reference=bool(alternative))

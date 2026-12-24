@@ -738,6 +738,90 @@ def test_relative_price_does_not_drop_a_saved_review_criterion(db_api, data, pro
     assert reply["conversation"] == initial["conversation"]
 
 
+@pytest.mark.parametrize("other", ["Başka ilçelerde var mı?", "Farklı semtlerde de var mı?", "Diğer ilçelere de bak"])
+def test_other_districts_after_exhaustion_keep_unrelated_filters(db_api, data, provider, other):
+    first = scored_place(data, name="Bronzo Pizza", category="Pizza", price=3)
+    second = scored_place(data, name="Pizza Krema", category="Pizza", district="Beşiktaş", price=3)
+    scored_place(data, name="Pahalı pizza", category="Pizza", district="Üsküdar", price=4)
+    scored_place(data, name="Başka yemek", category="Pide", district="Beşiktaş", price=3)
+    data.commit()
+
+    state = {}
+    for message, expected in (
+        ("Kadıköy'de fiyatı 3 olan pizza", [first.id]),
+        ("Başka pizzacı var mı?", []),
+        (other, [second.id]),
+        ("İlçe fark etmez, pizza öner", [first.id, second.id]),
+    ):
+        reply = db_api("POST", CHAT, json={"message": message, "conversation": state}).json()
+        assert [card["venue_id"] for card in reply["sources"]] == expected, (message, reply)
+        state = reply["conversation"]
+        assert state["search"]["category"] == "Pizza"
+        assert reply["score_filters"] == {"price_score": 3} and reply["exact_scores"] == ["price_score"]
+        if not expected:
+            assert reply["status"] == "no_matching_venue"
+            assert all(word in reply["answer"] for word in ("Kadıköy", "Pizza", "fiyat", "ilçe"))
+        if message == other:
+            assert state["search"]["district"] is None
+            assert state["search"]["excluded_districts"] == ["Kadıköy"]
+    assert not provider.queries
+
+
+def test_broadening_districts_preserves_rating_after_exhaustion(db_api, data, provider):
+    first = scored_place(data, name="Bronzo Pizza", category="Pizza", taste=5)
+    second = scored_place(data, name="Pizza Krema", category="Pizza", taste=5, district="Beşiktaş")
+    scored_place(data, name="Düşük puan", category="Pizza", district="Üsküdar", taste=2, price=2)
+    data.commit()
+    first_question = "Kadıköy'de en az 4 puan pizza öner"
+    first_reply = db_api("POST", CHAT, json={"message": first_question, "conversation": {}}).json()
+    assert [card["venue_id"] for card in first_reply["sources"]] == [first.id]
+    exhausted = db_api("POST", CHAT, json={
+        "message": "Başka pizzacı var mı?", "conversation": first_reply["conversation"],
+    }).json()
+    assert "genel puan en az 4" in exhausted["answer"]
+    for payload in (
+        {"conversation": exhausted["conversation"]},
+        {"history": [next_turn(first_question, first_reply), next_turn("Başka pizzacı var mı?", exhausted)]},
+    ):
+        reply = db_api("POST", CHAT, json={"message": "Başka ilçelerde var mı?", **payload}).json()
+        assert [card["venue_id"] for card in reply["sources"]] == [second.id], reply
+    broad = db_api("POST", CHAT, json={
+        "message": "Tüm ilçelerde ara", "conversation": exhausted["conversation"],
+    }).json()
+    assert {card["venue_id"] for card in broad["sources"]} == {first.id, second.id}
+    assert broad["conversation"]["search"]["min_rating"] == 4
+    assert broad["conversation"]["search"]["district"] is None
+    assert not provider.queries
+
+
+def test_filter_edits_are_independent_and_explain_empty_results(db_api, data, provider):
+    wanted = scored_place(data, name="Avlu", category="Pizza", district="Üsküdar", price=3, taste=4)
+    second = scored_place(data, name="Kıyı", category="Pizza", price=4, taste=4)
+    data.commit()
+    state = {}
+    for message, expected in (
+        ("Kadıköy'de fiyatı 3 olan lezzeti 4 olan pizza", []),
+        ("Üsküdar'da da var mı?", [wanted.id]),
+        ("Lezzet puanı önemli değil", [wanted.id]),
+        ("Semt sınırını kaldır", [wanted.id]),
+        ("Fiyat filtresini kaldır", [second.id, wanted.id]),
+    ):
+        reply = db_api("POST", CHAT, json={"message": message, "conversation": state}).json()
+        state = reply["conversation"]
+        ids = [card["venue_id"] for card in reply["sources"]]
+        assert set(ids) == set(expected), (message, reply)
+        if not expected:
+            assert "Kadıköy" in reply["answer"] and "lezzet" in reply["answer"]
+        if message == "Lezzet puanı önemli değil":
+            assert reply["exact_scores"] == ["price_score"]
+        if message == "Semt sınırını kaldır":
+            assert state["search"]["district"] is None
+        if message == "Fiyat filtresini kaldır":
+            assert not reply["score_filters"] and not reply["exact_scores"]
+        assert state["search"]["category"] == "Pizza"
+    assert not provider.queries
+
+
 def test_conversation_alternatives_never_repeat_across_exhaustion(db_api, data, provider):
     venues = [scored_place(data, name=f"Pizzacı {number}", category="Pizza", price=3) for number in range(10)]
     scored_place(data, name="Başka Semt", category="Pizza", district="Üsküdar", price=3)
