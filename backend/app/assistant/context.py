@@ -5,9 +5,10 @@ from decimal import Decimal
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.assistant.catalogue import strip_name_case
+from app.assistant.catalogue import ALTERNATIVE_PREFIX, strip_name_case
 from app.assistant.preferences import (
-    HIGH_RATING, TURKISH_SPELLING, mask_score_spans, overall_minimum, score_intent, short_preference, standalone_minimum,
+    HIGH_RATING, PREFERENCE_TERMS, TURKISH_SPELLING, mask_score_spans, overall_minimum, score_intent,
+    short_preference, standalone_minimum,
 )
 from app.assistant.schemas import (
     MAX_SEARCH_TEXT, MAX_SOURCES, ActiveSearch, AppliedFilter, ChatRequest, FilterType, HistoryTurn,
@@ -47,7 +48,11 @@ FOLLOW_UP_COMPARISON = re.compile(
 UNSUPPORTED_REVIEW_NEGATION = re.compile(
     r"\b(?:degil\w*|olmasin|olmaz|olmayan|istemiyorum|istemem|haric|disinda)\b"
 )
-FILTER_REMOVAL = r"(?:fark etmez|önemli değil|filtresini kaldır)"
+FILTER_REMOVAL = (
+    r"(?:fark\s+etmez|onemli\s+degil|(?:(?:filtresini|sinirini|kosulunu|kisitlamasini)\s+)?"
+    r"(?:kaldir(?:alim|in|abilir misin)?|sil(?:elim|in)?|iptal et))"
+)
+FILTER_NAMES = {"district": r"ilce|semt", "category": r"kategori|tur"}
 FILTER_LIST_JOIN = re.compile(r"\s*(?:[,/]\s*|(?:ve|veya|ya da)\s+)+")
 FILTER_EXCLUSION = re.compile(
     r"[\s,]+(?:d[ae]\s+)?"
@@ -76,6 +81,10 @@ GENERIC_VENUE_TAIL = re.compile(
 
 def _fold(value: str) -> str:
     return value.translate(str.maketrans("Iİ", "ıi")).lower()
+
+
+def _filter_removal(text: str, terms: str) -> re.Match[str] | None:
+    return re.search(rf"\b(?:{terms})(?:yi|i|u)?\s+{FILTER_REMOVAL}\b", text)
 
 
 def category_family(value: str) -> str:
@@ -234,6 +243,8 @@ def resolve_context(
 ) -> SearchContext:
     comparing = comparison_criteria is not None
     message_text = comparison_criteria if comparing else request.message
+    if continuing_search and (prefix := ALTERNATIVE_PREFIX.match(message_text)):
+        message_text = message_text[prefix.end():].strip(" .?!")
     normalized = _fold(message_text)
     rationale = not comparing and bool(RECOMMENDATION_REASON.fullmatch(normalized.rstrip(" .?!")))
     reference = rationale or bool(REFERENCE.search(normalized))
@@ -309,6 +320,8 @@ def resolve_context(
     stated_filters = set()
     bare_category = False
     removed_filters = set()
+    other_filters = set()
+    spelling = free_text.translate(TURKISH_SPELLING)
     fresh_exclusions = {kind: set() for kind, _ in FILTERS}
     exclusions = {
         "category": set(active.excluded_categories) if active else set(),
@@ -324,16 +337,21 @@ def resolve_context(
                     actual = actual or catalogue.get("kafe")
                 if actual is not None:
                     catalogue.setdefault(alias, actual)
-            for spelling, actual in list(catalogue.items()):
-                catalogue.setdefault(spelling.translate(TURKISH_SPELLING), actual)
+            for alias, actual in list(catalogue.items()):
+                catalogue.setdefault(alias.translate(TURKISH_SPELLING), actual)
             bare_category = normalized.replace("ı", "i").strip(" .?!") in catalogue
         filter_text = free_text.replace("ı", "i") if kind == "category" else free_text
-        remove = re.search(rf"\b{_fold(label)}\s+{FILTER_REMOVAL}\b", free_text)
-        if remove:
-            spans.append(remove.span())
-            values[kind] = None
+        terms = FILTER_NAMES[kind]
+        axis = rf"(?:{terms})(?:ler)?(?:[dt]e|e)?\b"
+        remove = _filter_removal(spelling, terms) or re.search(rf"\b(?:tum|butun|her)\s+{axis}", spelling)
+        other = re.match(axis, spelling) if continuing_search else None
+        if remove or other:
+            spans.append((remove or other).span())
             removed_filters.add(kind)
-            continue
+            if remove:
+                exclusions[kind].clear()
+            else:
+                other_filters.add(kind)
         named = explicit.get(kind, set())
         if kind == "category":
             named = {value.replace("ı", "i") for value in named}
@@ -386,11 +404,14 @@ def resolve_context(
             catalogue.get(_fold(prior_value), prior_value) if prior_value else None
         )
 
-    remove_price = re.search(rf"\bfiyatı?\s+{FILTER_REMOVAL}\b", free_text)
-    remove_rating = re.search(rf"\b(?:genel\s+)?puanı?\s+{FILTER_REMOVAL}\b", free_text)
-    for removal in (remove_price, remove_rating):
-        if removal:
+    removed_scores = set()
+    for term, dimension in PREFERENCE_TERMS.items():
+        if removal := _filter_removal(spelling, rf"{term}(?:i|u)?(?:\s+puani)?"):
             spans.append(removal.span())
+            removed_scores.add(dimension)
+    remove_rating = _filter_removal(spelling, r"(?:genel\s+)?puan")
+    if remove_rating:
+        spans.append(remove_rating.span())
 
     message = list(message_text)
     for start, end in spans:
@@ -402,6 +423,8 @@ def resolve_context(
     if negative_filters:
         query = re.sub(r"\b(?:ama|veya|ya da)\b", " ", query, flags=re.IGNORECASE).strip()
     residual = FILLER.sub("", REFERENCE.sub("", _fold(query)))
+    if removed_filters:
+        residual = re.sub(r"\b(?:bak(?:alım|abilir misin)?|ara(?:yalım)?)\b", "", residual)
     if "category" in stated_filters:
         verb = residual.strip(" ,;:.?!").translate(TURKISH_SPELLING)
         if verb in CATEGORY_REQUEST_VERBS:
@@ -417,9 +440,9 @@ def resolve_context(
     stated_constraints = stated_filters | removed_filters | intent.minimums.keys()
     if stated_rating or remove_rating or bare_minimum is not None:
         stated_constraints.add("min_rating")
-    if remove_price:
-        stated_constraints.add("price_score")
-    structured_update = structured_only and (intent.explicit or remove_price or remove_rating or removed_filters)
+    stated_constraints.update(removed_scores)
+    filter_edit = bool(removed_scores or remove_rating or removed_filters)
+    structured_update = structured_only and (intent.explicit or filter_edit or stated_filters)
     if previous is None and (category_switch or structured_update):
         previous = last_turn
 
@@ -432,7 +455,7 @@ def resolve_context(
         exclusions = {kind: set() for kind, _ in FILTERS}
     score_filters = intent.minimums.copy()
     exact_scores = intent.exact
-    explicit_scores = intent.explicit or bare_minimum is not None or category_switch or continuing_search
+    explicit_scores = intent.explicit or bare_minimum is not None or category_switch or continuing_search or filter_edit
     prior = active
     if prior:
         score_filters = prior.score_filters | score_filters
@@ -446,6 +469,7 @@ def resolve_context(
         prior = resolve_context(
             db, ChatRequest(message=previous.user_message, history=request.history[:-1]),
             comparison_criteria=follow_up_comparison_criteria(previous.user_message) if comparing else None,
+            continuing_search=bool(ALTERNATIVE_PREFIX.match(previous.user_message)),
         ) if request.history else SearchContext("", None, None, None)
         score_filters = (previous.score_filters if previous.score_filters is not None else prior.score_filters) | score_filters
         prior_exact = prior.exact_scores if previous.exact_scores is None else frozenset(previous.exact_scores)
@@ -455,11 +479,24 @@ def resolve_context(
         for kind, _ in FILTERS:
             if values[kind] is None and kind not in removed_filters:
                 values[kind] = getattr(previous.filters, kind) or getattr(prior, kind)
-    if remove_price:
-        score_filters.pop("price_score", None)
-        exact_scores -= {"price_score"}
+    # "Other" excludes the current scope, even after an empty turn with no new cards.
+    for kind in other_filters:
+        current = getattr(previous.filters, kind) if previous else None
+        if not current and prior:
+            current = getattr(prior, kind)
+        if current:
+            exclusions[kind].add(current)
+        elif reference_ids:
+            exclusions[kind].update(db.scalars(select(getattr(Place, kind)).where(
+                *public_fields, Place.id.in_(reference_ids),
+            )))
+        if not exclusions[kind]:
+            label = dict(FILTERS)[kind].lower()
+            return SearchContext("", None, None, None, f"Hangi {label} dışında arayayım?")
     short = short_preference(normalized)
-    if not previous and (short or intent.explicit or bare_minimum is not None or (structured_only and bool(stated_filters) != bool(score_filters))):
+    if not previous and not filter_edit and (
+        short or intent.explicit or bare_minimum is not None or (structured_only and bool(stated_filters) != bool(score_filters))
+    ):
         if preference := pending():
             score_filters = preference.score_filters | score_filters
             if bare_minimum is not None:
@@ -475,6 +512,9 @@ def resolve_context(
             for kind, _ in FILTERS:
                 if values[kind] is None and kind not in removed_filters:
                     values[kind] = getattr(preference, kind)
+    for dimension in removed_scores:
+        score_filters.pop(dimension, None)
+    exact_scores -= removed_scores
     if remove_rating:
         min_rating = None
     excluded_categories = tuple(sorted(exclusions["category"]))
@@ -525,7 +565,7 @@ def resolve_context(
         confirmed_scores=bool(active and active.confirmed_scores and not intent.minimums),
         explicit_scores=explicit_scores, independent_query=independent_query, fresh_search=fresh_search,
         bare_category=(
-            bare_category or category_only or (structured_only and bool(negative_filters or remove_price)
+            bare_category or category_only or (structured_only and bool(negative_filters or removed_scores)
                                                and "category" in stated_filters)
         ) and not score_filters,
     )
