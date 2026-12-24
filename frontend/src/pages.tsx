@@ -143,7 +143,9 @@ function PlaceResults({ filters, offset }: { filters: Filters; offset: number })
   const [load] = useState(() => (signal: AbortSignal) => getPlaces(filters, pageSize + 1, offset, signal))
   const { state, retry } = useRequest(load)
 
-  if (state.status === 'loading') return <StatusPanel>Mekanlar yükleniyor…</StatusPanel>
+  if (state.status === 'loading') {
+    return <div className="results-loading"><StatusPanel>Mekanlar yükleniyor…</StatusPanel></div>
+  }
   if (state.status === 'error') {
     return (
       <StatusPanel error>
