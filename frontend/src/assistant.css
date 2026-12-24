@@ -517,13 +517,16 @@
   background: transparent;
   font-size: var(--assistant-body-size);
   line-height: var(--assistant-body-leading);
+  min-width: 0;
   field-sizing: content;
   resize: none;
 }
 
 .assistant-compose.ui-fields textarea:focus-visible { outline: none; }
 
-.assistant-compose .assistant-send {
+.assistant-compose:has(.assistant-voice-feedback) { flex-wrap: wrap; }
+
+.assistant-compose :is(.assistant-send, .assistant-mic) {
   display: grid;
   flex: 0 0 44px;
   place-items: center;
@@ -532,6 +535,31 @@
   padding: 0;
   border-radius: 50%;
 }
+
+.assistant-compose .assistant-mic {
+  background: var(--tadimetre-yellow-soft);
+  color: var(--color-text);
+}
+
+.assistant-compose .assistant-mic[data-active="true"] {
+  border-color: var(--color-primary-hover);
+  background: var(--color-primary);
+}
+
+.assistant-voice-feedback {
+  display: flex;
+  flex: 0 0 100%;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-1) var(--space-2);
+  padding-inline: var(--space-2);
+  color: var(--color-muted);
+  font-size: var(--text-caption);
+  line-height: var(--leading-label);
+}
+
+.assistant-voice-feedback .ui-button { color: var(--color-text); }
 
 .assistant-compose .assistant-send:disabled {
   background: var(--tadimetre-yellow-soft);
