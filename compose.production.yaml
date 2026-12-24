@@ -38,6 +38,7 @@ services:
     environment:
       <<: [*production_database, *hosted_embedding]
       APP_ENV: production
+      RAG_INDEX_WATCH: "0" # Compose runs the dedicated indexer service.
       ADMIN_COOKIE_SECURE: "true"
       PHOTO_STORAGE_BACKEND: supabase
       SUPABASE_URL: ${SUPABASE_URL:?Set the Supabase project URL}

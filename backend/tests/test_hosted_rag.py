@@ -551,6 +551,52 @@ def test_tool_loop_rejects_final_response_after_deadline(monkeypatch):
         )
 
 
+def test_inflected_venue_lookup_and_verified_score(db_api, postgres_connection, monkeypatch, hosted_env):
+    monkeypatch.delenv("RAG_HOSTED_LLM_BASE_URL")
+    with Session(postgres_connection, join_transaction_mode="create_savepoint", expire_on_commit=False) as db:
+        krema = add_place(
+            db, name="Pizza Krema", category="Pizza", overall_rating=3,
+            taste_score=3, price_score=3, atmosphere_score=3, location_score=3,
+        )
+        db.commit()
+
+    for message, context in (
+        ("PİZZA KREMA’YI GÖSTER", {"history": []}),
+        ("Pizza Krema’ya", {"conversation": {}}),
+        ("Pizza Krema’da fiyatı nasıl?", {"conversation": {}}),
+    ):
+        response = db_api("POST", "/api/v1/assistant/chat", json={"message": message, **context})
+        assert response.status_code == 200, response.text
+        reply = response.json()
+        assert reply["status"] == "retrieval_only", (message, reply)
+        assert [card["venue_id"] for card in reply["sources"]] == [krema.id]
+        if "fiyatı" in message:
+            assert "3/5" in reply["answer"]
+
+
+@pytest.mark.parametrize(("request_context", "suffix"), [
+    ({"history": []}, "'yı"),
+    ({"conversation": {}}, "’yı"),
+])
+def test_hosted_named_comparison_accepts_buffered_accusative(
+    db_api, postgres_connection, monkeypatch, hosted_env, request_context, suffix,
+):
+    monkeypatch.delenv("RAG_HOSTED_LLM_BASE_URL")
+    with Session(postgres_connection, join_transaction_mode="create_savepoint", expire_on_commit=False) as db:
+        bronzo = add_place(db, name="Bronzo Pizza", category="Pizza", overall_rating=4.5)
+        krema = add_place(db, name="Pizza Krema", category="Pizza", overall_rating=3.5)
+        db.commit()
+
+    response = db_api("POST", "/api/v1/assistant/chat", json={
+        "message": f"Bronzo Pizza ile Pizza Krema{suffix} karşılaştırır mısın?",
+        **request_context,
+    })
+    assert response.status_code == 200, response.text
+    reply = response.json()
+    assert reply["status"] == "retrieval_only", reply
+    assert [card["venue_id"] for card in reply["sources"]] == [bronzo.id, krema.id]
+
+
 @pytest.mark.parametrize("target", [
     "public", "unscored", "unknown", "draft", "partial_plan", "out_of_scope", "unpublished_during_generation",
     "missing_review",

@@ -5,6 +5,7 @@ from decimal import Decimal
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.assistant.catalogue import strip_name_case
 from app.assistant.preferences import (
     HIGH_RATING, TURKISH_SPELLING, mask_score_spans, overall_minimum, score_intent, short_preference, standalone_minimum,
 )
@@ -54,7 +55,6 @@ FILTER_EXCLUSION = re.compile(
     r"(?:istemiyorum|istemem|istemiyoruz|tercih etmiyorum|sevmiyorum|sevmem|"
     r"olmasin|olmasini istemiyorum|yemeyelim|icmeyelim|gitmeyelim|onermeyin|degil|haric|disinda|yerine)\b"
 )
-ACCUSATIVE_SUFFIX = re.compile(r"'[ıiuü]$")
 
 EXPLICIT = re.compile(r"\b(ilçe|kategori)\s*[:=]\s*([^,;?!\n]*)")
 FILLER = re.compile(
@@ -205,7 +205,7 @@ def comparison_names(message: str) -> list[str]:
 
 
 def resolve_public_comparison(db: Session, names: list[str]) -> list[int] | None:
-    keys = set(names) | {ACCUSATIVE_SUFFIX.sub("", name) for name in names}
+    keys = set(names) | {strip_name_case(name) for name in names}
     matches: dict[str, dict[int, int]] = {}
     for place_id, name, venue_key in db.execute(
         select(Place.id, Place.name, physical_venue_key).where(*public_fields).order_by(Place.id),
@@ -217,7 +217,7 @@ def resolve_public_comparison(db: Session, names: list[str]) -> list[int] | None
         return None
     resolved = {}
     for name in names:
-        candidates = matches.get(name) or matches.get(ACCUSATIVE_SUFFIX.sub("", name), {})
+        candidates = matches.get(name) or matches.get(strip_name_case(name), {})
         if len(candidates) != 1 or resolved.keys() & candidates.keys():
             return []
         resolved.update(candidates)
@@ -323,7 +323,8 @@ def resolve_context(
                     catalogue.setdefault(alias, actual)
             for spelling, actual in list(catalogue.items()):
                 catalogue.setdefault(spelling.translate(TURKISH_SPELLING), actual)
-            bare_category = normalized.strip(" .?!") in catalogue
+            bare_category = normalized.replace("ı", "i").strip(" .?!") in catalogue
+        filter_text = free_text.replace("ı", "i") if kind == "category" else free_text
         remove = re.search(rf"\b{_fold(label)}\s+{FILTER_REMOVAL}\b", free_text)
         if remove:
             spans.append(remove.span())
@@ -331,6 +332,8 @@ def resolve_context(
             removed_filters.add(kind)
             continue
         named = explicit.get(kind, set())
+        if kind == "category":
+            named = {value.replace("ı", "i") for value in named}
         if named - catalogue.keys():
             raise InvalidFilter(f"{label} filtresi için geçerli bir değer belirtir misin?")
         matches = {catalogue[name] for name in named}
@@ -343,7 +346,7 @@ def resolve_context(
         if options:
             coordinated = set()
             previous_end = 0
-            for match in re.finditer(rf"(?<!\w)({options}){suffix}(?!\w)", free_text):
+            for match in re.finditer(rf"(?<!\w)({options}){suffix}(?!\w)", filter_text):
                 value = catalogue[match[1]]
                 if not FILTER_LIST_JOIN.fullmatch(free_text[previous_end:match.start()]):
                     coordinated.clear()
