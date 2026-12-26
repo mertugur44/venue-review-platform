@@ -235,6 +235,26 @@ def resolve_public_comparison(db: Session, names: list[str]) -> list[int] | None
     return ids
 
 
+def _address_scope(db: Session, context: SearchContext) -> SearchContext:
+    # Public addresses may carry a neighbourhood below district level. Keep the
+    # original query in conversation state and resolve its scope on every turn.
+    location = re.search(
+        r"\b(\w+)\s+(?:civar|cevre|taraf|yakin|mahalle)\w*\b",
+        _fold(context.query).translate(TURKISH_SPELLING),
+    )
+    if not location:
+        return context
+    term = location[1]
+    rows = db.execute(select(Place.id, Place.address).where(*public_fields, *place_filter_conditions(**context.scope)))
+    ids = [identifier for identifier, address in rows if term in name_key(address or "").split()]
+    if not ids:
+        return replace(
+            context, clarification="Bu konumu yayınlanmış adreslerden doğrulayamıyorum.",
+            stated_constraints=context.stated_constraints | {"district"},
+        )
+    return replace(context, place_ids=ids)
+
+
 def resolve_context(
     db: Session, request: ChatRequest, *, comparison_criteria: str | None = None,
     reference_ids: list[int] | None = None, search_snapshot: HistoryTurn | None = None,
@@ -345,6 +365,8 @@ def resolve_context(
             # Turkish vendor nouns can be derived from a published category or its alias.
             for stem, actual in list(catalogue.items()):
                 for suffix in ("ci", "cu", "çi", "çu"):
+                    if stem.endswith(suffix) and len(stem) > 4:
+                        catalogue.setdefault(stem[:-2], actual)
                     catalogue.setdefault(stem + suffix, actual)
             for alias, actual in list(catalogue.items()):
                 catalogue.setdefault(alias.translate(TURKISH_SPELLING), actual)
@@ -369,7 +391,7 @@ def resolve_context(
         matches = {catalogue[name] for name in named}
         suffix = (
             r"(?:['’]?(?:[dt][ae](?:n|ki)?|y?[aeıiuü]))?"
-            if kind == "district" else r"(?:ler[i]?|lar[ı]?|[dt][ae](?:n|ki)?|y?[aeıiuü])?"
+            if kind == "district" else r"(?:ler[i]?|lar[ı]?|[dt][ae](?:n|ki)?|y?[aeıiuü]|y[iu])?"
         )
         # Prefer the longest catalogue term at any given position.
         options = "|".join(re.escape(value) for value in sorted(catalogue, key=lambda v: (-len(v), v)))
@@ -577,7 +599,7 @@ def resolve_context(
     )
     if len(query) > MAX_SEARCH_TEXT:
         raise InvalidFilter("Arama ölçütlerini biraz kısaltıp tekrar dener misin?")
-    return SearchContext(
+    context = SearchContext(
         query, **values, place_ids=ids, min_rating=min_rating, score_filters=score_filters,
         exact_scores=exact_scores, excluded_categories=excluded_categories, excluded_districts=excluded_districts,
         stated_constraints=frozenset(stated_constraints),
@@ -588,3 +610,6 @@ def resolve_context(
                                                and "category" in stated_filters)
         ) and not score_filters,
     )
+    if request.conversation is not None and context.query:
+        return _address_scope(db, context)
+    return context

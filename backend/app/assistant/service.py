@@ -15,7 +15,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.assistant.catalogue import (
-    ALTERNATIVE_PREFIX, attribute_question, catalogue_name, match_public_venue, name_key,
+    ALTERNATIVE_PREFIX, attribute_question, catalogue_name, match_public_venue, name_key, score_question,
 )
 from app.assistant.context import (
     SearchContext, comparison_names, follow_up_comparison_criteria, pending_preference, resolve_context,
@@ -61,9 +61,13 @@ REVIEW_MENTION = re.compile(r"\b(?:yorum|degerlendirme)\w*\b.*\b(?:bahsed\w*|soz
 QUOTE_REQUEST = re.compile(r"\b(?:yorum|degerlendirme)\w*\b.*\b(?:alinti\w*|aynen|aktar\w*)\b")
 RANK_COUNT = re.compile(r"\b(?P<count>iki|uc|2|3)\s+(?:farkli\s+)?(?:mek[aâ]n|yer)\w*\b")
 UNAVAILABLE_FACT = re.compile(
-    r"\b(?:acilis|kapanis|calisma saatleri|saat kacta)\b"
+    r"\b(?:acilis|kapanis|calisma saatleri|saat kacta|alerjen\w*|icerik listesi|malzeme listesi)\b"
+    r"|\b(?:acik|kapali)\s+(?:mi|olup|oldu\w*)\b"
 )
-REVIEW_REQUEST = re.compile(r"\b(?:mekan|yer|yemek|yemegi|yiyebilirim|icebilecegim|oner\w*|ariyorum)\b")
+REVIEW_REFERENCE = re.compile(r"\b(?:yorum\w*|degerlendirme\w*|yazil\w*)\b")
+REVIEW_REQUEST = re.compile(
+    r"\b(?:mekan|yer|yemek|yemegi|yiyebilirim|icebilecegim|oner\w*|ariyorum)\b"
+)
 REVIEW_FILLER = re.compile(
     r"\b(?:bir|bi|olan|mekan\w*|yer\w*|yemek\w*|yemegi|yiyebilirim|icebilecegim|oner\w*|ariyorum|"
     r"istiyorum|nerede|aksam|ogle|sabah|kahvalti|icin|var|mi|misin|misi[nz]|olur|bul\w*)\b"
@@ -214,9 +218,11 @@ def _semantic_evidence(db: Session, loader: EmbeddingLoader, context: SearchCont
         logger.info("Assistant semantic search model=%s candidates=%d ms=%.1f",
                     provider.model_id, len(hits), (perf_counter() - start) * 1000)
         if not hits or hits[0].cosine_distance > cutoff:
+            logger.info("Assistant semantic search outcome=%s", "empty" if not hits else "distance")
             return []
         # Check the runner-up even when it falls just outside the absolute cutoff.
         if len(hits) == 2 and hits[1].cosine_distance - hits[0].cosine_distance < MIN_DISTANCE_GAP:
+            logger.info("Assistant semantic search outcome=ambiguous")
             return []
         best = hits[0]
         if context.wants_reason:
@@ -373,7 +379,10 @@ def _comparison_sources(
     return [replace(by_id[place_id], scores=scores[place_id]) for place_id in ids]
 
 
-def _comparison_answer(evidence: Sequence[PlaceEvidence], *, include_notes: bool, scores_only: bool = False) -> str:
+def _comparison_answer(
+    evidence: Sequence[PlaceEvidence], *, include_notes: bool, scores_only: bool = False,
+    dimensions: Sequence[ScoreDimension] = SCORE_DIMENSIONS,
+) -> str:
     def score(value: Decimal) -> str:
         return format(value.normalize(), "f").replace(".", ",")
 
@@ -381,7 +390,7 @@ def _comparison_answer(evidence: Sequence[PlaceEvidence], *, include_notes: bool
         f"{index}. {item.place_name} · Tadimetre {score(item.rating)}/5"
         for index, item in enumerate(evidence, start=1)
     ]
-    for dimension in SCORE_DIMENSIONS:
+    for dimension in dimensions:
         values = [item.scores.get(dimension) for item in evidence]
         known = [value for value in values if value is not None]
         if len(known) != len(values):
@@ -492,6 +501,31 @@ def _compare_reference_scores(
             **filters,
         )
     return Retrieved(status="retrieval_only", answer=answer, sources=_source_cards(db, winners), **filters)
+
+
+def _score_reply(
+    db: Session, ids: list[int], dimensions: list[ScoreDimension], preferences: SearchContext | None,
+    *, compare: bool,
+) -> ChatResult:
+    if not ids or len(ids) > MAX_SOURCES:
+        return _catalogue_reply(db, [], None, preferences=preferences)
+    if len(dimensions) == 1:
+        if compare and len(ids) >= 2:
+            return _compare_reference_scores(db, ids, dimensions[0], preferences)
+        if len(ids) == 1:
+            return _catalogue_reply(db, ids, dimensions[0], preferences=preferences)
+    records = metadata_place_sources(
+        db, **SearchContext("", None, None, ids).scope, limit=MAX_SOURCES, include_scores=dimensions,
+    )
+    by_id = {item.place_id: item for item in records}
+    if len(records) != len(ids):
+        return _catalogue_reply(db, [], None, preferences=preferences)
+    ordered = [by_id[i] for i in ids]
+    return Retrieved(
+        status="retrieval_only", answer=_comparison_answer(
+            ordered, include_notes=False, scores_only=True, dimensions=dimensions,
+        ), sources=_source_cards(db, ordered), **_reply_filters(preferences),
+    )
 
 
 def _catalogue_reply(
@@ -778,6 +812,11 @@ def respond(
     if state is not None and QUOTE_REQUEST.search(spelling):
         reply = _quote_recommendation(db, state, preferences)
         return _conversation_reply(db, state, reply)
+    if (state is not None and not ranking and "puan" in spelling and not re.search(r"\d", spelling)
+            and not score_intent(normalized).minimums):
+        if scores := score_question(db, request.message, reference_ids):
+            reply = _score_reply(db, *scores, preferences, compare=bool(re.search(r"\bhangisi\w*\b", spelling)))
+            return _conversation_reply(db, state, reply)
     comparison = SCORE_COMPARISON.search(spelling)
     if comparison and len(reference_ids) < 2:
         return _conversation_reply(db, state, NoEvidence(
@@ -917,6 +956,22 @@ def respond(
 
     interpreted = False
     unresolved_query = context.query and (preferences is None or context.query != preferences.query)
+    # A self-contained evidence request can use its original wording. Keep ambiguous
+    # follow-ups, unresolved locations and unsupported facts out of the vector path.
+    review_attempted = False
+    attempted_query = None
+    explicit_review = bool(REVIEW_REFERENCE.search(spelling))
+    if (state is not None and unresolved_query and not context.clarification and not question
+            and not (context.wants_reason or comparison_requested or alternative or context.independent_query)
+            and (REVIEW_REQUEST.search(spelling) or explicit_review)
+            and not re.search(r"\b\w+['’][dt][ae](?:n|ki)?\b", context.query)):
+        attempted_query = (context.query, context.scope)
+        if explicit_review:
+            if quote := _review_fallback(db, context, spelling, allow_metadata=False):
+                return _conversation_reply(db, state, quote, context if quote.sources else None)
+        reply, review_attempted = _retrieve_review(db, context, loader)
+        if reply:
+            return _conversation_reply(db, state, reply, context)
     if state is not None and not (context.wants_reason or comparison_requested) and (
         question is not None or unresolved_query or context.clarification
     ):
@@ -953,7 +1008,9 @@ def respond(
                 prior = None if context.fresh_search else preferences
                 if (updated := apply_search_intent(plan, context, prior, categories)) is not None:
                     alternative = alternative or plan.action == "alternative"
-                    scoped_ids = (reference_ids if plan.shown_only else context.place_ids) if not alternative else None
+                    scoped_ids = context.place_ids
+                    if plan.shown_only and not alternative:
+                        scoped_ids = [i for i in reference_ids if scoped_ids is None or i in scoped_ids]
                     context = replace(updated, place_ids=scoped_ids)
                     interpreted = True
             if plan.action == "unmatched":
@@ -972,9 +1029,12 @@ def respond(
             if not interpreted and len(name.split()) == 1:
                 clarification = "Bu arama için doğrulanmış bir eşleşme bulamadım. Mekan adı veya kategori belirtebilirsin."
         if not interpreted and (settings is not None or clarification_needed):
-            if not (state.search or reference_ids or question or alternative or comparison_requested):
-                if fallback := _review_fallback(db, context, spelling):
+            if not (state.search or reference_ids or question or alternative or comparison_requested
+                    or (attempted_query and explicit_review)):
+                if fallback := _review_fallback(db, context, spelling, allow_metadata=not review_attempted):
                     return _conversation_reply(db, state, fallback, context if fallback.sources else None)
+            if review_attempted or (unresolved_query and explicit_review):
+                clarification = "Bu ölçütü güvenle doğrulayan bir değerlendirme bulamadım."
             return _conversation_reply(db, state, NoEvidence(
                 status="insufficient_evidence", answer=context.clarification or clarification, **_reply_filters(preferences),
             ))
@@ -1036,6 +1096,13 @@ def respond(
             context, alternative=alternative,
         )
         return _conversation_reply(db, state, reply, context, awaiting_preference=reply.status == "insufficient_evidence")
+    if attempted_query == (context.query, context.scope):
+        # A plan that repeats the same query and scope cannot improve a rejected hit.
+        reply = NoEvidence(
+            status="insufficient_evidence", answer="Bu ölçütü güvenle doğrulayan bir değerlendirme bulamadım.",
+            **_reply_filters(context),
+        )
+        return _conversation_reply(db, state, reply)
     reply = _grounded_reply(db, request.message, context, loader, None if interpreted else generation_loader)
     return _conversation_reply(db, state, reply, context, keep_reference=bool(alternative))
 
@@ -1086,9 +1153,37 @@ def _price_alternative(
     )
 
 
-def _review_fallback(db: Session, context: SearchContext, spelling: str) -> ChatResult | None:
+def _retrieve_review(db: Session, context: SearchContext, loader: EmbeddingLoader) -> tuple[ChatResult | None, bool]:
+    """Return the reply and whether a vector search completed (including an abstention)."""
+    if not _has_candidates(db, context):
+        return _no_matching(context), False
+    db.rollback()
+    try:
+        evidence = _semantic_evidence(db, loader, context)
+    except AssistantUnavailable as exc:
+        if isinstance(exc.__cause__, SQLAlchemyError):
+            raise
+        logger.info("Assistant review lookup unavailable kind=%s", type(exc.__cause__ or exc).__name__)
+        return None, False
+    if not evidence:
+        return None, True
+    item = evidence[0]
+    # Similarity retrieves a passage. It cannot establish that a requested property holds.
+    return Retrieved(
+        status="retrieval_only", sources=_source_cards(db, [item]),
+        answer=f"{item.place_name} için yayınlanan yorumda şu ifade geçiyor. “{item.content}” "
+               "Aradığın koşulların tamamını doğrulayamıyorum.",
+        **_reply_filters(context),
+    ), True
+
+
+def _review_fallback(
+    db: Session, context: SearchContext, spelling: str, *, allow_metadata: bool = True,
+) -> ChatResult | None:
     # A timeout is not permission to infer an attribute. Require literal evidence in a public review.
-    if not context.query or context.clarification or not REVIEW_REQUEST.search(spelling):
+    if not context.query or context.clarification:
+        return None
+    if not (REVIEW_REQUEST.search(spelling) or REVIEW_REFERENCE.search(spelling)):
         return None
     # An unresolved proper name with a locative ending must never become a nationwide search.
     if location := re.search(r"\b(\w+)['’][dt][ae](?:n|ki)?\b", context.query, re.IGNORECASE):
@@ -1103,24 +1198,47 @@ def _review_fallback(db: Session, context: SearchContext, spelling: str) -> Chat
 
     def keywords(text: str) -> set[str]:
         words = re.findall(r"\w{3,}", REVIEW_FILLER.sub("", name_key(text)))
-        return {re.sub(r"(?<=\w{5})(?:y(?:di|du)|l[iu])$", "", word) for word in words}
+        return {
+            re.sub(r"(?<=\w{5})(?:y(?:di|du)|l[iu]|[iu]yla|s[iu]n(?:[iu]|daki|deki)|[dt][ae]|[ae])$", "", word)
+            for word in words
+        }
 
     terms = keywords(context.query)
-    if not terms or len(terms) > 5:
+    # Short words can carry meaning as part of an exact phrase. Never match them alone.
+    words = name_key(context.query).split()
+    phrases = {
+        f"{first} {second}" for first, second in zip(words, words[1:])
+        if len(first) >= 2 and len(second) >= 3 and not REVIEW_FILLER.fullmatch(first)
+        and not REVIEW_FILLER.fullmatch(second)
+    }
+    if not terms:
         return None
     reviews = live_place_sources(db, **context.scope, limit=100, max_content_length=2000)
     evidence = []
     for review in reviews:
+        best = None
+        best_score = 0
         for sentence in SENTENCE_BREAK.split(review.content):
             text = name_key(sentence)
             if len(sentence) > MAX_SNIPPET_LENGTH or re.search(r"\b(?:degil\w*|yok\w*|olma\w*|hic)\b", text):
                 continue
             overlap = terms & keywords(sentence)
-            partial = len(terms) == 2 and any(len(word) >= 5 for word in overlap)
-            if overlap == terms or partial:
-                evidence.append(replace(review, content=sentence))
-                break
-    if not evidence and "category" in context.stated_constraints:
+            phrase = any(f" {pair} " in f" {text} " for pair in phrases)
+            # A partial match can only support a quotation, never an inferred claim.
+            # Prefer the most specific passage and require a unique venue below.
+            if overlap != terms and not phrase and not (
+                (len(terms) == 2 or REVIEW_REFERENCE.search(spelling))
+                and any(len(word) >= 5 for word in overlap)
+            ):
+                continue
+            score = sum(len(word) for word in overlap)
+            if score > best_score:
+                best = replace(review, content=sentence)
+                best_score = score
+        if best:
+            evidence.append(best)
+    if (allow_metadata and not evidence and "category" in context.stated_constraints
+            and not REVIEW_REFERENCE.search(spelling)):
         # Offer only the verified category and disclose the missing review evidence.
         return _metadata_reply(db, context)
     if len(evidence) != 1:

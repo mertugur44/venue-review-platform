@@ -1590,3 +1590,143 @@ def test_structured_requests_and_review_quotes_survive_intent_failure(
     assert not ask("Yorumlarda gürültüden söz edilmiş mi?")["sources"]
     assert "menü" in ask("Fiyat puanı değil, güncel TL tutarı nedir?")["answer"].lower()
     assert "rezervasyon" in ask("Benim için rezervasyon yapar mısın?")["answer"].lower()
+
+
+def test_scoped_evidence_precedes_intent(
+    db_api, postgres_connection, monkeypatch, hosted_env, caplog,
+):
+    from app.assistant import service
+
+    with Session(postgres_connection, join_transaction_mode="create_savepoint", expire_on_commit=False) as db:
+        wanted = add_place(db, name="Kıyı", category="Cafe", short_review="Masaların arasında geniş boşluk var.")
+        excluded = add_place(db, name="Çarşı", category="Cafe", district="Fatih", short_review="Ferahlık güzel.")
+        for place, vector in [(wanted, [4, 1, 0]), (excluded, [1, 0, 0])]:
+            chunk = ReviewChunk(content=place.short_review, position=0, place_id=place.id, source_field="short_review")
+            store_chunk_embedding(chunk, vector, model_id=production_pipeline.load_embeddings().model_id,
+                                  dimensions=3, source_text=place.short_review)
+            db.add(chunk)
+        db.commit()
+
+    calls = []
+    def post(self, path, body, **kwargs):
+        calls.append(path)
+        if path == "/embeddings":
+            return {"data": [{"index": 0, "embedding": [1, 0, 0]}]}
+        raise TimeoutError
+
+    monkeypatch.setattr(JsonEndpoint, "post", post)
+    message = "Fatih hariç, masaların birbirinden uzak olduğu bir kafe öner"
+    reply = db_api("POST", "/api/v1/assistant/chat", json={"message": message, "conversation": {}}).json()
+    assert calls == ["/embeddings"]
+    assert [card["venue_id"] for card in reply["sources"]] == [wanted.id]
+    assert wanted.short_review in reply["answer"]
+    assert reply["conversation"]["search"]["excluded_districts"] == ["Fatih"]
+    assert "Assistant semantic search" in caplog.text
+    assert message not in caplog.text and wanted.short_review not in caplog.text
+    assert "test-embed-token" not in caplog.text
+    assert service.logger.isEnabledFor(20)
+    assert any(handler.stream is not None for handler in service.logging.getLogger("app.assistant").handlers)
+
+
+def test_factual_turns_resolve_named_pair_and_reference_without_ai(
+    db_api, postgres_connection, monkeypatch, hosted_env,
+):
+    with Session(postgres_connection, join_transaction_mode="create_savepoint", expire_on_commit=False) as db:
+        from test_assistant_contract import scored_place
+        a = scored_place(db, name="Göl Evi", taste=4.5, price=3)
+        b = scored_place(db, name="Taş Fırın", taste=3, price=4)
+        db.commit()
+
+    monkeypatch.setattr(JsonEndpoint, "post", lambda *args, **kwargs: pytest.fail("Unexpected provider call"))
+    def ask(message, state=None):
+        response = db_api("POST", "/api/v1/assistant/chat", json={"message": message, "conversation": state or {}})
+        assert response.status_code == 200
+        return response.json()
+
+    pair = ask("Göl Evi ve Taş Fırın için fiyat ve lezzet puanlarını birlikte yazar mısın?")
+    assert [card["venue_id"] for card in pair["sources"]] == [a.id, b.id]
+    assert "Fiyat 3 / 4" in pair["answer"] and "Lezzet 4,5 / 3" in pair["answer"]
+    follow = ask("Hangisinin ortamı daha iyi puanlanmış?", pair["conversation"])
+    assert "eşit" in follow["answer"]
+    assert "4/5" in follow["answer"]
+    one = ask("Göl Evi")
+    address = ask("Tam adresini paylaşır mısın?", one["conversation"])
+    assert a.address in address["answer"]
+    assert address["conversation"]["search"] == one["conversation"]["search"]
+    assert "4/5" in ask("Oranın ortamı kaç puan almış?", address["conversation"])["answer"]
+    unsupported = ask("Göl Evi'nde alerjen bilgisi var mı?")
+    assert not unsupported["sources"] and "doğrulayamıyorum" in unsupported["answer"]
+
+
+@pytest.mark.parametrize("failure", [TimeoutError(), '{"action":"clarify"}', '{"action":"search","min_rating":6}'])
+def test_review_scope_from_public_address_and_ambiguous_matches(
+    db_api, postgres_connection, monkeypatch, hosted_env, failure,
+):
+    with Session(postgres_connection, join_transaction_mode="create_savepoint", expire_on_commit=False) as db:
+        row = add_place(db, name="Bahçe", category="Cafe", address="Kuzguncuk Mahallesi, Çınar Sokak",
+                        short_review="Üst katta geniş masalar var.")
+        other = add_place(db, name="Cadde", category="Cafe", address="Merkez Mahallesi, İskele Sokak",
+                          short_review="Masalar çok geniş.")
+        for place in (row, other):
+            chunk = ReviewChunk(content=place.short_review, position=0, place_id=place.id, source_field="short_review")
+            store_chunk_embedding(chunk, [1, 0, 0], model_id=production_pipeline.load_embeddings().model_id,
+                                  dimensions=3, source_text=place.short_review)
+            db.add(chunk)
+        db.commit()
+
+    calls = []
+    def post(self, path, body, **kwargs):
+        calls.append(path)
+        if path == "/embeddings":
+            return {"data": [{"index": 0, "embedding": [1, 0, 0]}]}
+        if isinstance(failure, Exception):
+            raise failure
+        return {"choices": [{"finish_reason": "stop", "message": {"content": failure}}]}
+
+    monkeypatch.setattr(JsonEndpoint, "post", post)
+
+    def ask(message, state=None):
+        response = db_api("POST", "/api/v1/assistant/chat", json={"message": message, "conversation": state or {}})
+        assert response.status_code == 200
+        return response.json()
+
+    scoped = ask("Kuzguncuk civarında rahatça çalışabileceğim bir kafe öner")
+    assert [card["venue_id"] for card in scoped["sources"]] == [row.id]
+    assert calls == ["/embeddings"]
+    alternative = ask("Başka kafe var mı?", scoped["conversation"])
+    assert not alternative["sources"]
+    calls.clear()
+    ambiguous = ask("Toplantı yapabileceğim bir kafe öner")
+    assert calls == ["/embeddings", "/chat/completions"]
+    assert not ambiguous["sources"]
+    assert ambiguous["status"] == "insufficient_evidence"
+    assert ambiguous["conversation"]["search"] is None
+    assert not ask("Kuzguncuk dışında bir kafe öner")["sources"]
+    assert not ask("Bilinmeyen civarında bir kafe öner")["sources"]
+
+
+def test_public_review_mentions_work_without_either_provider(db_api, postgres_connection, monkeypatch, hosted_env):
+    with Session(postgres_connection, join_transaction_mode="create_savepoint", expire_on_commit=False) as db:
+        venue = add_place(db, name="Duru", category="Cafe", short_review="Bahçedeki ikramlar oldukça tazeydi. Su ücretsizdi.")
+        add_place(db, name="Taslak", category="Cafe", status="draft", short_review="İkramlar güzeldi.")
+        db.commit()
+
+    def fail(*args, **kwargs):
+        raise TimeoutError
+
+    monkeypatch.setattr(JsonEndpoint, "post", fail)
+    response = db_api("POST", "/api/v1/assistant/chat", json={
+        "message": "Kafelerde ikramlarıyla ilgili yorum var mı?", "conversation": {},
+    }).json()
+    assert [card["venue_id"] for card in response["sources"]] == [venue.id]
+    assert "Bahçedeki ikramlar oldukça tazeydi." in response["answer"]
+    assert "doğrulayamıyorum" in response["answer"]
+    missing = db_api("POST", "/api/v1/assistant/chat", json={
+        "message": "Kafelerde otopark hakkında yorum var mı?", "conversation": {},
+    }).json()
+    assert not missing["sources"]
+    assert missing["conversation"]["search"] is None
+    short = db_api("POST", "/api/v1/assistant/chat", json={
+        "message": "Su öner", "conversation": {},
+    }).json()
+    assert not short["sources"]

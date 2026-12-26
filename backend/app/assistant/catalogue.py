@@ -3,7 +3,7 @@ import re
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.assistant.preferences import PREFERENCE_CONFIRMATION, TURKISH_SPELLING
+from app.assistant.preferences import PREFERENCE_CONFIRMATION, PREFERENCE_TERMS, TURKISH_SPELLING
 from app.categories import TURKISH_LOWER, category_key
 from app.models import Place
 from app.place_queries import physical_venue_key, public_fields
@@ -20,13 +20,14 @@ ATTRIBUTE_WORDS: dict[str, ScoreDimension | str] = {
     "konum": "location_score", "konumu": "location_score", "nerede": "district",
     "ortam": "atmosphere_score", "ortami": "atmosphere_score", "ambiyans": "atmosphere_score",
     "temizlik": "cleanliness", "temiz mi": "cleanliness",
-    "adres": "address", "adresleri": "address", "adreslerini": "address", "adresi": "address", "adresi ne": "address",
+    "adresini": "address", "adres": "address", "adresleri": "address", "adreslerini": "address",
+    "adresi": "address", "adresi ne": "address",
     "puani": "rating", "genel puani": "rating", "tadimetre puani": "rating",
 }
 ATTRIBUTE_SUFFIX = re.compile(
     r"(?:^| )(?P<term>" + "|".join(sorted(ATTRIBUTE_WORDS, key=len, reverse=True))
     + r")(?: d[ae])?(?: (?P<question>nasil|ne durumda|ne kadar|kac|nedir|"
-    r"(?:uygun|makul|iyi|guzel|yuksek|dusuk|pahali|ucuz|basarili) m[ui]|yazabilir misin|verir misin|gosterir misin))?$"
+    r"(?:uygun|makul|iyi|guzel|yuksek|dusuk|pahali|ucuz|basarili) m[ui]|(?:yaz|paylas|ver|goster)(?:abilir|ebilir|ir|ur) misin))?$"
 )
 ATTRIBUTE_CONNECTIVE = re.compile(r"^(?:(?:peki|ya|bir de|ayrica) )+")
 ATTRIBUTE_REFERENCE = re.compile(
@@ -59,6 +60,7 @@ def attribute_question(
 ) -> tuple[list[int], str] | None:
     key = _question_key(message)
     text = ATTRIBUTE_CONNECTIVE.sub("", key)
+    text = re.sub(r"\btam (?=adres)", "", text)
     match = ATTRIBUTE_SUFFIX.search(text)
     if not match:
         return None
@@ -74,6 +76,43 @@ def attribute_question(
     ids = find_public_venue(db, subject)
     if explicit or ids is not None:
         return ids or [], ATTRIBUTE_WORDS[term]
+    return None
+
+
+def score_question(db: Session, message: str, reference_ids: list[int]) -> tuple[list[int], list[ScoreDimension]] | None:
+    """Resolve named subjects independently of the word order of a score question."""
+    text = _question_key(message)
+    if not re.search(r"\bpuan\w*\b", text) or not (
+        message.rstrip().endswith("?") or re.search(r"\b(?:hangisi\w*|kac|nedir|karsilastir\w*)\b", text)
+    ):
+        return None
+    dimensions = list(dict.fromkeys(
+        dimension for term, dimension in PREFERENCE_TERMS.items()
+        if re.search(rf"\b{term}(?:i|u)?\b", text)
+    ))
+    if not dimensions:
+        return None
+    rows = public_venue_names(db)
+    matches = {}
+    for identifier, title, key in rows:
+        name = name_key(title)
+        if match := re.search(rf"(?<!\w){re.escape(name)}(?!\w)", text):
+            matches.setdefault(match.span(), {})[key] = identifier
+    subjects = []
+    end = 0
+    for (start, stop), venues in sorted(matches.items(), key=lambda item: (item[0][0], -item[0][1])):
+        if start < end:
+            continue
+        if len(venues) != 1:
+            return [], dimensions
+        subjects.extend(venues.values())
+        end = stop
+    if subjects:
+        return list(dict.fromkeys(subjects)), dimensions
+    if re.search(r"\bhangisi\w*\b", text):
+        return (reference_ids if len(reference_ids) > 1 else []), dimensions
+    if re.search(rf"\b(?:{ATTRIBUTE_REFERENCE.pattern})\b", text):
+        return reference_ids, dimensions
     return None
 
 
