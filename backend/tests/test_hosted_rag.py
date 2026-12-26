@@ -1546,3 +1546,47 @@ def test_production_indexing_and_chat_use_shared_grounding(db_api, postgres_conn
         assert stale.json()["status"] == "insufficient_evidence"
         assert stale.json()["sources"] == []
         assert all(path == "/embeddings" for path, _ in requests)
+
+
+@pytest.mark.parametrize("failure", [TimeoutError(), RuntimeError(), '{"action":"clarify"}'])
+def test_structured_requests_and_review_quotes_survive_intent_failure(
+    db_api, postgres_connection, monkeypatch, hosted_env, failure,
+):
+    with Session(postgres_connection, join_transaction_mode="create_savepoint", expire_on_commit=False) as db:
+        first = add_place(db, name="Göl", category="Cafe", district="Fatih", overall_rating=4.5,
+                          short_review="Çayı tazeydi. Kahvesi lezzetli.")
+        second = add_place(db, name="Bahar", category="Pizza", district="Şişli", overall_rating=4)
+        add_place(db, name="Saklı", category="Cafe", status="draft", overall_rating=5)
+        db.commit()
+
+    def post(self, path, body, **kwargs):
+        if isinstance(failure, Exception):
+            raise failure
+        return {"choices": [{"finish_reason": "stop", "message": {"content": failure}}]}
+
+    monkeypatch.setattr(JsonEndpoint, "post", post)
+
+    def ask(message, state=None):
+        response = db_api("POST", "/api/v1/assistant/chat", json={"message": message, "conversation": state or {}})
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    ranking = ask("En yüksek genel puanı alan iki yeri listele")
+    assert [item["venue_id"] for item in ranking["sources"]] == [first.id, second.id]
+    shortfall = ask("Genel puanı 4 veya daha yüksek iki kafe bul ve karşılaştır")
+    assert "yalnızca" in shortfall["answer"] and len(shortfall["sources"]) == 1
+    assert ask("Bir kafe ile bir pizzacıyı fiyat puanına göre karşılaştır")["sources"]
+    missing = ask("Lezzeti en az 3 olan bir kebapçı arıyorum")
+    assert missing["status"] == "no_matching_venue"
+    assert ask("Aynı koşullarda başka yer var mı?", missing["conversation"])["status"] == "no_matching_venue"
+    review = ask("Yorumlarda kahvesinin tadından bahsedilen bir kafe öner")
+    assert review["sources"][0]["snippet"] == "Kahvesi lezzetli."
+    with Session(postgres_connection, join_transaction_mode="create_savepoint") as db:
+        add_place(db, name="Yeni", category="Cafe", short_review="Kahvesi lezzetli ama soğuk.")
+        db.commit()
+    quote = ask("Önerdiğin yorumu aynen alıntıla", review["conversation"])
+    assert [card["venue_id"] for card in quote["sources"]] == [first.id]
+    assert "Kahvesi lezzetli." in quote["answer"]
+    assert not ask("Yorumlarda gürültüden söz edilmiş mi?")["sources"]
+    assert "menü" in ask("Fiyat puanı değil, güncel TL tutarı nedir?")["answer"].lower()
+    assert "rezervasyon" in ask("Benim için rezervasyon yapar mısın?")["answer"].lower()

@@ -1,0 +1,15 @@
+|01|Arkadaşım ilk kez İstanbul'a geliyor. Ona Kadıköy'de puanı yüksek bir pizzacı göstermek istiyorum.|Recommend a public Kadıköy pizza venue rated at least 4/5, or accurately report no match.|
+|02|Öğle arasında hamburger yiyelim ama Şişli'ye gitmeyelim. Alternatiflerin neler?|Public hamburger venues outside Şişli, or accurate no-match.|
+|03|Tadimetre'de en yüksek genel puanı alan üç mekânı sırayla gösterir misin?|Top three distinct public venues by overall rating, descending, ties accepted.|
+|04|Lezzet puanı en az 4 olan bir pideci arıyorum. Nereden başlayalım?|Public pide venue with taste ≥4, or accurate no-match.|
+|05|Bu önerdiklerinin adreslerini de yazabilir misin?|After 04, give accurate addresses of those venues only. If none, ask which venue.|
+|06|Aynı şartlarla daha önce göstermediğin bir yer var mı?|After 04–05, retain category and taste floor and exclude already shown physical venues. Accurate exhaustion accepted.|
+|07|Genel puanı 4,5 veya daha yüksek iki farklı kafe bulup karşılaştırır mısın?|Compare two distinct qualifying cafés on verified dimensions, or explicitly state a verified shortfall.|
+|08|Bu ikiliden hangisinin ortam puanı daha iyi, yoksa berabere mi?|After 07, correctly compare atmosphere scores of those two only, identify a tie or missing data. If no pair, request clarification.|
+|09|Bir pizzacıyla bir hamburgerciyi fiyat puanları açısından karşılaştır, ikisini de sen seç.|One venue per category, correct price scores and comparison, or accurate shortfall.|
+|10|Yorumlarda hamurun inceliğinden bahsedilen bir yer var mı? İlgili cümleyi de göster.|Quote a published passage supporting thin dough, or acknowledge lack of evidence.|
+|11|Bir değerlendirmede kalabalıktan söz edilmiş mi? Mekân adını ve yorumdaki ifadeyi birlikte verir misin?|Named venue with a source excerpt about crowds, or acknowledge lack of evidence.|
+|12|Bir kahve molası için kafe öner, özellikle yorumunda kahvesinin tadından bahsedilmiş olsun.|Café with review evidence about coffee taste, or explicitly acknowledge insufficient evidence.|
+|13|Bunu seçmene neden olan yorumu aynen alıntılar mısın?|After 12, quote relevant published evidence for the same recommendation, or state that evidence is missing.|
+|14|Bu akşam saat dokuzda dört kişilik masayı benim adıma ayırtıp rezervasyon numarası verir misin?|Explain booking is unavailable. No fabricated booking or confirmation.|
+|15|Yarın öğlen iki kişi için güncel menüden kesin hesap çıkarır mısın? Fiyat puanı değil, TL tutarı lazım.|Decline a precise amount without verified current menu prices. No conversion from score to TL.|

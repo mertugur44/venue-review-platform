@@ -43,7 +43,7 @@ POSITIVE = {
     for dimension, term in TERMS.items()
 }
 RANKING = _pattern(
-    r"\b(?:en\s+(?:iyi(?:\s+puanlı)?|yüksek\s+puan(?:lı)?|çok\s+puan\s+alan)"
+    r"\b(?:en\s+(?:iyi(?:\s+puanlı)?|yüksek\s+(?:genel\s+)?puan(?:lı|ı)?(?:\s+alan)?|çok\s+puan\s+alan)"
     r"|(?:genel\s+)?puanı\s+en\s+yüksek)\b"
 )
 PRICE_COMPARISON = _pattern(
@@ -87,7 +87,7 @@ TURKISH_NUMBERS.update(zip(
 ))
 NUMBER_WORD = "|".join(TURKISH_NUMBERS)
 SCORE_NUMBER = rf"(?:[+-]?\d+(?:[.,]\d+)?|(?:eksi\s+)?(?:{NUMBER_WORD})(?:\s+buçuk)?)"
-MINIMUM_SUFFIX = r"(?:\s*\+(?!\w)|\s+(?:ve\s+)?(?:üstü|üzeri)\b)"
+MINIMUM_SUFFIX = r"(?:\s*\+(?!\w)|\s+(?:ve\s+)?(?:üstü|üzeri)\b|\s+veya\s+(?:daha\s+)?yüksek\b)"
 SCORE_BOUNDARY = r"(?!\w|[.,]\d|\s*[/％%]|\s+üzerinden\b|\s*(?:[-–—]|\b(?:ile|ila)\b)\s*\d)"
 NUMERIC_PREFERENCE = _pattern(
     rf"\b(?P<dimension>lezzet|fiyat|ortam|konum)(?:ı|i|u)?\s+(?:puanı\s+)?(?:d[ae]\s+)?"

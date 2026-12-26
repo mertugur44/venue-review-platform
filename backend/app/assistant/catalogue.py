@@ -20,23 +20,25 @@ ATTRIBUTE_WORDS: dict[str, ScoreDimension | str] = {
     "konum": "location_score", "konumu": "location_score", "nerede": "district",
     "ortam": "atmosphere_score", "ortami": "atmosphere_score", "ambiyans": "atmosphere_score",
     "temizlik": "cleanliness", "temiz mi": "cleanliness",
-    "adres": "address", "adresi": "address", "adresi ne": "address",
+    "adres": "address", "adresleri": "address", "adreslerini": "address", "adresi": "address", "adresi ne": "address",
     "puani": "rating", "genel puani": "rating", "tadimetre puani": "rating",
 }
 ATTRIBUTE_SUFFIX = re.compile(
     r"(?:^| )(?P<term>" + "|".join(sorted(ATTRIBUTE_WORDS, key=len, reverse=True))
     + r")(?: d[ae])?(?: (?P<question>nasil|ne durumda|ne kadar|kac|nedir|"
-    r"(?:uygun|makul|iyi|guzel|yuksek|dusuk|pahali|ucuz|basarili) m[ui]))?$"
+    r"(?:uygun|makul|iyi|guzel|yuksek|dusuk|pahali|ucuz|basarili) m[ui]|yazabilir misin|verir misin|gosterir misin))?$"
 )
 ATTRIBUTE_CONNECTIVE = re.compile(r"^(?:(?:peki|ya|bir de|ayrica) )+")
 ATTRIBUTE_REFERENCE = re.compile(
+    r"(?:bu |o )?(?:onerdiklerin|gosterdiklerin)(?:in)?|"
     r"(?:bu|su|o)(?:nun|nlar|nlarin)?|(?:bur|sur|or)(?:asi|anin)|"
     r"(?:bu|su|o) (?:(?:iki|uc) )?(?:mek[aâ]n|yer)(?:in|i|l[ae]r(?:in|i)?)?"
 )
 LOOKUP_PREFIX = re.compile(r"^(?:mekan|yer) +")
 LOOKUP_SUFFIX = re.compile(r" (?:hakkinda bilgi(?: ver)?|neresi|goster)$")
 ALTERNATIVE_PREFIX = re.compile(
-    r"^(?:(?:peki|ya|bir de|ayrıca|ayrica)[\s,]+)*(?:başka|baska|farklı|farkli|diğer|diger|alternatif|daha fazla)"
+    r"^(?:(?:peki|ya|bir de|ayrıca|ayrica|aynı (?:şart|koşul|ölçüt|kriter)l[ae]r(?:l[ae]|d[ae]))[\s,]+)*"
+    r"(?:başka|baska|farklı|farkli|diğer|diger|alternatif|daha fazla|(?:daha önce )?(?:göstermediğin|önermediğin))"
     r"(?:\s+bir\b)?(?:[\s,]+|$)", re.IGNORECASE,
 )
 

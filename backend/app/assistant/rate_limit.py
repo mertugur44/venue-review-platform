@@ -153,6 +153,7 @@ def enforce_rate_limit(request: Request) -> None:
     else:
         retry_after = _memory_retry_after(key, client_limit, client_window, global_limit, global_window)
     if retry_after:
+        logger.info("Assistant request limited backend=%s retry_after=%d", "redis" if url else "memory", retry_after)
         raise HTTPException(
             status_code=429, detail="Assistant rate limit exceeded",
             headers={"Retry-After": str(retry_after)},
