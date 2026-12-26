@@ -58,7 +58,7 @@ function SourceCard({ source, showSnippet, dismiss }: {
           {source.cover_photo_url && <img className="assistant-source-photo" src={source.cover_photo_url} alt="" loading="lazy" />}
           <div className="assistant-source-info">
             <span className="assistant-source-name">{source.name}</span>
-            <p className="assistant-source-meta">{displayLabel(source.district)} · {displayLabel(source.category)}</p>
+            <p className="assistant-source-meta">{displayLabel(source.district)} · <span>{displayLabel(source.category)}</span></p>
           </div>
           <TadimetreScore value={source.rating} />
         </div>
@@ -259,7 +259,7 @@ function Answer({ reply, shownVenueIds, dismiss }: {
       <p className="assistant-message">{reply.answer}</p>
       {reply.applied_filters.length > 0 && (reply.sources.length === 0 || sources.length > 0) && (
         <ul className="assistant-filters" aria-label="Uygulanan filtreler">
-          {reply.applied_filters.map(({ type, label, value }) => <li key={type}>{label} · {value}</li>)}
+          {reply.applied_filters.map(({ type, label, value }) => <li key={type}><strong>{label}</strong> · {value}</li>)}
         </ul>
       )}
       {sources.length > 0 && (
@@ -508,8 +508,9 @@ export function Assistant({ isHome }: { isHome: boolean }) {
               <div className="assistant-thread" role="log" aria-label="Sohbet geçmişi">
                 {turns.length === 0 && !sending && !error && (
                   <p className="assistant-message">
-                    <strong>Selam, ben Mert 👋</strong><br />
-                    Gittiğim yerlerden sana öneriler sunabilirim. Nasıl bir yer arıyorsun?
+                    <strong className="assistant-greeting">Selam, ben Mert 👋</strong>
+                    <span className="assistant-question">Nasıl bir yer arıyorsun?</span>
+                    Gittiğim yerlerden sana öneriler sunabilirim.
                   </p>
                 )}
                 {turns.map(({ message, reply, shownVenueIds }, index) => (
@@ -554,7 +555,7 @@ export function Assistant({ isHome }: { isHome: boolean }) {
             <textarea
               ref={input}
               aria-label="Mesajın"
-              placeholder={intro ? 'Örn. Sakin bir akşam yemeği' : 'Örn. Sessiz, temiz ve ferah bir yer arıyorum.'}
+              placeholder={intro && !mobile ? 'Örn. Sakin bir akşam yemeği' : 'Mesajın…'}
               rows={1}
               readOnly={sending}
               value={draft}
@@ -603,22 +604,22 @@ export function Assistant({ isHome }: { isHome: boolean }) {
                 <path d="M12 19V5m-6 6 6-6 6 6" />
               </svg>
             </button>
+            {voice.supported && output.supported && !voiceActive && (
+              <button
+                type="button"
+                className="ui-button assistant-auto-read"
+                role="switch"
+                aria-checked={output.autoRead}
+                aria-label="Mikrofonla gönderilen soruların yanıtlarını otomatik oku"
+                onClick={() => {
+                  if (output.autoRead) readNext.current = false
+                  output.toggleAutoRead()
+                }}
+              >Otomatik oku</button>
+            )}
             {(voice.supported || output.privacy || output.error) && (
               <div className="assistant-voice-feedback">
                 {voice.supported && <p id="assistant-voice-status" role="status">{voice.status}</p>}
-                {voice.supported && output.supported && !voiceActive && (
-                  <button
-                    type="button"
-                    className="ui-button assistant-auto-read"
-                    role="switch"
-                    aria-checked={output.autoRead}
-                    aria-label="Mikrofonla gönderilen soruların yanıtlarını otomatik oku"
-                    onClick={() => {
-                      if (output.autoRead) readNext.current = false
-                      output.toggleAutoRead()
-                    }}
-                  >Otomatik oku</button>
-                )}
                 {(output.privacy || output.error) && (
                   <p className="assistant-speech-notice" role="status">{output.error || output.privacy}</p>
                 )}

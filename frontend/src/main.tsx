@@ -1,11 +1,11 @@
 import { lazy, StrictMode, Suspense, useEffect, useLayoutEffect, useRef } from 'react'
 import { createRoot } from 'react-dom/client'
 import { analytics, isAdminPath, type AnalyticsPage } from './analytics'
-import { maxApiInteger } from './api'
+import { getFilterOptions, maxApiInteger } from './api'
 import { Assistant } from './assistant'
 import { TadimetreWordmark } from './components'
 import { Link, useLocation } from './navigation'
-import { DetailPage, HomePage, NotFound } from './pages'
+import { CityNavigation, DetailPage, HomePage, NotFound, useRequest } from './pages'
 import { PrivacyPage, useCookiePreferences } from './privacy'
 import './design-system.css'
 import './styles.css'
@@ -19,6 +19,7 @@ function App() {
   const search = queryStart === -1 ? '' : location.slice(queryStart)
   const placeId = Number(/^\/mekanlar\/([1-9]\d*)\/?$/.exec(pathname)?.[1])
   const isHome = pathname === '/'
+  const catalogue = useRequest(getFilterOptions, isHome)
   const isAdmin = isAdminPath(pathname)
   const isPrivacy = /^\/gizlilik\/?$/.test(pathname)
   const isVenue = Number.isInteger(placeId) && placeId <= maxApiInteger
@@ -49,11 +50,12 @@ function App() {
       <header className="site-header">
         <div className="site-width">
           <TadimetreWordmark href="/" />
+          {isHome && <CityNavigation search={search} catalogue={catalogue} />}
         </div>
       </header>
       {banner}
       <main ref={main} tabIndex={-1} className="site-width">
-        {isHome ? <HomePage search={search} /> : (
+        {isHome ? <HomePage search={search} catalogue={catalogue} /> : (
           <div className="detail-shell">
             <Link className="back-link" href={`/${search}`}>
               <span className="back-link-icon" aria-hidden="true">←</span>

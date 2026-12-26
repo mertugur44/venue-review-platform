@@ -40,7 +40,7 @@ export type PublishedEvaluation = Pick<Place, 'overall_rating' | 'short_review' 
   photos: Omit<Photo, 'id'>[]
 }
 
-export const filterLimits = { q: 200, district: 120, category: 80 }
+export const filterLimits = { q: 200, city: 120, district: 120, category: 80 }
 export type Filters = Partial<Record<keyof typeof filterLimits | ReturnType<typeof scoreFilterKey>, string>>
 
 interface PlacePage {
@@ -82,6 +82,7 @@ function getPlacePage(params: URLSearchParams, limit: number, offset: number, si
 
 export async function getPlaces(filters: Filters, limit: number, offset: number, signal: AbortSignal): Promise<PlacePage> {
   const params = new URLSearchParams(filters)
+  params.delete('city')
   const minimums = scoreDimensions.flatMap((dimension) => {
     const key = scoreFilterKey(dimension)
     const value = params.get(key)
@@ -89,16 +90,16 @@ export async function getPlaces(filters: Filters, limit: number, offset: number,
     return value === null ? [] : [{ dimension, minimum: Number(value) }]
   })
 
-  if (!minimums.length) return getPlacePage(params, limit, offset, signal)
+  if (!filters.city && !minimums.length) return getPlacePage(params, limit, offset, signal)
 
-  // Public API only filters by text, district and category. Page through those matches
-  // so the offset and limit apply to the scored results rather than one upstream page.
+  // Apply city and score constraints to upstream matches before counting them for pagination.
   const items: Place[] = []
   let matched = 0
   let upstreamOffset = 0
   while (upstreamOffset <= maxApiInteger && items.length < limit) {
     const page = await getPlacePage(params, 100, upstreamOffset, signal)
     for (const place of page.items) {
+      if (filters.city && filterValueKey(place.city) !== filterValueKey(filters.city)) continue
       if (!minimums.every(({ dimension, minimum }) => {
         const score = place[dimension]
         return score != null && score >= minimum
@@ -125,14 +126,19 @@ export function filterValueKey(value: string) {
 }
 
 export async function getFilterOptions(signal: AbortSignal) {
-  const districts = new Set<string>()
+  const cities = new Map<string, string>()
+  const districts = new Map<string, Set<string>>()
   const categories = new Map<string, string>()
   let offset = 0
 
   while (offset <= maxApiInteger) {
     const page = await getPlaces({}, 100, offset, signal)
     for (const place of page.items) {
-      districts.add(place.district)
+      const city = filterValueKey(place.city)
+      if (!cities.has(city)) cities.set(city, place.city)
+      const localDistricts = districts.get(city) ?? new Set<string>()
+      localDistricts.add(place.district)
+      districts.set(city, localDistricts)
       const key = filterValueKey(place.category)
       const previous = categories.get(key)
       if (previous === undefined || previous === previous.toLocaleLowerCase('tr-TR')) {
@@ -144,5 +150,5 @@ export async function getFilterOptions(signal: AbortSignal) {
   }
 
   const sort = (values: Iterable<string>) => [...values].sort((a, b) => a.localeCompare(b, 'tr'))
-  return { districts: sort(districts), categories: sort(categories.values()) }
+  return { cities: sort(cities.values()), districts, categories: sort(categories.values()) }
 }

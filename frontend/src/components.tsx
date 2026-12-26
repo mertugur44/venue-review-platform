@@ -130,7 +130,7 @@ export function PlaceCard({ place, from }: { place: Place; from: string }) {
   const evaluation = reviews.find((item) => item.detail_path === activePath) ?? place
   const cover = evaluation.photos.find((photo) => photo.url)
   const review = evaluation.short_review?.trim()
-  const creatorLabel = place.creator_label?.trim()
+  const creatorLabel = ('reviewer_label' in evaluation ? evaluation.reviewer_label : place.creator_label)?.trim()
   const hasMultipleReviews = reviews.length > 1
 
   useEffect(() => {
@@ -166,12 +166,16 @@ export function PlaceCard({ place, from }: { place: Place; from: string }) {
       <Link href={activePath + from} className="card-link" aria-labelledby={`place-${place.id}`}>
         <PhotoFrame photo={cover} framed />
         <div className="card-content">
-          <p className="category">{displayLabel(place.category)}</p>
           <h3 id={`place-${place.id}`}>{place.name}</h3>
-          <p className="location">{displayLabel(place.district)} / {displayLabel(place.city)}</p>
+          <div>
+            <p className="category">{displayLabel(place.category)}</p>
+            <p className="location">{displayLabel(place.district)} / {displayLabel(place.city)}</p>
+          </div>
           <TadimetreScore value={evaluation.overall_rating} />
-          {evaluation.last_visit_date && <p className="card-visit">Son ziyaret · <VisitDate date={evaluation.last_visit_date} /></p>}
-          {!hasMultipleReviews && creatorLabel && <p className="card-visit">Ekleyen: {creatorLabel}</p>}
+          <p className="card-visit">
+            {evaluation.last_visit_date && <VisitDate date={evaluation.last_visit_date} compact />}
+            {creatorLabel && <span>{creatorLabel}</span>}
+          </p>
           {review && <p className="card-review">{review}</p>}
         </div>
       </Link>

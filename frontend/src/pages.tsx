@@ -1,12 +1,12 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type FormEvent, type ReactNode, type RefObject } from 'react'
 import { analytics } from './analytics'
-import { ApiError, filterLimits, filterValueKey, getFilterOptions, getPlace, getPlaces, maxApiInteger, minimumScoreOptions, scoreDimensions, scoreFilterKey, type Filters, type Place, type ScoreDimension } from './api'
+import { ApiError, filterLimits, filterValueKey, getFilterOptions, getPlace, getPlaceReviews, getPlaces, maxApiInteger, minimumScoreOptions, scoreDimensions, scoreFilterKey, type Filters, type Place, type ScoreDimension } from './api'
 import { displayLabel, PhotoGallery, PlaceCard, StatusPanel, TadimetreScore, VisitDate } from './components'
 import { PublicPhotoGallery } from './public-photo-gallery'
 import { Link, navigate } from './navigation'
 
 const pageSize = 12
-const filterKeys = ['q', 'district', 'category'] as const
+const filterKeys = ['q', 'city', 'district', 'category'] as const
 const updateDateFormat = new Intl.DateTimeFormat('tr-TR', { dateStyle: 'long', timeZone: 'Europe/Istanbul' })
 
 type RequestState<T> =
@@ -14,11 +14,12 @@ type RequestState<T> =
   | { status: 'success'; data: T }
   | { status: 'error'; error: unknown }
 
-export function useRequest<T>(load: (signal: AbortSignal) => Promise<T>) {
+export function useRequest<T>(load: (signal: AbortSignal) => Promise<T>, enabled = true) {
   const [state, setState] = useState<RequestState<T>>({ status: 'loading' })
   const [attempt, setAttempt] = useState(0)
 
   useEffect(() => {
+    if (!enabled) return
     const controller = new AbortController()
     load(controller.signal).then(
       (data) => {
@@ -29,7 +30,7 @@ export function useRequest<T>(load: (signal: AbortSignal) => Promise<T>) {
       },
     )
     return () => controller.abort()
-  }, [load, attempt])
+  }, [load, attempt, enabled])
 
   function retry() {
     setState({ status: 'loading' })
@@ -69,9 +70,39 @@ function filterValues(values: string[], selected?: string) {
   return match ? values.map((value) => value === match ? selected : value) : [selected, ...values]
 }
 
-function FilterForm({ filters }: { filters: Filters }) {
-  const { state, retry } = useRequest(getFilterOptions)
-  const options = state.status === 'success' ? state.data : { districts: [], categories: [] }
+type Catalogue = ReturnType<typeof useRequest<Awaited<ReturnType<typeof getFilterOptions>>>>
+
+export function CityNavigation({ search, catalogue }: { search: string; catalogue: Catalogue }) {
+  if (catalogue.state.status !== 'success') return null
+  const { cities } = catalogue.state.data
+  if (!cities.length) return null
+
+  const city = readFilters(new URLSearchParams(search)).city
+  const active = city ? filterValueKey(city) : cities.length === 1 ? filterValueKey(cities[0]) : null
+
+  return (
+    <nav className="city-navigation" aria-label="Şehirler">
+      {cities.map((name) => (
+        <Link
+          key={name}
+          href={listUrl({ city: name })}
+          aria-current={filterValueKey(name) === active ? 'location' : undefined}
+          onClick={() => analytics.track('filter_use')}
+        >
+          {displayLabel(name)}
+        </Link>
+      ))}
+    </nav>
+  )
+}
+
+function FilterForm({ filters, catalogue }: { filters: Filters; catalogue: Catalogue }) {
+  const { state, retry } = catalogue
+  const options = state.status === 'success' ? state.data : null
+  const districts = !options ? [] : filters.city
+    ? [...(options.districts.get(filterValueKey(filters.city)) ?? [])]
+    : [...new Set([...options.districts.values()].flatMap((values) => [...values]))]
+  districts.sort((a, b) => a.localeCompare(b, 'tr'))
   const filterUrl = listUrl(filters)
   const activeScoreCount = scoreDimensions.filter((dimension) => filters[scoreFilterKey(dimension)]).length
 
@@ -84,6 +115,7 @@ function FilterForm({ filters }: { filters: Filters }) {
 
   return (
     <form key={filterUrl} className="filters" role="search" aria-label="Mekan filtreleri" onSubmit={applyFilters}>
+      {filters.city && <input type="hidden" name="city" value={filters.city} />}
       <div className="filter-fields ui-fields">
         <label>
           Mekan ara
@@ -93,7 +125,7 @@ function FilterForm({ filters }: { filters: Filters }) {
           İlçe
           <select name="district" defaultValue={filters.district ?? ''} disabled={state.status !== 'success' && !filters.district}>
             <option value="">Tüm ilçeler</option>
-            {filterValues(options.districts, filters.district).map((district) => (
+            {filterValues(districts, filters.district).map((district) => (
               <option key={district} value={district}>{displayLabel(district)}</option>
             ))}
           </select>
@@ -102,7 +134,7 @@ function FilterForm({ filters }: { filters: Filters }) {
           Kategori
           <select name="category" defaultValue={filters.category ?? ''} disabled={state.status !== 'success' && !filters.category}>
             <option value="">Tüm kategoriler</option>
-            {filterValues(options.categories, filters.category).map((category) => (
+            {filterValues(options?.categories ?? [], filters.category).map((category) => (
               <option key={category} value={category}>{displayLabel(category)}</option>
             ))}
           </select>
@@ -183,7 +215,7 @@ function PlaceResults({ filters, offset }: { filters: Filters; offset: number })
   )
 }
 
-export function HomePage({ search }: { search: string }) {
+export function HomePage({ search, catalogue }: { search: string; catalogue: Catalogue }) {
   const params = new URLSearchParams(search)
   const filters = readFilters(params)
   const rawOffset = params.get('offset') ?? ''
@@ -205,7 +237,7 @@ export function HomePage({ search }: { search: string }) {
       <section className="intro" aria-labelledby="page-title">
         <h1 id="page-title">Gitmeye değer mi?</h1>
         <p>Lezzet, fiyat, ortam ve konum açısından mekân değerlendirmeleri.</p>
-        <FilterForm filters={filters} />
+        <FilterForm filters={filters} catalogue={catalogue} />
       </section>
       <section className="results" aria-labelledby="results-title">
         <div className="section-heading">
@@ -309,8 +341,7 @@ function DetailScores({ place, infoRef }: { place: Place; infoRef: RefObject<HTM
       }
 
       const infoLeft = info.getBoundingClientRect().left
-      const supportingText = [...info.querySelectorAll('.category, .location, .dates > div')]
-        .map((element) => element.matches('.location') ? textRight(element) : element.getBoundingClientRect().right)
+      const supportingText = [...info.querySelectorAll('.category, .location, .dates dt, .dates dd')].map(textRight)
       const occupiedWidth = Math.ceil(Math.max(textRight(title), ...supportingText) - infoLeft)
       scores.style.setProperty('--occupied-info-width', occupiedWidth + 'px')
       const width = scores.getBoundingClientRect().width
@@ -357,6 +388,8 @@ export function DetailPage({ id }: { id: number }) {
   const infoRef = useRef<HTMLDivElement>(null)
   const [load] = useState(() => (signal: AbortSignal) => getPlace(id, signal))
   const { state, retry } = useRequest(load)
+  const [loadReviews] = useState(() => (signal: AbortSignal) => getPlaceReviews(id, signal))
+  const reviews = useRequest(loadReviews)
   const name = state.status === 'success' ? state.data.name : 'Mekan detayı'
 
   useEffect(() => { document.title = `${name} · Tadimetre` }, [name])
@@ -379,8 +412,13 @@ export function DetailPage({ id }: { id: number }) {
   }
 
   const place = state.data
+  const labels = reviews.state.status === 'success'
+    ? reviews.state.data.reviews.map(({ reviewer_label }) => reviewer_label)
+    : []
+  const reviewers = [...new Set([place.creator_label, ...labels].map((label) => label?.trim()).filter(Boolean))]
   return (
     <PlaceDetail
+      reviewers={reviewers.join(', ')}
       place={{ ...place, district: displayLabel(place.district), city: displayLabel(place.city) }}
       infoRef={infoRef}
       rating={<DetailScores place={place} infoRef={infoRef} />}
@@ -394,7 +432,8 @@ type DetailData = Pick<Place, 'category' | 'name' | 'district' | 'updated_at' | 
   last_visit_date: Place['last_visit_date'] | null
 }
 
-export function PlaceDetail({ place, gallery, rating, titleAside, infoRef }: {
+export function PlaceDetail({ place, gallery, rating, titleAside, infoRef, reviewers }: {
+  reviewers?: string
   place: DetailData
   gallery?: ReactNode
   rating?: ReactNode
@@ -412,6 +451,10 @@ export function PlaceDetail({ place, gallery, rating, titleAside, infoRef }: {
           </div>
           <p className="location">{place.city === null ? place.district : `${place.district} / ${place.city}`}</p>
           <dl className="dates">
+            {reviewers && <div className="reviewer-names">
+              <dt>Değerlendiren</dt>
+              <dd>{reviewers}</dd>
+            </div>}
             {place.last_visit_date && <div>
               <dt>Son ziyaret</dt>
               <dd><VisitDate date={place.last_visit_date} /></dd>
