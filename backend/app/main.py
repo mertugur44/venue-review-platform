@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import os
 from contextlib import asynccontextmanager, suppress
 from typing import Literal
@@ -15,6 +16,17 @@ from app.editors import router as editors_router
 from app.places import admin_router, public_router
 from app.rag.indexing import watch_index
 from app.runtime import production_mode
+
+
+# Uvicorn owns its access and error loggers. Attach a handler only to our diagnostics.
+for namespace in ("app.assistant", "app.rag.providers.http"):
+    diagnostics = logging.getLogger(namespace)
+    if not diagnostics.handlers:
+        handler = logging.StreamHandler()
+        handler.setFormatter(logging.Formatter("%(levelname)s %(name)s %(message)s"))
+        diagnostics.addHandler(handler)
+    diagnostics.setLevel(logging.INFO)
+    diagnostics.propagate = False
 
 
 class HealthResponse(BaseModel):
