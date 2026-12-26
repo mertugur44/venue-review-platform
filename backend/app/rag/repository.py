@@ -191,12 +191,13 @@ def metadata_place_sources(
     excluded_categories: Sequence[str] = (), excluded_districts: Sequence[str] = (),
     excluded_venue_keys: Sequence[int] = (),
     group_by_category: bool = False,
+    rank_overall: bool = False,
     include_scores: Sequence[ScoreDimension] = (),
 ) -> list[PlaceEvidence]:
     score_columns = [getattr(Place, dimension) for dimension in (score_filters or {})]
     selected_scores = tuple(dict.fromkeys([*(score_filters or {}), *include_scores]))
     order = [Place.overall_rating.desc(), Place.id]
-    if score_columns:
+    if score_columns and not rank_overall:
         order.insert(0, sum(score_columns).desc())
     candidates = select(*_place_evidence_columns(), *(getattr(Place, dimension) for dimension in selected_scores)).where(
         *public_fields, *place_filter_conditions(

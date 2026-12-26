@@ -1,0 +1,50 @@
+category|Pizza|2,5
+category|Hamburger|7,8
+category|Tavuk|6
+category|Kahve|4
+category|Börekçi|3
+category|PİZZA|2,5
+location|Kadıköy'de pizza öner|2
+location|Beşiktaş'ta pizzacı var mı?|5
+location|Şişli'de hamburger|8
+location|Üsküdar'da burger öner|7
+location|Fatih'te kafe|4
+location|Beşiktaş'ta tavuk yemek istiyorum|6
+ranking|En iyi hamburger nerede?|7|4,5
+ranking|En yüksek puanlı pizza hangisi?|2|4,5
+ranking|Puanı en az 4,5 olan pizza|2
+ranking|Genel puanı 4 ve üzeri hamburger|7
+ranking|Fiyatı 3,5 olan hamburger|7,8
+ranking|Lezzeti en az 4 olan pizza|2
+ranking|Konumu 5 olan burger|7
+ranking|En yüksek puanlı mekanlar|2,7|4,5
+lookup|Pizza Krema|5
+lookup|Krema|5
+lookup|ÇİÇİ BEŞİKTAŞ|3
+lookup|Barto's|7
+lookup|Coq Rôti|6
+lookup|The Grungy'i göster|8
+lookup|Pizza Krema’nın fiyatı nasıl?|5|2,5/5
+lookup|Barto’s Burger Place nerede?|7|üsküdar
+comparison|Bronzo Pizza ile Pizza Krema'yı karşılaştırır mısın?|2,5|4,5/5&3,5/5
+comparison|Barto's ile The Grungy'i karşılaştır|7,8|4,5/5&3,5/5
+comparison|Barto's Burger Place ve The Grungy karşılaştır|7,8|4,5/5&3,5/5
+comparison|Krema ile Bronzo'yu karşılaştır|5,2|3,5/5&4,5/5
+comparison|Coq Rôti ile ÇiÇi Beşiktaş'ı karşılaştır|6,3|4/5&3,5/5
+followup|Hangisi daha ucuz?|-|fiyat&!price|2
+followup|Hangisinin lezzet puanı daha yüksek?|7|4,5|2
+followup|Peki fiyatı nasıl?|2|4/5|7
+followup|Başka pizzacı var mı?|-|kadıköy&pizza|7
+followup|Başka ilçelerde var mı?|5||37
+followup|İlçe fark etmez, pizza öner|2,5||38
+followup|Daha ucuzu var mı?|-|fiyat&!price|7
+review|Sakin bir akşam yemeği|3|~sakin
+review|Sessiz sakin bir mekân önerir misin?|3|~sakin
+review|Yoğun et tadı olan hamburger nerede yiyebilirim?|7|~yoğun et tadı
+review|Doyurucu porsiyonlu tavuk öner|6|~doyurucuydu
+review|Acımtırak kahve içebileceğim bir yer|4|~acımtırak
+review|İnce hamurlu pizza nerede yiyebilirim?|2|!partial
+unavailable|Kadıköy'de hamburger öner|-|kadıköy&hamburger
+unavailable|Ankara'da pizza öner|-|!missing
+unsupported|Pizza Krema saat kaçta kapanıyor?|-|!unsupported
+unsupported|Barto's Burger Place'te iki kişi kaç lira öder?|-|!unsupported

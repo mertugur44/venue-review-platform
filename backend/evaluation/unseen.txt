@@ -1,0 +1,14 @@
+ranking|En iyi puanlı burgerci hangisi?|7|4,5
+ranking|En yüksek puanlı tavukçu|6|4
+ranking|En iyi pizzacı nerede?|2|4,5
+ranking|En iyi hamburger Şişli’de hangisi?|8|3,5
+comparison|Bronzo ile Krema’yı karşılaştır|2,5|4,5/5&3,5/5
+comparison|Barto’s ve Grungy’yi karşılaştırabilir misin?|7,8|4,5/5&3,5/5
+comparison|Krema ile olmayan bir mekânı karşılaştır|-|!missing
+followup|Hangisinin fiyat puanı daha yüksek?|2|4/5|5
+followup|Hangisi daha ucuz?|-|fiyat&!price|5
+followup|Hangisinin konum puanı daha iyi?|5|5/5|5
+review|Sakin bir yerde yemek istiyorum|3|~sakin
+review|Huzurlu bir ortamda akşam yemeği|3|~sakin
+unsupported|Coffeetopia'da kahve kaç TL?|-|!unsupported
+unsupported|Coq Rôti için rezervasyon yapabilir misin?|-|!unsupported

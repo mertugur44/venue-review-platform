@@ -42,6 +42,10 @@ POSITIVE = {
     )
     for dimension, term in TERMS.items()
 }
+RANKING = _pattern(
+    r"\b(?:en\s+(?:iyi(?:\s+puanlı)?|yüksek\s+puan(?:lı)?|çok\s+puan\s+alan)"
+    r"|(?:genel\s+)?puanı\s+en\s+yüksek)\b"
+)
 PRICE_COMPARISON = _pattern(
     r"\b(?:biraz\s+)?daha\s+(?:ucuz|hesaplı|uygun\s+fiyatlı|ekonomik)(?:s?[ıiuü]|[ae])?\b"
 )
@@ -56,6 +60,10 @@ PREFERENCE_TERMS: dict[str, ScoreDimension] = {
 }
 
 
+SCORE_COMPARISON = _pattern(
+    rf"\b(?:hangisi(?:nin)?|hangisinde)\s+(?P<dimension>{'|'.join(PREFERENCE_TERMS)})"
+    r"(?:ı|i|u)?\s+puanı\s+(?:daha\s+)?(?:yüksek|iyi)\b"
+)
 PREFERENCE_NAME = rf"({'|'.join(PREFERENCE_TERMS)})(?:ı|i|u)?"
 PREFERENCE_CONFIRMATION = _pattern(
     rf"(?:sadece|yalnız(?:ca)?)\s+{PREFERENCE_NAME}(?:\s+önemli)?"

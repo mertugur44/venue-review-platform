@@ -699,6 +699,42 @@ def test_structured_search_state_survives_three_attribute_turns(db_api, data, pr
     assert not provider.queries
 
 
+def test_rank_and_compare_verified_venues_in_context(db_api, data, provider):
+    best = scored_place(data, name="Barto's Burger Place", category="Hamburger", taste=5, price=3)
+    other = scored_place(data, name="The Grungy", category="Hamburger", taste=3, price=3)
+    scored_place(data, name="Gizli", category="Hamburger", taste=5, price=5, status="draft")
+    data.commit()
+
+    def ask(message, state=None):
+        response = db_api("POST", CHAT, json={"message": message, "conversation": state or {}})
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    assert [card["venue_id"] for card in ask("En yüksek puanlı mekanlar")["sources"]] == [best.id]
+    ranked = ask("En iyi hamburger nerede?")
+    assert [card["venue_id"] for card in ranked["sources"]] == [best.id]
+    assert "4/5" in ranked["answer"]
+    comparison = ask("Barto's ile The Grungy'i karşılaştır")
+    assert [card["venue_id"] for card in comparison["sources"]] == [best.id, other.id]
+    state = comparison["conversation"]
+    taste = ask("Hangisinin lezzet puanı daha yüksek?", state)
+    assert [card["venue_id"] for card in taste["sources"]] == [best.id]
+    assert "5/5" in taste["answer"] and taste["conversation"]["search"] == state["search"]
+    price = ask("Hangisi daha ucuz?", state)
+    assert not price["sources"] and "menü fiyat" in price["answer"].lower()
+    assert "eşit" in price["answer"] and price["conversation"] == state
+    assert not provider.queries
+
+
+def test_named_comparison_rejects_ambiguous_partial_names(db_api, data, provider):
+    for name in ("Avlu Kahve", "Avlu Pide", "Kıyı Kahve"):
+        add_place(data, name=name)
+    data.commit()
+    reply = db_api("POST", CHAT, json={"message": "Avlu ile Kıyı'yı karşılaştır", "conversation": {}}).json()
+    assert not reply["sources"] and reply["status"] == "no_matching_venue"
+    assert not provider.queries
+
+
 def test_relative_price_uses_verified_scores_and_retains_scope(db_api, data, provider):
     scored_place(data, name="Bronzo Pizza", category="Pizza", price=4)
     scored_place(data, name="Ucuz sandviç", category="Hamburger", price=5)

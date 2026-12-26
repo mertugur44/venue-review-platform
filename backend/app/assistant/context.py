@@ -5,7 +5,7 @@ from decimal import Decimal
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.assistant.catalogue import ALTERNATIVE_PREFIX, strip_name_case
+from app.assistant.catalogue import ALTERNATIVE_PREFIX, match_venue_names, name_key, public_venue_names, strip_name_case
 from app.assistant.preferences import (
     HIGH_RATING, PREFERENCE_TERMS, TURKISH_SPELLING, mask_score_spans, overall_minimum, score_intent,
     short_preference, standalone_minimum,
@@ -217,23 +217,22 @@ def comparison_names(message: str) -> list[str]:
 
 
 def resolve_public_comparison(db: Session, names: list[str]) -> list[int] | None:
-    keys = set(names) | {strip_name_case(name) for name in names}
-    matches: dict[str, dict[int, int]] = {}
-    for place_id, name, venue_key in db.execute(
-        select(Place.id, Place.name, physical_venue_key).where(*public_fields).order_by(Place.id),
-    ):
-        key = category_key(name.replace("’", "'"))
-        if key in keys:
-            matches.setdefault(key, {}).setdefault(venue_key, place_id)
-    if not matches:
-        return None
-    resolved = {}
+    rows = public_venue_names(db)
+    matches = []
     for name in names:
-        candidates = matches.get(name) or matches.get(strip_name_case(name), {})
-        if len(candidates) != 1 or resolved.keys() & candidates.keys():
+        match = match_venue_names(rows, name_key(name))
+        if not match or match[0] != 0:
+            match = match_venue_names(rows, name_key(strip_name_case(name)))
+        matches.append(match)
+    if not any(matches):
+        return None
+    ids = []
+    keys = {place_id: key for place_id, _, key in rows}
+    for match in matches:
+        if not match or not match[1] or keys[match[1][0]] in {keys[p] for p in ids}:
             return []
-        resolved.update(candidates)
-    return list(resolved.values())
+        ids.append(match[1][0])
+    return ids
 
 
 def resolve_context(
@@ -337,6 +336,10 @@ def resolve_context(
                     actual = actual or catalogue.get("kafe")
                 if actual is not None:
                     catalogue.setdefault(alias, actual)
+            # Turkish vendor nouns can be derived from a published category or its alias.
+            for stem, actual in list(catalogue.items()):
+                for suffix in ("ci", "cu", "çi", "çu"):
+                    catalogue.setdefault(stem + suffix, actual)
             for alias, actual in list(catalogue.items()):
                 catalogue.setdefault(alias.translate(TURKISH_SPELLING), actual)
             bare_category = normalized.replace("ı", "i").strip(" .?!") in catalogue
