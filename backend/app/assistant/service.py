@@ -24,7 +24,8 @@ from app.assistant.context import (
 from app.assistant.generation import generate_plan, render_answer, review_quote
 from app.assistant.intent import apply_search_intent, interpret
 from app.assistant.preferences import (
-    LABELS, PRICE_COMPARISON, TURKISH_SPELLING, score_intent, short_preference, validate_rating_thresholds,
+    LABELS, PREFERENCE_TERMS, PRICE_COMPARISON, RANKING, SCORE_COMPARISON, TURKISH_SPELLING,
+    mask_score_spans, score_intent, short_preference, validate_rating_thresholds,
 )
 from app.assistant.schemas import (
     MAX_ANSWER_LENGTH, MAX_SEEN_VENUES, MAX_SNIPPET_LENGTH, MAX_SOURCES, ActiveSearch, ChatRequest, ChatResult,
@@ -51,6 +52,14 @@ inference_slot = BoundedSemaphore(1)
 photo_url = TypeAdapter(PhotoUrl)
 DEFAULT_MAX_DISTANCE = 0.48
 MIN_DISTANCE_GAP = 0.035
+UNAVAILABLE_FACT = re.compile(
+    r"\b(?:acilis|kapanis|calisma saatleri|saat kacta|rezervasyon|kac (?:tl|lira)|ne kadar oder\w*)\b"
+)
+REVIEW_REQUEST = re.compile(r"\b(?:mekan|yer|yemek|yemegi|yiyebilirim|icebilecegim|oner\w*|ariyorum)\b")
+REVIEW_FILLER = re.compile(
+    r"\b(?:bir|bi|olan|mekan\w*|yer\w*|yemek\w*|yemegi|yiyebilirim|icebilecegim|oner\w*|ariyorum|"
+    r"istiyorum|nerede|aksam|ogle|sabah|kahvalti|icin|var|mi|misin|misi[nz]|olur|bul\w*)\b"
+)
 SENTENCE_BREAK = re.compile(r"(?<=[.!?])\s+")
 CLEANLINESS_CONTENT = r"\m(?:temiz|hijyen|kirli|pis\M)"
 CLEANLINESS_MENTION = re.compile(CLEANLINESS_CONTENT.replace(r"\m", r"\b").replace(r"\M", r"\b"), re.IGNORECASE)
@@ -445,6 +454,33 @@ def _compare_places(
     )
 
 
+def _compare_reference_scores(
+    db: Session, ids: list[int], dimension: ScoreDimension, preferences: SearchContext | None, *, monetary: bool = False,
+) -> ChatResult:
+    records = metadata_place_sources(
+        db, **SearchContext("", None, None, ids).scope, limit=MAX_SOURCES, include_scores=[dimension],
+    )
+    filters = _reply_filters(preferences)
+    if len(records) != len(ids) or any(dimension not in item.scores for item in records):
+        return NoEvidence(status="insufficient_evidence", answer="Karşılaştırmak için yeterli puan bilgisi yok.", **filters)
+    top = max(item.scores[dimension] for item in records)
+    winners = [item for item in records if item.scores[dimension] == top]
+    value = format(top, "g").replace(".", ",")
+    label = LABELS[dimension]
+    if len(winners) == len(records):
+        answer = f"{label} puanları eşit ({value}/5)."
+    else:
+        names = ", ".join(item.place_name for item in winners)
+        answer = f"{label} puanı en yüksek olan mekan {names} ({value}/5)."
+    if monetary:
+        return NoEvidence(
+            status="insufficient_evidence",
+            answer=f"Menü fiyatlarını karşılaştıramıyorum. {answer} Bu puan fiyat-performansı gösterir.",
+            **filters,
+        )
+    return Retrieved(status="retrieval_only", answer=answer, sources=_source_cards(db, winners), **filters)
+
+
 def _catalogue_reply(
     db: Session, ids: list[int], attribute: str | None, *, preferences: SearchContext | None = None,
 ) -> ChatResult:
@@ -569,7 +605,11 @@ def respond(
     name = name_key(request.message)
     full_name_match = match_public_venue(db, name)
     exact_name = full_name_match is not None and full_name_match[0] == 0
-    unparsed_rating = not exact_name and validate_rating_thresholds(request.message.translate(TURKISH_LOWER).lower())
+    normalized = request.message.translate(TURKISH_LOWER).lower()
+    spelling = normalized.translate(TURKISH_SPELLING)
+    ranking = RANKING.search(spelling)
+    rating_text = mask_score_spans(normalized, [ranking.span()]) if ranking else normalized
+    unparsed_rating = not exact_name and validate_rating_thresholds(rating_text)
     search_snapshot = None
     preferences = None
     if state is not None:
@@ -610,6 +650,21 @@ def respond(
             answer="Puan ölçütünü belirtir misin? Örneğin genel puanı en az 4 veya lezzet puanı en az 4.",
             **_reply_filters(preferences),
         ))
+    if UNAVAILABLE_FACT.search(spelling):
+        return _conversation_reply(db, state, NoEvidence(
+            status="insufficient_evidence", answer="Bu bilgiyi yayınlanmış mekan verilerinden doğrulayamıyorum.",
+            **_reply_filters(preferences),
+        ))
+    if len(reference_ids) >= 2:
+        if comparison := SCORE_COMPARISON.search(spelling):
+            dimension = PREFERENCE_TERMS[comparison["dimension"]]
+            reply = _compare_reference_scores(db, reference_ids, dimension, preferences)
+            return _conversation_reply(db, state, reply)
+        if re.search(r"\bhangisi\b", spelling) and PRICE_COMPARISON.search(spelling):
+            reply = _compare_reference_scores(db, reference_ids, "price_score", preferences, monetary=True)
+            return _conversation_reply(db, state, reply)
+    if ranking:
+        question = None
     if question is not None and (state is None or question[0]):
         ids, attribute = question
         return _conversation_reply(db, state, _catalogue_reply(db, ids, attribute, preferences=preferences))
@@ -673,9 +728,7 @@ def respond(
     alternative_prefix = ALTERNATIVE_PREFIX.match(request.message)
     alternative = bool(alternative_prefix and not score_intent(request.message.lower()).confirmed)
     match = None
-    price_comparison = PRICE_COMPARISON.search(
-        request.message.translate(TURKISH_LOWER).lower().translate(TURKISH_SPELLING)
-    ) if not comparison_requested else None
+    price_comparison = PRICE_COMPARISON.search(spelling) if not comparison_requested else None
     alternative = alternative or price_comparison is not None
     if not (alternative or comparison_requested):
         subject = catalogue_name(request.message)
@@ -684,12 +737,28 @@ def respond(
         return _conversation_reply(db, state, _catalogue_reply(db, match[1], None, preferences=preferences))
 
     criteria = request
+    if ranking:
+        text = mask_score_spans(request.message, [ranking.span()])
+        text = re.sub(r"\b(?:nerede|mek[aâ]n(?:lar)?|yer(?:ler)?)\b", "", text, flags=re.IGNORECASE)
+        criteria = request.model_copy(update={"message": text.strip(" .?!")})
     if price_comparison:
         start, end = price_comparison.span()
         criteria = request.model_copy(update={"message": (request.message[:start] + request.message[end:]).strip(" .?!")})
     context = resolve_context(
         db, criteria, reference_ids=reference_ids, search_snapshot=search_snapshot, continuing_search=alternative,
     )
+    if ranking and not (context.query or context.clarification or alternative or comparison_requested):
+        matches = metadata_place_sources(db, **context.scope, limit=MAX_SOURCES, rank_overall=True)
+        if not matches:
+            return _conversation_reply(db, state, _no_matching(context), context)
+        winners = [item for item in matches if item.rating == matches[0].rating]
+        rating = format(matches[0].rating, "g").replace(".", ",")
+        reply = Retrieved(
+            status="retrieval_only", sources=_source_cards(db, winners),
+            answer=f"En yüksek Tadimetre puanı {rating}/5. " + ", ".join(item.place_name for item in winners),
+            **_reply_filters(context),
+        )
+        return _conversation_reply(db, state, reply, context)
     if match is not None and context.query and not context.clarification:
         return _conversation_reply(db, state, _catalogue_reply(db, match[1], None, preferences=preferences))
 
@@ -751,6 +820,9 @@ def respond(
                     status="insufficient_evidence", answer=answer, **_reply_filters(preferences),
                 ))
         elif settings is not None or clarification_needed:
+            if not (state.search or reference_ids or question or alternative or comparison_requested):
+                if fallback := _review_fallback(db, context, spelling):
+                    return _conversation_reply(db, state, fallback, context if fallback.sources else None)
             return _conversation_reply(db, state, NoEvidence(
                 status="insufficient_evidence", answer=context.clarification or clarification, **_reply_filters(preferences),
             ))
@@ -858,6 +930,53 @@ def _price_alternative(
     return NoEvidence(
         status="no_matching_venue",
         answer="Menü fiyatlarını karşılaştıramıyorum. Bu ölçütlerle fiyat puanı daha yüksek başka bir mekan bulamadım.",
+        **_reply_filters(context),
+    )
+
+
+def _review_fallback(db: Session, context: SearchContext, spelling: str) -> ChatResult | None:
+    # A timeout is not permission to infer an attribute. Require literal evidence in a public review.
+    if not context.query or context.clarification or not REVIEW_REQUEST.search(spelling):
+        return None
+    # An unresolved proper name with a locative ending must never become a nationwide search.
+    if location := re.search(r"\b(\w+)['’][dt][ae](?:n|ki)?\b", context.query, re.IGNORECASE):
+        name = name_key(location[1])
+        cities = db.scalars(select(Place.city).where(*public_fields).distinct())
+        if any(name_key(city) == name for city in cities) or match_public_venue(db, name):
+            return None
+        return NoEvidence(
+            status="no_matching_venue", answer=f"“{location[1]}” için yayınlanmış bir mekan bulamadım.",
+            **_reply_filters(context),
+        )
+
+    def keywords(text: str) -> set[str]:
+        words = re.findall(r"\w{3,}", REVIEW_FILLER.sub("", name_key(text)))
+        return {re.sub(r"(?<=\w{5})(?:y(?:di|du)|l[iu])$", "", word) for word in words}
+
+    terms = keywords(context.query)
+    if not terms or len(terms) > 5:
+        return None
+    reviews = live_place_sources(db, **context.scope, limit=100, max_content_length=2000)
+    evidence = []
+    for review in reviews:
+        for sentence in SENTENCE_BREAK.split(review.content):
+            text = name_key(sentence)
+            if len(sentence) > MAX_SNIPPET_LENGTH or re.search(r"\b(?:degil\w*|yok\w*|olma\w*|hic)\b", text):
+                continue
+            overlap = terms & keywords(sentence)
+            partial = len(terms) == 2 and any(len(word) >= 5 for word in overlap)
+            if overlap == terms or partial:
+                evidence.append(replace(review, content=sentence))
+                break
+    if not evidence and "category" in context.stated_constraints:
+        # Offer only the verified category and disclose the missing review evidence.
+        return _metadata_reply(db, context)
+    if len(evidence) != 1:
+        return None
+    item = evidence[0]
+    return Retrieved(
+        status="retrieval_only", sources=_source_cards(db, evidence),
+        answer=f"{item.place_name} için yorumda şu ifade geçiyor. “{item.content}” Diğer koşulları doğrulayamıyorum.",
         **_reply_filters(context),
     )
 

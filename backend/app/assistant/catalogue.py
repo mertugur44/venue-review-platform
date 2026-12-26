@@ -100,16 +100,24 @@ def find_public_venue(db: Session, name: str) -> list[int] | None:
     return match[1] if match else None
 
 
+def public_venue_names(db: Session):
+    return db.execute(
+        select(Place.id, Place.name, physical_venue_key).where(*public_fields).order_by(Place.id)
+    ).all()
+
+
 def match_public_venue(db: Session, name: str) -> tuple[int, list[int]] | None:
+    return match_venue_names(public_venue_names(db), name)
+
+
+def match_venue_names(rows, name: str) -> tuple[int, list[int]] | None:
     """Return the best match tier and its evaluations, or an empty list on ambiguity."""
     terms = name.split()
     if not terms:
         return None
     allow_partial = len(terms) <= 7 and len(name) >= 3
     matches: dict[int, dict[int, list[int]]] = {}
-    for evaluation_id, title, venue_key in db.execute(
-        select(Place.id, Place.name, physical_venue_key).where(*public_fields),
-    ):
+    for evaluation_id, title, venue_key in rows:
         key = name_key(title)
         if key == name:
             rank = 0

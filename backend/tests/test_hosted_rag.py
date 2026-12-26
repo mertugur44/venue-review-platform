@@ -99,6 +99,35 @@ def test_independent_review_request_and_unmatched_intent(db_api, postgres_connec
         assert reply["conversation"] == initial["conversation"]
 
 
+def test_review_search_recovers_verified_evidence_after_intent_timeout(
+    db_api, postgres_connection, monkeypatch, hosted_env,
+):
+    with Session(postgres_connection, join_transaction_mode="create_savepoint", expire_on_commit=False) as db:
+        venue = add_place(db, name="Bahçe", category="Cafe", short_review="Çay tazeydi. Arka bahçe sakin bir yerde.")
+        add_place(db, name="Gizli", category="Cafe", status="draft", short_review="Sakin bir bahçe.")
+        add_place(db, name="Gürültülü", category="Cafe", short_review="Burası sakin değil.")
+        db.commit()
+
+    def fail(self, path, body, **kwargs):
+        raise TimeoutError
+
+    monkeypatch.setattr(JsonEndpoint, "post", fail)
+    reply = db_api("POST", "/api/v1/assistant/chat", json={
+        "message": "Sakin bir akşam yemeği", "conversation": {},
+    }).json()
+    assert [card["venue_id"] for card in reply["sources"]] == [venue.id], reply
+    assert reply["sources"][0]["snippet"] == "Arka bahçe sakin bir yerde."
+    assert "doğrulayam" in reply["answer"]
+    for message in ("Sakin olmayan bir yer", "Bahçe saat kaçta kapanıyor?"):
+        reply = db_api("POST", "/api/v1/assistant/chat", json={"message": message, "conversation": {}}).json()
+        assert not reply["sources"] and reply["status"] == "insufficient_evidence"
+    assert "doğrulayam" in reply["answer"]
+    reply = db_api("POST", "/api/v1/assistant/chat", json={
+        "message": "İzmir'de kafe öner", "conversation": {},
+    }).json()
+    assert not reply["sources"] and reply["status"] == "no_matching_venue", reply
+
+
 def test_intent_interpretation_routes_a_realistic_conversation(
     db_api, postgres_connection, monkeypatch, hosted_env,
 ):
