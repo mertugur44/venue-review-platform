@@ -2,6 +2,7 @@ import json
 import logging
 from dataclasses import replace
 from decimal import Decimal
+from time import perf_counter
 from typing import Annotated, Literal
 
 from pydantic import Field
@@ -83,17 +84,21 @@ def interpret(
         "has_displayed_venues": has_cards,
     }, ensure_ascii=False)
     timeout = min(settings.timeout, 5)
+    started = perf_counter()
     try:
         raw = bounded_completion(lambda: settings.provider.tool_turn(
             [{"role": "system", "content": INSTRUCTIONS}, {"role": "user", "content": payload}],
             tools=None, schema=IntentPlan.model_json_schema(), timeout=timeout,
         ), timeout)
         if not isinstance(raw, str) or len(raw) > 4096:
+            logger.info("Assistant intent outcome=%s", "busy" if raw is None else "invalid_output")
             return None
         plan = IntentPlan.model_validate_json(raw)
     except Exception as exc:
         logger.info("Assistant intent fallback kind=%s", type(exc).__name__)
         return None
+    finally:
+        logger.info("Assistant intent ms=%.1f", (perf_counter() - started) * 1000)
     # A copied but unavailable filter is a catalogue miss. Invented filters still fail validation.
     if plan.action == "search":
         question = f" {name_key(message)} "
@@ -111,7 +116,9 @@ def interpret(
         or not set(plan.exclude_districts) <= districts
         or not set(plan.exact_scores) <= plan.score_filters.keys()
     ):
+        logger.info("Assistant intent outcome=invalid_plan")
         return None
+    logger.info("Assistant intent outcome=%s", plan.action)
     return plan, categories
 
 

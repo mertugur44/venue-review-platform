@@ -1,4 +1,5 @@
 import json
+import logging
 from dataclasses import dataclass, field
 from http.client import HTTPSConnection
 from urllib.parse import urlsplit
@@ -39,6 +40,7 @@ class JsonEndpoint:
             )
             with connection.getresponse() as response:
                 if response.status != 200:
+                    logging.getLogger(__name__).info("Hosted provider resource=%s status=%d", resource, response.status)
                     raise RuntimeError(f"Provider returned HTTP {response.status}")
                 payload = response.read(max_bytes + 1)
                 if len(payload) > max_bytes:

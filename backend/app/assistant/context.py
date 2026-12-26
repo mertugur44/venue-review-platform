@@ -13,7 +13,7 @@ from app.assistant.preferences import (
 from app.assistant.schemas import (
     MAX_SEARCH_TEXT, MAX_SOURCES, ActiveSearch, AppliedFilter, ChatRequest, FilterType, HistoryTurn,
 )
-from app.categories import CATEGORY_ALIASES, category_key
+from app.categories import CATEGORY_ALIASES, STANDARD_CATEGORIES, category_key
 from app.models import Place
 from app.place_queries import physical_venue_key, place_filter_conditions, public_fields
 from app.venue_scores import ScoreDimension
@@ -36,7 +36,7 @@ NAMED_COMPARISON = re.compile(
     r"(?:peki\s+)?(.+?)\s+karşılaştır(?:ır mısın|abilir misin)?"
 )
 FIND_AND_COMPARE = re.compile(
-    r"(.*?)\b(iki|üç|2|3)\s+(.+?)\s+bul(?:up| ve)\s+"
+    r"(.*?)\b(iki|üç|2|3)\s+(?:farklı\s+)?(.+?)\s+bul(?:up| ve)\s+"
     r"(?:(?:onları|bunları|ikisini|üçünü)\s+)?karşılaştır(?:ır mısın|abilir misin)?"
 )
 FIND_MULTIPLE = re.compile(r"(iki|üç|2|3)\s+(.+?)\s+bul(?:abilir misin)?")
@@ -328,7 +328,13 @@ def resolve_context(
     }
     for kind, label in FILTERS:
         catalogue = _catalogue(db, kind)
+        published = set(catalogue.values())
         if kind == 'category':
+            # A known category with no published venues is an empty filter, not free text.
+            if request.conversation is not None:
+                for category in STANDARD_CATEGORIES:
+                    if category != "Cafe" or "kafe" not in catalogue:
+                        catalogue.setdefault(_fold(category), category)
             for alias, canonical in CATEGORY_INTENT_ALIASES.items():
                 canonical_key = _fold(canonical)
                 actual = catalogue.get(canonical_key)
@@ -358,7 +364,7 @@ def resolve_context(
         named = explicit.get(kind, set())
         if kind == "category":
             named = {value.replace("ı", "i") for value in named}
-        if named - catalogue.keys():
+        if named - catalogue.keys() or any(catalogue[key] not in published for key in named):
             raise InvalidFilter(f"{label} filtresi için geçerli bir değer belirtir misin?")
         matches = {catalogue[name] for name in named}
         suffix = (
@@ -384,6 +390,8 @@ def resolve_context(
                     matches.add(value)
                     coordinated.add(value)
                     spans.append(match.span())
+        if kind == "category":
+            fresh_exclusions[kind].intersection_update(published)
         family = category_family if kind == "category" else _fold
         excluded_keys = {family(value) for value in fresh_exclusions[kind]}
         matches = {value for value in matches if family(value) not in excluded_keys}
@@ -426,6 +434,14 @@ def resolve_context(
     if negative_filters:
         query = re.sub(r"\b(?:ama|veya|ya da)\b", " ", query, flags=re.IGNORECASE).strip()
     residual = FILLER.sub("", REFERENCE.sub("", _fold(query)))
+    if stated_filters or intent.explicit or stated_rating:
+        # Only discard conversational framing around a recognised catalogue request.
+        residual = re.sub(
+            r"\b(?:öner\w*|göster\w*|bul\w*|yiyelim|içelim|alternatif\w*|neler|"
+            r"nereden başlayalım|(?:sabah|öğle|akşam) (?:arasında|vakti)|"
+            r"(?:bana|ona|bize|onlara)|(?:arkadaş\w*|ailem|misafir\w*) (?:ilk kez )?"
+            r"\w+['’]?[ay]?[ae] geliyor)\b", "", residual,
+        )
     if removed_filters:
         residual = re.sub(r"\b(?:bak(?:alım|abilir misin)?|ara(?:yalım)?)\b", "", residual)
     if "category" in stated_filters:

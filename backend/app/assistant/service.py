@@ -52,8 +52,16 @@ inference_slot = BoundedSemaphore(1)
 photo_url = TypeAdapter(PhotoUrl)
 DEFAULT_MAX_DISTANCE = 0.48
 MIN_DISTANCE_GAP = 0.035
+BOOKING = re.compile(r"\b(?:rezervasyon|ayirt\w*)\b")
+MENU_PRICE = re.compile(
+    r"\b(?:tl|lira|tutar\w*|hesap|menu\w*)\b.*\b(?:tl|lira|tutar\w*|hesap|fiyat\w*|menu\w*)\b"
+    r"|\b(?:kac (?:tl|lira)|ne kadar oder\w*)\b"
+)
+REVIEW_MENTION = re.compile(r"\b(?:yorum|degerlendirme)\w*\b.*\b(?:bahsed\w*|soz edil\w*|gec\w*)\b")
+QUOTE_REQUEST = re.compile(r"\b(?:yorum|degerlendirme)\w*\b.*\b(?:alinti\w*|aynen|aktar\w*)\b")
+RANK_COUNT = re.compile(r"\b(?P<count>iki|uc|2|3)\s+(?:farkli\s+)?(?:mek[aâ]n|yer)\w*\b")
 UNAVAILABLE_FACT = re.compile(
-    r"\b(?:acilis|kapanis|calisma saatleri|saat kacta|rezervasyon|kac (?:tl|lira)|ne kadar oder\w*)\b"
+    r"\b(?:acilis|kapanis|calisma saatleri|saat kacta)\b"
 )
 REVIEW_REQUEST = re.compile(r"\b(?:mekan|yer|yemek|yemegi|yiyebilirim|icebilecegim|oner\w*|ariyorum)\b")
 REVIEW_FILLER = re.compile(
@@ -365,7 +373,7 @@ def _comparison_sources(
     return [replace(by_id[place_id], scores=scores[place_id]) for place_id in ids]
 
 
-def _comparison_answer(evidence: Sequence[PlaceEvidence], *, include_notes: bool) -> str:
+def _comparison_answer(evidence: Sequence[PlaceEvidence], *, include_notes: bool, scores_only: bool = False) -> str:
     def score(value: Decimal) -> str:
         return format(value.normalize(), "f").replace(".", ",")
 
@@ -386,6 +394,8 @@ def _comparison_answer(evidence: Sequence[PlaceEvidence], *, include_notes: bool
             difference = f"{leaders} mekan önde"
         displayed = " / ".join("—" if value is None else score(value) for value in values)
         lines.append(f"{LABELS[dimension]} {displayed} ({difference})")
+    if scores_only:
+        return "\n".join(lines)
     # Give each venue its first note before spending the remaining space on other reviewers.
     notes = [[review for review in (item, *item.supporting_reviews) if review.content] for item in evidence]
     for index, reviews in enumerate(notes, start=1):
@@ -412,6 +422,9 @@ def _compare_places(
     if context.place_ids == []:
         return _no_matching(context)
     metadata = metadata_place_sources(db, **context.scope, limit=count, include_scores=SCORE_DIMENSIONS)
+    if not metadata and context.place_ids is None:
+        reply = _no_matching(context)
+        return reply.model_copy(update={"answer": "Karşılaştırma için yeterli mekan yok. " + reply.answer})
     if not metadata or (require_all and context.place_ids is not None and len(metadata) < count):
         return _no_matching(context)
     ids = [item.place_id for item in metadata]
@@ -598,6 +611,103 @@ def _informational_attribute(
     return question
 
 
+def _category_comparison(db: Session, request: ChatRequest, spelling: str) -> ChatResult | None:
+    # A category pair needs one eligible venue from each side, not the top two overall.
+    pair = re.fullmatch(
+        r"(.+?)(?:\s+(?:ile|ve)\s+|[yl]la\s+|yle\s+)(.+?)\s+"
+        r"(?:(?:lezzet|fiyat|konum|ortam)\s+puan\w*\s+(?:acisindan|bakimindan|gore)\s+)?"
+        r"karsilastir(?:ir misin|abilir misin)?(?:[,; ].*)?", spelling.rstrip(" .?!"),
+    )
+    if not pair:
+        return None
+    selected = []
+    for side in pair.groups():
+        side = re.sub(r"(?<=\w)y[iu]$", "", side)
+        context = resolve_context(db, request.model_copy(update={"message": side}))
+        if (not context.category or context.query or context.clarification
+                or "category" not in context.stated_constraints):
+            return None
+        matches = metadata_place_sources(db, **context.scope, limit=1, include_scores=SCORE_DIMENSIONS)
+        if not matches:
+            return _no_matching(context)
+        selected.extend(matches)
+    if selected[0].venue_key == selected[1].venue_key:
+        return None
+    return Retrieved(
+        status="retrieval_only", answer=_comparison_answer(selected, include_notes=False, scores_only=True),
+        sources=_source_cards(db, selected), applied_filters=[],
+    )
+
+
+def _mention_terms(text: str) -> set[str]:
+    # Inflection and score vocabulary are used only to find a quote, never to infer sentiment.
+    words = name_key(text).split()
+    terms = set()
+    for word in words:
+        word = re.sub(r"(?:ndan|nden|dan|den|nin|nun)$", "", word)
+        if re.fullmatch(r"(?:tat|tad[ıi]|lezzet)(?:i|li|ini|inden|siz|iydi|liydi)?", word):
+            word = "lezzet"
+        if len(word) >= 3:
+            terms.add(word)
+    return terms
+
+
+def _mention_evidence(db: Session, context: SearchContext, terms: set[str]) -> list[PlaceEvidence]:
+    if not terms:
+        return []
+    reviews = live_place_sources(db, **context.scope, limit=100, max_content_length=2000)
+    matches = []
+    for review in reviews:
+        for sentence in SENTENCE_BREAK.split(review.content):
+            if len(sentence) > MAX_SNIPPET_LENGTH:
+                continue
+            words = _mention_terms(sentence)
+            if terms <= words:
+                matches.append(replace(review, content=sentence))
+                break
+    return matches[:MAX_SOURCES]
+
+
+def _review_mentions(db: Session, context: SearchContext, spelling: str) -> tuple[ChatResult, set[str]]:
+    # A request to quote a mention requires text in the same published sentence.
+    subject = re.split(r"\b(?:bahsed\w*|soz edil\w*|gec\w*)\b", spelling, maxsplit=1)[0]
+    subject = re.split(r"\b(?:yorum|degerlendirme)\w*\b", subject)[-1]
+    subject = re.sub(r"\b(?:ozellikle|ayrica|bile|hakkinda)\b", "", subject)
+    terms = _mention_terms(REVIEW_FILLER.sub("", subject))
+    evidence = _mention_evidence(db, context, terms)
+    if not evidence:
+        return NoEvidence(
+            status="insufficient_evidence", answer="Yayınlanmış yorumlarda bu konuyu doğrulayan bir ifade bulamadım.",
+            **_reply_filters(context),
+        ), terms
+    lines = []
+    for item in evidence:
+        line = f"{item.place_name} · “{item.content}”"
+        if len("\n".join([*lines, line])) > MAX_ANSWER_LENGTH:
+            break
+        lines.append(line)
+    return Retrieved(
+        status="retrieval_only", answer="\n".join(lines),
+        sources=_source_cards(db, evidence[:len(lines)]), **_reply_filters(context),
+    ), terms
+
+
+def _quote_recommendation(db: Session, state: ConversationState, preferences: SearchContext | None) -> ChatResult:
+    if recommendation := state.last_recommendation:
+        context = replace(SearchContext.from_search(recommendation), place_ids=recommendation.venue_ids)
+        terms = _mention_terms(context.query)
+        evidence = _mention_evidence(db, context, terms)
+        if evidence:
+            return Retrieved(
+                status="retrieval_only", answer=render_answer(None, evidence, wants_reason=True),
+                sources=_source_cards(db, evidence), **_reply_filters(preferences),
+            )
+    return NoEvidence(
+        status="insufficient_evidence", answer="Bu öneriye dayanak olan bir yorum bulamadım.",
+        **_reply_filters(preferences),
+    )
+
+
 def respond(
     db: Session, request: ChatRequest, loader: EmbeddingLoader, generation_loader: GenerationLoader,
 ) -> ChatResult:
@@ -644,6 +754,16 @@ def respond(
 
     if exact_name:
         return _conversation_reply(db, state, _catalogue_reply(db, full_name_match[1], None, preferences=preferences))
+    booking = BOOKING.search(spelling)
+    if booking or MENU_PRICE.search(spelling):
+        answer = (
+            "Rezervasyon yapamıyorum ve masa uygunluğunu doğrulayamıyorum. Mekanla doğrudan iletişime geçebilirsin."
+            if booking else
+            "Güncel menü fiyatlarını doğrulayamıyorum. Fiyat puanından TL tutarı hesaplayamam."
+        )
+        return _conversation_reply(db, state, NoEvidence(
+            status="insufficient_evidence", answer=answer, **_reply_filters(preferences),
+        ))
     if unparsed_rating:
         return _conversation_reply(db, state, NoEvidence(
             status="insufficient_evidence",
@@ -655,8 +775,17 @@ def respond(
             status="insufficient_evidence", answer="Bu bilgiyi yayınlanmış mekan verilerinden doğrulayamıyorum.",
             **_reply_filters(preferences),
         ))
+    if state is not None and QUOTE_REQUEST.search(spelling):
+        reply = _quote_recommendation(db, state, preferences)
+        return _conversation_reply(db, state, reply)
+    comparison = SCORE_COMPARISON.search(spelling)
+    if comparison and len(reference_ids) < 2:
+        return _conversation_reply(db, state, NoEvidence(
+            status="insufficient_evidence", answer="Karşılaştırmak istediğin iki mekanı belirtir misin?",
+            **_reply_filters(preferences),
+        ))
     if len(reference_ids) >= 2:
-        if comparison := SCORE_COMPARISON.search(spelling):
+        if comparison:
             dimension = PREFERENCE_TERMS[comparison["dimension"]]
             reply = _compare_reference_scores(db, reference_ids, dimension, preferences)
             return _conversation_reply(db, state, reply)
@@ -665,7 +794,7 @@ def respond(
             return _conversation_reply(db, state, reply)
     if ranking:
         question = None
-    if question is not None and (state is None or question[0]):
+    if question is not None and (state is None or question[0] or question[1] == "address"):
         ids, attribute = question
         return _conversation_reply(db, state, _catalogue_reply(db, ids, attribute, preferences=preferences))
 
@@ -717,6 +846,8 @@ def respond(
             )):
                 reply = _compare_places(db, request.message, comparison, comparison_settings, count)
                 return _conversation_reply(db, state, reply, comparison)
+    if workflow is None and follow_up is None and (pair := _category_comparison(db, request, spelling)):
+        return _conversation_reply(db, state, pair)
     if multi := structured_multi_search(request.message):
         criteria, count = multi
         context = resolve_context(
@@ -737,8 +868,16 @@ def respond(
         return _conversation_reply(db, state, _catalogue_reply(db, match[1], None, preferences=preferences))
 
     criteria = request
+    count = None
     if ranking:
         text = mask_score_spans(request.message, [ranking.span()])
+        if number := RANK_COUNT.search(spelling):
+            count = 2 if number["count"] in ("iki", "2") else 3
+            text = mask_score_spans(text, [number.span()])
+            text = re.sub(
+                r"\b(?:tadimetre(?:['’]de)?|sırayla|sırasıyla|listele|göster(?:ir misin)?|sırala)\b",
+                "", text, flags=re.IGNORECASE,
+            )
         text = re.sub(r"\b(?:nerede|mek[aâ]n(?:lar)?|yer(?:ler)?)\b", "", text, flags=re.IGNORECASE)
         criteria = request.model_copy(update={"message": text.strip(" .?!")})
     if price_comparison:
@@ -751,6 +890,14 @@ def respond(
         matches = metadata_place_sources(db, **context.scope, limit=MAX_SOURCES, rank_overall=True)
         if not matches:
             return _conversation_reply(db, state, _no_matching(context), context)
+        if count:
+            lines = [f"{i}. {item.place_name} · {format(item.rating, 'g').replace('.', ',')}/5"
+                     for i, item in enumerate(matches[:count], 1)]
+            reply = Retrieved(
+                status="retrieval_only", sources=_source_cards(db, matches[:count]),
+                answer="\n".join(lines), **_reply_filters(context),
+            )
+            return _conversation_reply(db, state, reply, context)
         winners = [item for item in matches if item.rating == matches[0].rating]
         rating = format(matches[0].rating, "g").replace(".", ",")
         reply = Retrieved(
@@ -761,6 +908,12 @@ def respond(
         return _conversation_reply(db, state, reply, context)
     if match is not None and context.query and not context.clarification:
         return _conversation_reply(db, state, _catalogue_reply(db, match[1], None, preferences=preferences))
+
+    if state is not None and REVIEW_MENTION.search(spelling) and not context.clarification:
+        reply, terms = _review_mentions(db, context, spelling)
+        if reply.sources:
+            context = replace(context, query=" ".join(sorted(terms)))
+        return _conversation_reply(db, state, reply, context if reply.sources else None)
 
     interpreted = False
     unresolved_query = context.query and (preferences is None or context.query != preferences.query)
@@ -809,17 +962,16 @@ def respond(
                     answer="Bu istekle eşleşen yayınlanmış bir mekan bulamadım. İstersen farklı bir ilçe veya kategori deneyebiliriz.",
                     applied_filters=[],
                 ))
-            if not interpreted:
-                if plan.action == "clarify" and len(name.split()) == 1:
-                    clarification = "Bu arama için doğrulanmış bir eşleşme bulamadım. Mekan adı veya kategori belirtebilirsin."
-                answer = (
-                    "Bu bilgiyi yayınlanmış mekan verilerinden doğrulayamıyorum."
-                    if plan.action == "unsupported" else clarification
-                )
+            if not interpreted and plan.action != "clarify":
                 return _conversation_reply(db, state, NoEvidence(
-                    status="insufficient_evidence", answer=answer, **_reply_filters(preferences),
+                    status="insufficient_evidence",
+                    answer="Bu bilgiyi yayınlanmış mekan verilerinden doğrulayamıyorum."
+                    if plan.action == "unsupported" else clarification,
+                    **_reply_filters(preferences),
                 ))
-        elif settings is not None or clarification_needed:
+            if not interpreted and len(name.split()) == 1:
+                clarification = "Bu arama için doğrulanmış bir eşleşme bulamadım. Mekan adı veya kategori belirtebilirsin."
+        if not interpreted and (settings is not None or clarification_needed):
             if not (state.search or reference_ids or question or alternative or comparison_requested):
                 if fallback := _review_fallback(db, context, spelling):
                     return _conversation_reply(db, state, fallback, context if fallback.sources else None)
@@ -1002,6 +1154,9 @@ def _grounded_reply(
             db.rollback()
             plan = generate_plan(settings, question, evidence)
             evidence = _revalidate_evidence(db, evidence, context)
+    if not evidence and context.query and not context.wants_reason and context.stated_constraints:
+        if fallback := _review_fallback(db, context, name_key(question)):
+            return fallback
     if not evidence:
         if not _has_candidates(db, context):
             return _no_matching(context)
