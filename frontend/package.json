@@ -10,7 +10,9 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build && vite build --ssr src/entry-server.tsx --outDir dist-ssr && node prerender.mjs",
     "start": "node server.mjs",
-    "test": "npm run build && node --test tests/*.test.mjs"
+    "test": "npm run build && node --test tests/*.test.mjs",
+    "test:coverage": "npm run build && node --enable-source-maps --test --experimental-test-coverage --test-coverage-include=\"src/*\" --test-coverage-include=\"server.mjs\" tests/*.test.mjs",
+    "test:contract": "node --test tests/fastapi.contract.mjs"
   },
   "dependencies": {
     "react": "^19.2.0",

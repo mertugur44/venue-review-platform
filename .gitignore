@@ -1,4 +1,5 @@
 # Yerel ortam ve sırlar
+/.worktrees/
 .env
 .env.*
 !.env.example

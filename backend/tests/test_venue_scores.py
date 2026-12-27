@@ -32,7 +32,10 @@ def test_round_rating_half_up(average, expected):
 
 
 def test_equal_weight_average():
-    assert derive_rating(tuple(map(Decimal, ("1", "2.5", "3.5", "4")))) == Decimal("3")
+    scores = tuple(map(Decimal, ("1", "2.5", "3.5", "4")))
+    for index in range(len(scores)):
+        assert derive_rating(scores[index:] + scores[:index]) == Decimal("3")
+    assert derive_rating(tuple(map(Decimal, ("1", "2", "3", "4")))) == Decimal("2.5")
 
 
 @pytest.mark.parametrize(("values", "expected"), [
@@ -60,6 +63,7 @@ def test_invalid_dimension_is_rejected_on_create_and_patch(db_api, admin_headers
         response = db_api(method, url, headers=admin_headers, json=payload)
         assert response.status_code == 422, response.text
         assert response.json()["detail"][0]["loc"] == ["body", "taste_score"]
+    assert db_api("GET", path, headers=admin_headers).json() == created.json()
 
 
 def test_invalid_raw_nan_and_incomplete_dimensions_are_rejected(db_api, admin_headers):

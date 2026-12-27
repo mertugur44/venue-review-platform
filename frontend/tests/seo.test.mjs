@@ -89,6 +89,7 @@ test('venue response has one canonical, attributed review and safe JSON-LD', asy
   assert.equal(response.headers.get('cache-control'), 'no-store')
   assert.match(html, /<title>Bronzo Pizza – Kadıköy, İstanbul \| Tadimetre<\/title>/)
   assert.match(html, /<h1[^>]*>Bronzo Pizza<\/h1>/)
+  assert.equal((html.match(/rel="canonical"/g) || []).length, 1)
   assert.match(html, /rel="canonical" href="https:\/\/tadimetre.com\/mekanlar\/2"/)
   assert.equal((html.match(/name="description"/g) || []).length, 1)
   assert.match(html, /alt="Fırında pizza"/)
@@ -165,7 +166,6 @@ test('an empty search is excluded from indexing', async () => {
 test('head and client state are unique, escaped and consistent across direct visits', async () => {
   const { html } = await page('/mekanlar/2')
   assert.equal((html.match(/<title>/g) || []).length, 1)
-  assert.equal((html.match(/rel="canonical"/g) || []).length, 1)
   const initial = JSON.parse(html.match(/id="initial-page">([^<]+)<\/script>/)[1])
   assert.equal(initial.venue.place.short_review, place.short_review)
   assert.equal(initial.venue.reviews.length, 2)
