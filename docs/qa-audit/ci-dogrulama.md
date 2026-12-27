@@ -1,10 +1,10 @@
 # Tadimetre · CI ve test izolasyonu
 
-**27 Aralık 2026 · qa/test-suite-audit · temel revizyon b5fbe88**
+**27 Aralık 2026 · temel revizyon b5fbe88**
 
 **693/693 vaka geçti.** 661 backend, 30 frontend ve 2 gerçek FastAPI sözleşme vakası. Bu aşamada tek Supabase yapılandırma vakası üç bağımsız negatif vakaya ayrıldı. Beş AI/RAG dosyasındaki 501 vaka korundu.
 
-[İlk denetim](rapor.md) · [Önceki iyileştirmeler](uygulama.md) · [693 vaka](vakalar-ci.csv) · [Süre ve kapsam dökümü](olcumler-ci.md) · [RAG izolasyonu](rag-izolasyonu.md) · [CV ve ATS](envanter.md)
+[İlk denetim](rapor.md) · [Önceki iyileştirmeler](uygulama.md) · [693 vaka](vakalar-ci.csv) · [Süre ve kapsam dökümü](olcumler-ci.md) · [RAG izolasyonu](rag-izolasyonu.md)
 
 ## Ölçümler
 
@@ -25,7 +25,7 @@
 
 Son koşularda 237 Python işlevi 661 vaka üretti. 548 PostgreSQL, 3 Redis, 35 bağımsız ASGI ve 75 yerel vaka vardı. Tam koşuda atlama yoktu. Varsayılan koşuda PostgreSQL ve Redis etkinleştirilmedi. Profilde pytest hazırlığı 2,317 sn, test çağrıları 50,920 sn ve temizlik 0,500 sn tuttu. Profil araçlarının ek yükü ve süreç başlatma süreleri ayrı tutuldu.
 
-Backend duvar süreleri sırasıyla 43,56, 46,22, 45,20 ve profilde 63,70 sn. Varsayılan koşu 6,21 sn. Sözleşme koşusu sunucunun başlaması, sağlık denetimi ve kapanışı dahil 4,48 sn sürdü. Tablodaki 1,42 sn Node test süresidir. Bu ölçümler yerel tekil koşulardır. Son aşama için kalıcı hız kazanımı veya token tasarrufu hesaplanmadı.
+Backend duvar süreleri sırasıyla 43,56, 46,22, 45,20 ve profilde 63,70 sn. Varsayılan koşu 6,21 sn. Sözleşme koşusu sunucunun başlaması, sağlık denetimi ve kapanışı dahil 4,48 sn sürdü. Tablodaki 1,42 sn Node test süresidir. Bu ölçümler yerel tekil koşulardır. Kalıcı hız kazanımı ölçülmedi.
 
 ### Kapsam ve ölçüm yöntemi
 
@@ -41,7 +41,6 @@ Python 3.13.18, pytest 9.2.0, coverage.py 7.18.1 ve cProfile ile önceki koşull
 1. [Bellek içi kota testleri](../../backend/tests/test_security.py) · İzole ağda devralınan REDIS_URL, erişilemeyen yerel 127.0.0.1:1 adresine ayarlandı. Önce üç testin tamamı beklenen 422 yerine 503 aldı. Fixture, REDIS_URL değerini test süresince kaldırıp sayaçları ayırdı. Aynı koşulda dört güvenlik ve üç gerçek Redis testi geçti. Redis DBSIZE 0.
 2. [Supabase yapılandırması](../../backend/tests/test_photo_storage.py#L66) · Geçerli ayarlar üzerinden HTTP URL, eksik anahtar ve hatalı bucket ayrı sınandı. Alternatif servis anahtarının ortamdan gelmesi engellendi. Üç vaka da tam RuntimeError mesajını doğruladı.
 3. [Çoklu değerlendirme](../../backend/tests/test_multi_review.py#L104) ve [thumbnail önbelleği](../../backend/tests/test_public_seo.py#L121) · İki fazla HTTP isteği kaldırıldı. Tek kart ve temsilci kimliği aynı yanıttan kontrol edildi. İkinci 800 px isteği hem önbellek isabeti hem ETag farkı için kullanıldı. İlk okuma, 304, taslak ve silme sonrası 404 korundu. Medya ve iki ilgili akışta 19 vaka geçti.
-4. [AGENTS.md](../../AGENTS.md) · Hedefli gezinme, risk bazlı test seçimi, PR doğrulaması, yalıtım ve AI değerlendirmesi için kısa İngilizce rehber. Gerekli araştırma kapsamı riske göre genişletilebilir.
 
 ## CI kalite kapıları
 
@@ -76,4 +75,4 @@ python tests/run_contract.py
 
 Hedefli koşuların ardından tüm iş tabloları boştu. Dört tam koşu sonrasında venues sayısı 3, 6, 9 ve 12 oldu. Diğer sekiz tablo boş kaldı. Üç mekan adının her biri dört kez görüldü. [Ayrı RAG izolasyon kaydı](rag-izolasyonu.md) yeni mimari için yeniden üretme ve kabul ölçütlerini içeriyor.
 
-Ölçülen sonuçlar iki fazla isteğin kaldırılması, iki ek bağımsız yapılandırma vakası ve ortama bağlı üç başarısızlığın giderilmesidir. Beklenen bakım faydaları daha dar hata teşhisi, bağımsız CI sonuçları ve daha kısa kaynak gezinmesi. Bunların geliştirici süresine, CI toplam süresine ve ajan token tüketimine etkisi ölçülmedi. Tarayıcı etkileşimleri, gerçek Supabase ve hosted model kalitesi bu doğrulamanın dışında.
+Ölçülen sonuçlar iki fazla isteğin kaldırılması, iki ek bağımsız yapılandırma vakası ve ortama bağlı üç başarısızlığın giderilmesidir. Bağımsız CI işleri hata kaynağını ayrı raporlar. CI toplam süresine etkisi ölçülmedi. Tarayıcı etkileşimleri, gerçek Supabase ve hosted model kalitesi bu doğrulamanın dışında.

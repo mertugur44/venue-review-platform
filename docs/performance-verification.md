@@ -2,9 +2,9 @@
 
 ## Kapsam
 
-27 Aralık 2026 tarihli ölçümler Chrome Lighthouse 13.9.0 ve Google PageSpeed Insights laboratuvar sonuçlarıdır. İlk üretim sürümü `d5f5752`, geliştirme tabanı `d582d48`, çalışma dalı `feat/seo-public-pages`. Yayın sonrası ölçümler `a218469` sürümüne ait. Render Static Site, ücretli servis eklenmeden korunuyor. Canlı kullanıcı verileri yetersiz olduğu için saha Core Web Vitals sonucu bulunmuyor.
+27 Aralık 2026 tarihli ölçümler Chrome Lighthouse 13.9.0 ve Google PageSpeed Insights laboratuvar sonuçlarıdır. İlk üretim sürümü `d5f5752`, geliştirme tabanı `d582d48`. Yayın sonrası ölçümler `a218469` sürümüne ait. Render Static Site, ücretli servis eklenmeden korunuyor. Canlı kullanıcı verileri yetersiz olduğu için saha Core Web Vitals sonucu bulunmuyor.
 
-## Kullanıcının paylaştığı üretim ölçümü
+## İlk üretim ölçümü
 
 | Metrik | Ana sayfa mobil | Ana sayfa masaüstü | Mekân mobil | Mekân masaüstü |
 | --- | ---: | ---: | ---: | ---: |
@@ -179,17 +179,6 @@ Proje sahibi, `a218469` sürümünün Render Static Site üzerinde yayımlandı�
 
 Proje sahibinin bildirdiği Google Search Console sonuçlarına göre sitemap kabul edildi ve sekiz URL keşfedildi. Ana sayfa ve `/mekanlar/2` zaten dizindeydi. Her ikisi için yeniden tarama istendi. `/mekanlar/3` ile `/mekanlar/8` arasındaki altı URL'nin indekslenmesi, yeniden tarama sonuçları ve Google'ın seçtiği canonical adresler henüz doğrulanmadı. Soft-404 raporu ve yeterli saha verisi oluştuğunda Core Web Vitals izlenecek.
 
-## Teknoloji ve yöntem envanteri
+## Statik inceleme
 
-- React 19, TypeScript, Vite, Node.js, statik ön oluşturma, hydration, eşzamansız bileşen yükleme ve ortak görsel yerleşim kuralları.
-- Python, FastAPI, SQLAlchemy, PostgreSQL, pgvector, Redis, Docker, Pillow, WebP, FontTools ve WOFF2.
-- Google PageSpeed Insights, Lighthouse 13.9.0, Google Search Console, GA4, HTTP yeniden oynatma, kaynak boyutu karşılaştırması ve regresyon testleri.
-- Superpowers ile hata kökü analizi ve test odaklı geliştirme. Graphify ile 32 kaynak dosyasında AST tabanlı bağımlılık incelemesi. Impeccable ile yerel CSS, TSX ve statik HTML taraması. Statik taramada iki boşluk uyarısı ve bir dekoratif desen notu kaldı. Mevcut düzen korundu. Proje sahibi manuel görsel kontrollerin geçtiğini bildirdi.
-
-## CV ve ATS özeti
-
-React 19, Vite ve FastAPI ile ücretsiz statik barındırmada çalışan bir mekân değerlendirme platformunun yükleme yolunu optimize ettim. Birleşik API, responsive WebP, ön yükleme, WOFF2 ve dinamik paket ayrımı uyguladım. Yerel denemede 320 pikselde yedi kapak görselinin toplam boyutunu %85,2, ilk JS ve CSS paketlerinin toplam boyutunu %11,3 azalttım. Yayın görünürlüğünü, SEO davranışını ve GA4 izin akışını otomatik testlerle doğruladım.
-
-Üretimde Brotli ile sıkıştırılmış başlangıç JS ve CSS boyutunu %8,0 azalttım. Responsive WebP ile yedi kapağın 320 px varyantlarında %85,2 daha az veri aktarımı ölçtüm. FastAPI ile mekân detayının iki veri isteğini tek istekte birleştirdim. Render Static Site üzerinde teknik SEO, dinamik XML sitemap, canonical URL, JSON-LD, HTTP ETag doğrulaması, API geriye dönük uyumluluğu ve GA4 izin akışı için otomatik regresyon kontrolleri yürüttüm.
-
-React 19, Vite ve FastAPI ile responsive WebP, ön yükleme, kod bölme ve yerleşim kararlılığı iyileştirmeleri uyguladım. PageSpeed Insights ve Lighthouse ile üretim URL'lerinde 12 laboratuvar ölçümünü analiz ettim. Ortanca mobil performans puanını ana sayfada 88'den 97'ye, mekân detayında 77'den 99'a yükselttim. Mobil LCP'yi sırasıyla %39,6 ve %52,6, mekân detayında CLS'yi %98,5 azalttım. SEO, erişilebilirlik ve en iyi uygulamalar puanlarını 100'de korudum.
+32 kaynak dosyasında AST tabanlı bağımlılık incelemesi yapıldı. CSS, TSX ve statik HTML dosyaları yerel ortamda tarandı. Statik taramada iki boşluk uyarısı ve bir dekoratif desen notu kaldı. Mevcut düzen korundu. Proje sahibi manuel görsel kontrollerin geçtiğini bildirdi.

@@ -105,7 +105,3 @@ V1 kapsamı tek model, tek tüketici, PostgreSQL iş tablosu, basit CLI ve yapı
 | `backend/app/rag/repository.py`, `backend/app/places.py` ve ilerideki review yazıcısı | Mevcut saklama ve arama kurallarını yeniden kullanma, planlayıcıyı ortak içerik commit’ine bağlama. |
 | `backend/app/models.py`, sonraki Alembic revizyonu, `compose.yaml` | Job hedefi ve zaman alanları. Sonraki revizyon, onaylı foundation migration’ının üzerine eklenir. Compose tek isteğe bağlı yerel servis sağlar. |
 | `backend/tests/test_indexing_lifecycle.py` | Fake provider ve gerçek PostgreSQL ile yayın geçişi, A → B → A yarışı, silme, retry/kurtarma, işlem rollback’i ve model değişimi senaryoları. |
-
-## 8. Mülakatta kısa açıklama
-
-> İçeriği kaydederken PostgreSQL’e aynı transaction’da bir embedding işi yazıyorum. Tek yerel worker metni commit sonrasında vektörlüyor. Böylece admin isteğinin süresi ve başarısı modelin çalışmasına bağlı kalmıyor. Her iş kaynak metnin parmak izine ve belirli bir chunk kimliğine bağlı. Worker geç tamamlanırsa canlı kaynağı ve iş kimliğini kilit altında tekrar kontrol ediyor. Arama da güncellik ve yayın durumunu bağımsız doğruluyor. 15–30 mekan için PostgreSQL, CLI ve tek süreç yeterli. Model değişiminde kısa bir yeniden indeksleme penceresini kabul ediyorum. İki modeli paralel tutan şemayı ancak kesintisiz geçiş gerekirse eklerim.

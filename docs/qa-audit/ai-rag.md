@@ -4,7 +4,7 @@
 
 **Uygulama sonrası durum.** Beş AI/RAG test dosyası ve 501 vaka korundu. İki indeksleme testinin bıraktığı üç kayıt her tam koşuda yeniden gözlendi. Çözüm yeni asistan mimarisinde ele alınacak. [Güncel ölçümler](uygulama.md)
 
-**501 vaka, 155 işlev, 5 dosya.** 424 PostgreSQL, 3 Redis, 24 bağımsız ASGI, 50 yerel vaka. Tam koşu ve karıştırılmış koşu geçti. Profilde toplam 22,588 sn. Bu grup backend vakalarının %78,0’ını kapsıyor. Model doğruluğu ölçülmedi. Asistanın yeniden yazıldığı worktree ile test değişiklikleri ayrı tutulmalı.
+**501 vaka, 155 işlev, 5 dosya.** 424 PostgreSQL, 3 Redis, 24 bağımsız ASGI, 50 yerel vaka. Tam koşu ve karıştırılmış koşu geçti. Profilde toplam 22,588 sn. Bu grup backend vakalarının %78,0’ını kapsıyor. Model doğruluğu ölçülmedi.
 
 ## Korunan davranışlar
 
@@ -42,5 +42,3 @@ Kamuya açık API sözleşmesi, yetki, kaynak gizliliği, doğru değerlendirme 
 - Donmuş vaka seti, bağımsız örnekler ve yeni görülmemiş ifadeler ayrı raporlanmalı. Geliştirme sırasında kullanılan örnekler bağımsız ölçümden çıkarılmalı. Çok turlu vaka geçmişi ve doğru mekan sırası korunmalı.
 - Sıralama ve kaynak isabeti, doğru çekimserlik, yanlış iddia, yanlış atıf, gizli veri, gecikme p50/p95, kota, zaman aşımı, maliyet ve tekrar denemeler ayrı ölçülmeli. Eksik sonuçlar ve servis hataları paydadan sessizce çıkarılmamalı. Belirsiz öznel yanıtlar insan incelemesi gerektirir.
 - Dış servis durumunu, model kalitesini ve deterministik test sonuçlarını ayrı yayınla. Kritik gizlilik veya kanıt ihlalinde sürüm kararını durdur.
-
-Test değiştirme, kaldırma ve sağlayıcı çağrısı için bu raporda uygulama yapılmadı.

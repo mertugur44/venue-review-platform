@@ -14,7 +14,7 @@
 
 ## Pre-release artifact
 
-The candidate used the existing free Render Static Site architecture. The production baseline was the owner's reported frontend commit `d5f5752`. The candidate worktree started from `main` at `d582d48`. The local tests ran independently of Render.
+The candidate used the existing free Render Static Site architecture. The production baseline was the owner's reported frontend commit `d5f5752`. The candidate was based on revision `d582d48`. The local tests ran independently of Render.
 
 Run `npm ci && npm run build` in `frontend/`. Only `dist/` is published. It contains `index.html`, `gizlilik.html`, `404.html`, `app.html`, `admin.html`, `robots.txt`, the favicon and hashed assets. Vite's build-time React renderer is in `dist-ssr/` outside the publish directory. There is no start command, second service or live catalogue request at build time.
 

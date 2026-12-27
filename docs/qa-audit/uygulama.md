@@ -1,10 +1,10 @@
 # Tadimetre · QA iyileştirmeleri
 
-**27 Aralık 2026 · qa/test-suite-audit · temel revizyon b5fbe88**
+**27 Aralık 2026 · temel revizyon b5fbe88**
 
 Bu belge 691 vakalık ilk uygulama aşamasını kaydeder. [Son CI ve izolasyon doğrulaması](ci-dogrulama.md) 693 vakayı kapsar.
 
-**691/691 vaka geçti.** 659 backend vakası, 30 standart frontend vakası ve 2 ayrı HTTP sözleşme vakası. Önceki 664 vakaya 27 yeni vaka eklendi. Uygulama ve üretim ayarları için değişiklik gerektiren bir hata saptanmadı. [İlk denetim](rapor.md) · [Güncel ölçüm dökümü](olcumler-sonrasi.md) · [Vaka listesi](vakalar-sonrasi.csv) · [AI/RAG](ai-rag.md) · [CV ve ATS](envanter.md)
+**691/691 vaka geçti.** 659 backend vakası, 30 standart frontend vakası ve 2 ayrı HTTP sözleşme vakası. Önceki 664 vakaya 27 yeni vaka eklendi. Uygulama ve üretim ayarları için değişiklik gerektiren bir hata saptanmadı. [İlk denetim](rapor.md) · [Güncel ölçüm dökümü](olcumler-sonrasi.md) · [Vaka listesi](vakalar-sonrasi.csv) · [AI/RAG](ai-rag.md)
 
 ## Önce ve sonra
 
@@ -92,5 +92,3 @@ Frontend dizininde TADIMETRE_TEST_API=http://127.0.0.1:8765 ile çalıştır.
 ~~~text
 npm run test:contract
 ~~~
-
-Yerel Git hariç tutma listesine /.worktrees/ eklendi. QA dalında aynı kural .gitignore dosyasına da eklendi. Değişiklikler onay için çalışma dizininde bırakıldı.

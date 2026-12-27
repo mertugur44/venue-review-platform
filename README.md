@@ -462,7 +462,7 @@ docker compose --env-file .env.example -p venue-mvp-check down
 
 Additional technical documentation is available in the repository:
 
-- [Architecture and Git Workflow](docs/architecture.md)
+- [Architecture](docs/architecture.md)
 - [Assistant quality audit](docs/assistant-quality-audit.md)
 - [Retrieval evaluation](docs/rag-retrieval-evaluation.md)
 - [Data Model](docs/data-model.md)
