@@ -2,16 +2,17 @@ import json
 from io import BytesIO
 from xml.etree import ElementTree
 
+import pytest
 from PIL import Image
 
-from app.photo_storage import LocalPhotoStorage
+from app.photo_storage import LocalPhotoStorage, _small_thumbnail
 from test_multi_review import IDENTITY, REVIEW, candidates
-from test_venue_workflow import MANAGE, PAYLOAD, PUBLIC, actors, change, create
+from test_venue_workflow import MANAGE, PAYLOAD, PUBLIC, actor, change, create
 
 
-def test_sitemap_tracks_each_public_evaluation(db_api, actors):
-    _, admin = actors["admin"]
-    _, editor = actors["first"]
+def test_sitemap_tracks_each_public_evaluation(db_api, actor):
+    _, admin = actor("admin", role="admin")
+    _, editor = actor("first")
     first = create(db_api, admin, **IDENTITY)
     [venue] = candidates(db_api, editor)
     draft = db_api("POST", f"{MANAGE}/venues/{venue['venue_id']}/reviews", headers=editor, json=REVIEW).json()
@@ -45,9 +46,9 @@ def test_sitemap_tracks_each_public_evaluation(db_api, actors):
     assert urls().keys() == {home, two}
 
 
-def test_catalogue_groups_before_city_and_score_filters(db_api, actors):
-    _, admin = actors["admin"]
-    _, editor = actors["first"]
+def test_catalogue_groups_before_city_and_score_filters(db_api, actor):
+    _, admin = actor("admin", role="admin")
+    _, editor = actor("first")
     first = create(db_api, admin, **IDENTITY, taste_score=4.5, atmosphere_score=4.5, price_score=4.5, location_score=4.5)
     [venue] = candidates(db_api, editor)
     draft = db_api("POST", f"{MANAGE}/venues/{venue['venue_id']}/reviews", headers=editor, json=REVIEW).json()
@@ -71,9 +72,18 @@ def test_catalogue_groups_before_city_and_score_filters(db_api, actors):
     assert db_api("GET", f"{PUBLIC}/catalogue?q=İkinci").json()["items"][0]["id"] == draft["id"]
 
 
-def test_public_thumbnail_revalidates_visibility(db_api, actors, tmp_path, monkeypatch):
+@pytest.fixture
+def thumbnail_cache():
+    _small_thumbnail.cache_clear()
+    try:
+        yield
+    finally:
+        _small_thumbnail.cache_clear()
+
+
+def test_public_thumbnail_revalidates_visibility(db_api, actor, tmp_path, monkeypatch, thumbnail_cache):
     monkeypatch.setenv("PHOTO_STORAGE_DIR", str(tmp_path))
-    _, admin = actors["admin"]
+    _, admin = actor("admin", role="admin")
     image = BytesIO()
     Image.new("RGB", (1200, 1600), "red").save(image, "PNG")
     result = db_api("POST", f"{MANAGE}/editor", headers=admin,
@@ -112,10 +122,15 @@ def test_public_thumbnail_revalidates_visibility(db_api, actors, tmp_path, monke
     assert calls == []
     assert db_api("GET", path + "?width=800").status_code == 200
     assert len(calls) == 1
-    assert db_api("GET", path + "?width=800").status_code == 200
+    cached = db_api("GET", path + "?width=800")
+    assert cached.status_code == 200
     assert len(calls) == 1
-    assert db_api("GET", path + "?width=800").headers["etag"] != thumb.headers["etag"]
+    assert cached.headers["etag"] != thumb.headers["etag"]
     headers = {"If-None-Match": thumb.headers["etag"]}
     assert db_api("GET", path + "?width=480", headers=headers).status_code == 304
+    assert db_api("GET", path + "?width=1200", headers=headers).status_code == 200
+    assert change(db_api, kept.json(), admin, payload={"status": "draft"}).status_code == 200
+    assert db_api("GET", path + "?width=480", headers=headers).status_code == 404
+    assert db_api("GET", path + "?width=480").status_code == 404
     assert db_api("DELETE", f"{MANAGE}/{place['id']}", headers=admin).status_code == 204
     assert db_api("GET", path + "?width=480", headers=headers).status_code == 404

@@ -104,7 +104,9 @@ def test_create_update_and_delete_place(db_api, admin_headers, place_payload, po
     assert [photo["url"] for photo in gallery_update["photos"]] == ["https://example.com/new.jpg"]
     assert db_api("PATCH", admin_path, json={"photos": []}, headers=admin_headers).json()["photos"] == []
 
-    db_api("PATCH", admin_path, json={"photos": place_payload["photos"]}, headers=admin_headers)
+    restored = db_api("PATCH", admin_path, json={"photos": place_payload["photos"]}, headers=admin_headers)
+    assert restored.status_code == 200
+    assert len(restored.json()["photos"]) == len(place_payload["photos"])
     response = db_api("DELETE", admin_path, headers=admin_headers)
     assert response.status_code == 204
     assert response.content == b""
@@ -231,20 +233,22 @@ def test_required_fields_and_invalid_patch(db_api, admin_headers, place_payload)
     assert db_api("GET", f"{PUBLIC}/{place['id']}").json() == public_fields(place)
 
 
-@pytest.mark.parametrize("rating", [1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4, 4.0, 4.5, 5.0])
-def test_create_and_patch_accept_valid_rating(db_api, admin_headers, place_payload, rating):
+@pytest.mark.parametrize(("rating", "updated_rating"), [
+    (1.0, 5.0), (1.5, 1.0), (2.0, 1.5), (2.5, 2.0), (3.0, 2.5),
+    (3.5, 3.0), (4, 3.5), (4.0, 4.5), (4.5, 4), (5.0, 4.0),
+])
+def test_create_and_patch_accept_valid_rating(db_api, admin_headers, place_payload, rating, updated_rating):
     response = db_api(
         "POST", ADMIN, headers=admin_headers, json={**place_payload, "overall_rating": rating},
     )
     assert response.status_code == 201, response.text
-    assert response.json()["overall_rating"] == rating
-
-    place = db_api("POST", ADMIN, headers=admin_headers, json=place_payload).json()
+    place = response.json()
+    assert place["overall_rating"] == rating
     response = db_api(
-        "PATCH", f"{ADMIN}/{place['id']}", headers=admin_headers, json={"overall_rating": rating},
+        "PATCH", f"{ADMIN}/{place['id']}", headers=admin_headers, json={"overall_rating": updated_rating},
     )
     assert response.status_code == 200, response.text
-    assert response.json()["overall_rating"] == rating
+    assert response.json()["overall_rating"] == updated_rating
 
 
 @pytest.mark.parametrize("rating", [0.5, 3.2, 3.5000000001, 5.5, True, "4", None])
@@ -267,12 +271,12 @@ def test_create_and_patch_reject_invalid_rating(db_api, admin_headers, place_pay
 def test_rejects_raw_json_rating_that_would_round_to_valid_value(
     db_api, admin_headers, place_payload, rating, method,
 ):
-    initial = db_api("POST", ADMIN, headers=admin_headers, json={**place_payload, "overall_rating": 2.5})
-    assert initial.status_code == 201, initial.text
-    place = initial.json()
-
-    path = ADMIN if method == "POST" else f"{ADMIN}/{place['id']}"
-    payload = place_payload if method == "POST" else {}
+    path, payload = ADMIN, place_payload
+    if method == "PATCH":
+        initial = db_api("POST", ADMIN, headers=admin_headers, json={**place_payload, "overall_rating": 2.5})
+        assert initial.status_code == 201, initial.text
+        place = initial.json()
+        path, payload = f"{ADMIN}/{place['id']}", {}
     content = json.dumps({**payload, "overall_rating": "rating_token"}).replace('"rating_token"', rating)
     response = db_api(
         method, path, content=content, headers={**admin_headers, "Content-Type": "application/json"},

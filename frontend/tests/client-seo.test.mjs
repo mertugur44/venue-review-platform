@@ -1,20 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { build } from 'vite'
-import { fileURLToPath } from 'node:url'
+import './source-loader.mjs'
 
-// Exercise the client metadata module without a browser or a running SSR server.
-const output = await build({
-  root: fileURLToPath(new URL('../', import.meta.url)),
-  configFile: false,
-  logLevel: 'silent',
-  build: {
-    write: false,
-    lib: { entry: fileURLToPath(new URL('../src/seo.ts', import.meta.url)), formats: ['es'] },
-  },
-})
-const code = [output].flat().flatMap(result => result.output).find(item => item.type === 'chunk').code
-const { homeSeo, venuePageSeo, applySeo } = await import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'))
+const { homeSeo, venuePageSeo, applySeo } = await import('../src/seo.ts')
 
 const place = {
   id: 2, name: 'Bronzo Pizza', district: 'kadıköy', city: 'istanbul', category: 'Pizza',
@@ -49,25 +37,41 @@ test('client metadata keeps pagination separate from search and tracking paramet
   assert.equal(homeSeo('?utm_source=google').canonical, 'https://tadimetre.com/')
 })
 
+test('structured data excludes unsafe images and reviews without an attributable author', () => {
+  const data = { ...place, photos: [{ url: 'javascript:alert(1)' }, { url: 'https://[' }, { url: null }] }
+  const seo = venuePageSeo({ status: 'success', data }, [])
+  assert.equal(seo.structured.image, undefined)
+  assert.equal(seo.structured.review, undefined)
+  assert.equal(seo.canonical, 'https://tadimetre.com/mekanlar/2')
+})
+
 test('client head updates replace stale indexing directives and structured data', () => {
-  const nodes = []
+  const unrelated = { tag: 'meta', name: 'viewport' }
+  const nodes = [unrelated]
   const description = {}
   const doc = {
     querySelector: () => description,
     createElement: tag => ({ tag, remove() { nodes.splice(nodes.indexOf(this), 1) } }),
-    head: { querySelectorAll: () => nodes.slice(), append: node => nodes.push(node) },
+    head: {
+      querySelectorAll: selector => nodes.filter(node =>
+        selector.includes(`${node.tag}[rel="${node.rel}"]`) ||
+        selector.includes(`${node.tag}[name="${node.name}"]`) ||
+        selector.includes(`${node.tag}[type="${node.type}"]`)),
+      append: node => nodes.push(node),
+    },
   }
   applySeo(doc, homeSeo('?q=Pizza'))
-  assert.equal(nodes[0].content, 'noindex,follow')
+  assert.equal(nodes.find(node => node.name === 'robots').content, 'noindex,follow')
   applySeo(doc, venuePageSeo({ status: 'loading' }, []))
-  assert.equal(nodes.length, 0)
+  assert.deepEqual(nodes, [unrelated])
   applySeo(doc, venuePageSeo({ status: 'success', data: place }, reviews))
   assert.equal(doc.title, 'Bronzo Pizza – Kadıköy, İstanbul | Tadimetre')
   assert.match(description.content, /İyi pizza/)
-  assert.equal(nodes.length, 2)
-  assert.equal(nodes[0].href, 'https://tadimetre.com/mekanlar/2')
-  assert.equal(JSON.parse(nodes[1].textContent).review.author.name, 'Deniz')
+  assert.equal(nodes.length, 3)
+  assert.equal(nodes.find(node => node.rel === 'canonical').href, 'https://tadimetre.com/mekanlar/2')
+  assert.equal(JSON.parse(nodes.find(node => node.type === 'application/ld+json').textContent).review.author.name, 'Deniz')
   applySeo(doc, venuePageSeo({ status: 'error', error: { status: 404 } }, []))
-  assert.equal(nodes.length, 1)
-  assert.equal(nodes[0].content, 'noindex,follow')
+  assert.equal(nodes.length, 2)
+  assert.ok(nodes.includes(unrelated))
+  assert.equal(nodes.find(node => node.name === 'robots').content, 'noindex,follow')
 })

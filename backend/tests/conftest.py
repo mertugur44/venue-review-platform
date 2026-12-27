@@ -5,8 +5,17 @@ import httpx
 import pytest
 from sqlalchemy.orm import Session
 
+from app import auth
 from app.db import create_database_engine, get_db
 from app.main import app
+
+
+@pytest.fixture
+def auth_state(monkeypatch):
+    for env in ("ADMIN_USERNAME", "ADMIN_PASSWORD_HASH", "ADMIN_API_TOKEN"):
+        monkeypatch.delenv(env, raising=False)
+    monkeypatch.setattr(auth, "sessions", {})
+    monkeypatch.setattr(auth, "login_failures", auth.deque())
 
 
 @pytest.fixture
