@@ -298,11 +298,15 @@ The backend exposes public venue APIs, admin and editor APIs, moderation workflo
 
 ## Public rendering and search discovery
 
-The SEO build uses Vite and React 19 to prerender the homepage, privacy page and 404 page for Render Static Sites. The live catalogue and venue evaluations load through FastAPI. The optional Node.js server also renders live venue data on each request. React hydrates the initial markup and handles subsequent navigation. Admin pages use client rendering. GA4 continues to use consent-based manual page views and fixed analytics labels.
+Production uses the free Render Static Site. Vite and React 19 prerender the homepage, privacy page and 404 page. React hydrates the initial markup and handles subsequent navigation. The live catalogue and venue evaluations load through FastAPI. The optional Node.js server renders live venue data per request and was evaluated locally. Admin pages use client rendering. GA4 uses consent-based manual page views and fixed analytics labels.
 
 The sitemap queries every published evaluation. Venue URLs retain their existing numeric IDs, and canonical links omit filter context. Search results carry indexing directives. Public photos offer responsive WebP variants and editors can add descriptions in the gallery.
 
-The [static release verification](docs/static-release-verification.md) covers the Render build, rewrite rules, release sequence and manual checks. The [performance report](docs/performance-verification.md) records the PageSpeed Insights baseline, Lighthouse diagnostics and local optimization measurements. In the local static replay, the 480-pixel versions of seven covers totalled 431,948 bytes, down 71% from the originals. The static homepage includes the heading, search form and canonical in the initial HTML. The client starts the first public API request before the main JavaScript bundle and uses one combined response for venue details and reviewer data. Responsive WebP images, WOFF2 fonts and a separate assistant bundle reduce the initial asset sizes. Venue links and detail metadata load through React. The [SEO engineering report](docs/seo-implementation.md) records the separate Node.js SSR results.
+The static homepage includes the heading, search form and canonical in the initial HTML. The client starts the first public API request before the main JavaScript bundle and uses one combined response for venue details and reviewer data. Venue links and detail metadata load through React. Responsive WebP, WOFF2 and code splitting reduced initial asset sizes. In the local static replay, the 480-pixel versions of seven covers totalled 431,948 bytes, down 71% from the originals.
+
+For release `a218469`, median mobile Lighthouse performance rose from 88 to 97 on the homepage and from 77 to 99 on venue 2. Mobile LCP fell by 39.6% and 52.6% respectively. The [performance report](docs/performance-verification.md) includes the baselines, 12 post-release lab runs and regressions. Real-user Core Web Vitals data remains insufficient.
+
+Search Console accepted the sitemap and discovered eight URLs. The homepage and venue 2 were already indexed. Indexing for the other six venues remains unverified. Invalid venue URLs can return HTTP 200 under the static wildcard, leaving a soft-404 risk. The [static release record](docs/static-release-verification.md) covers the active rewrites and manual checks. The [SEO engineering report](docs/seo-implementation.md) covers the optional Node.js SSR evaluation.
 
 ## Testing and Quality Assurance
 
@@ -362,7 +366,7 @@ Cloudflare Workers AI
 Render Key Value / Valkey
 ```
 
-For the free SEO rollout, retain the Render Static Site rooted at `frontend/` with `npm ci && npm run build` and publish only `dist`. Deploy the additive backend endpoints first. The static release requires a sitemap rewrite and scoped route fallbacks. See the [release checks](docs/static-release-verification.md#release-and-rollback) for the proposed rules, the limits of static delivery and the optional Node.js runtime.
+The free Render Static Site builds from `frontend/` with `npm ci && npm run build` and publishes only `dist`. The seven scoped rewrites include the dynamic sitemap and API routes. The catch-all was removed and frontend Auto-Deploy is set to **On Commit**. See the [release and rollback procedure](docs/static-release-verification.md#release-and-rollback) for the active rules and backend-first deployment sequence.
 
 Production startup applies Alembic migrations before starting Uvicorn.
 

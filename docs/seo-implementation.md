@@ -1,8 +1,12 @@
 # Tadimetre public rendering and SEO
 
-## Production performance baseline and optimization
+## Production release and verification
 
-The [performance report](performance-verification.md) records both sets of 27 December 2026 PageSpeed results, the Lighthouse findings, local measurements and the release checklist. It distinguishes the free static release from the optional server. The deployed frontend revision reported by Render was d5f5752, and the optimization worktree uses d582d48.
+The owner confirmed that Render deployed `a218469` to the free Static Site, activated all seven scoped rewrites, removed the catch-all and restored frontend Auto-Deploy to **On Commit**. Manual visual and navigation checks passed. The [release record](static-release-verification.md#production-release) distinguishes owner confirmations from HTTP checks and automated tests.
+
+The production homepage and privacy page have initial HTML, titles, descriptions and canonical URLs. The homepage includes WebSite JSON-LD. Venue links and detail metadata depend on React and current API data. All seven venue responses initially served the same 2,931-byte shell. Client tests using live data produced distinct titles, descriptions, self-canonicals and review JSON-LD for all seven.
+
+The [performance report](performance-verification.md) preserves the 27 December 2026 baselines, six post-release PageSpeed reports and all 12 device runs. Median mobile performance rose from 88 to 97 on the homepage and from 77 to 99 on venue 2. Mobile LCP fell by 39.6% and 52.6% respectively. Venue mobile CLS fell by 98.5%. Homepage mobile FCP increased from 902.5 to 1,365 ms. These are lab comparisons against one linked baseline per profile. Cold-start status is unknown and CrUX data is insufficient for a field Core Web Vitals assessment.
 
 ## Scope and evidence
 
@@ -27,18 +31,18 @@ The 480 px covers were 71.0% smaller and the first cover was 84.6% smaller. At 8
 
 For a seven-card listing, the former client path needed two catalogue requests and up to seven review requests as cards entered the viewport. The static client now requests one catalogue response containing the filter options and reviewer selections. A combined venue endpoint supplies the selected review and all published sibling evaluations in one response. The optional SSR server makes that request before sending HTML. This is a request-count comparison from the code paths and an HTTP integration test. It excludes photos, analytics and other assets.
 
-The table above measures the optional request-time SSR server. The [static release verification](static-release-verification.md) records the selected Render Static Site build and the separate HTTP replay of its proposed rewrite rules. It contains zero stored venue reviews. The client retrieves current publication data after hydration.
+The table above compares the original production baseline with the optional local request-time SSR server. The [static release verification](static-release-verification.md) records the deployed architecture and the separate local replay. The static artifact stores zero venue reviews. The client retrieves current publication data through the API.
 
-The measurements establish HTML coverage and payload size. Field performance, browser hydration, visual parity, Google-selected canonicals, indexing, rich-result eligibility and search traffic require separate validation.
+The production HTTP checks and owner confirmations establish the results above. Google-selected canonicals after recrawling, rich-result eligibility, search traffic and field performance require separate evidence.
 
 ## Engineering decisions
 
-- **Public rendering** uses React 19, TypeScript, Vite and the Node.js HTTP server. Both builds share the routing and page components. Public requests use `renderToString`, escaped JSON and `hydrateRoot`. Browser-only effects start after hydration. The server uses the public API without forwarding user cookies into document data requests.
-- **Routing** preserves `/mekanlar/{place_id}` for every evaluation. The server redirects trailing slashes, sends HTTP 404 for invalid or missing documents and returns 503 for unavailable upstream data. Admin documents use client rendering and an indexing exclusion header. The proxy streams API traffic, preserving request bodies and multiple response cookies.
+- **Public rendering** uses React 19, TypeScript and Vite. Production prerenders the homepage, privacy page and 404 at build time. Both builds share routing and page components. The optional Node.js server uses `renderToString`, escaped JSON and `hydrateRoot` for live documents. Browser-only effects start after hydration. The server uses the public API without forwarding user cookies into document data requests.
+- **Routing** preserves `/mekanlar/{place_id}` for every evaluation. The optional server redirects trailing slashes, sends HTTP 404 for invalid or missing documents and returns 503 for unavailable upstream data. Its proxy streams API traffic, preserving request bodies and multiple response cookies. Production uses scoped static rewrites and a dedicated admin document with `noindex,nofollow`.
 - **Discovery** uses the shared publication predicate in SQLAlchemy. FastAPI generates the sitemap from every public evaluation, including legacy records. The catalogue groups physical venues, retaining separate evaluation links. Search and filter results use `noindex,follow`. Valid unfiltered pagination is self-canonical. Query parameters remain available for back navigation.
 - **Metadata** uses Turkish titles and review excerpts. JSON-LD describes the website and the venue with its visible locality, region, images and attributable individual review. A single evaluation score uses the 1–5 scale. Street address is omitted from the markup because the public design only displays district and city. Full local business rich-result eligibility needs independent validation.
 - **Photo delivery** uses Pillow and WebP for 320, 480, 640, 720, 800 and 1200 px variants. Managed images use `srcset`, responsive sizes and first-image priority. A versioned ETag is checked after public visibility. The API checks publication before revalidation and caches up to 12 generated variants at widths up to 800 px per process. The remaining variants are generated on demand. Editors can add a caption during upload or change it later. The public gallery uses the caption as alt text and falls back to the venue name and photo number.
-- **Caching** uses `no-store` on documents and the sitemap to reflect editorial changes immediately. Hashed assets use immutable caching. The Node server precompresses text assets with Brotli and gzip. The bundled fonts use WOFF2. Dynamic HTML and XML are compressed per response.
+- **Caching** on Render uses `public, max-age=0, s-maxage=300` for observed static HTML and assets. The sitemap and live JSON use `no-store`. WebP variants revalidate with ETags. The optional Node server uses `no-store` for documents, immutable caching for hashed assets and Brotli and gzip precompression. The bundled fonts use WOFF2.
 - **Analytics** retains the existing GA4 consent checks, manual page views, sanitized attribution and fixed route labels. The public title and canonical are independent of the analytics payload. Admin pages remain outside public measurement.
 
 ## Verification
@@ -53,15 +57,21 @@ The owner verified the `tadimetre.com` Domain property by DNS on 27 December 202
 
 Search Console showed a temporary sitemap processing error. The owner had yet to submit a sitemap, and the HTTP audit returned HTML at the sitemap URL. Performance and indexing reports were processing. Mobile and desktop field data were insufficient for Core Web Vitals. Detailed venue inspection and rendered HTML remain pending. These observations predate the implementation.
 
+## Search Console after release
+
+The owner confirmed that Search Console accepted the [sitemap](https://tadimetre.com/sitemap.xml) and discovered eight URLs. The homepage and `/mekanlar/2` were already indexed. Recrawling was requested for both. Discovery confirms that Google found the URLs. Indexing for `/mekanlar/3` through `/mekanlar/8` and the outcome of both recrawl requests remain pending verification.
+
 ## Free hosting decision
 
-Keep `tadimetre-frontend` on Render Static Sites for the first release. Google already indexed the two inspected URLs. The stable homepage, privacy page, 404 document and robots file can be served from the CDN even when the backend is asleep. The build requires no catalogue fetch or publication-triggered rebuild. This avoids storing reviews that could subsequently be withdrawn. [Render Static Sites](https://render.com/docs/static-sites)
+Production runs `tadimetre-frontend` on Render Static Sites. The stable homepage, privacy page, 404 document and robots file can be served from the CDN even when the backend is asleep. The build requires no catalogue fetch or publication-triggered rebuild. This avoids storing reviews that could subsequently be withdrawn. [Render Static Sites](https://render.com/docs/static-sites)
 
 A second free web service can sleep after 15 minutes without traffic and take about one minute to resume. Render allocates 750 free instance hours across the workspace each month. A second server would use hours alongside the backend and could delay the first document while both services wake. The SSR server's 10-second upstream timeout can return 503 when the backend is cold. These are documented constraints and a potential timeout, with no measured production cold-start duration. [Render free tier](https://render.com/docs/free)
 
 The static build gives the homepage and privacy page initial markup. The admin fallback has a dedicated noindex document. Venue details, search results and pagination still require JavaScript for current data and route-specific metadata. The static fallback for `/mekanlar/*` returns HTTP 200 even when the API returns 404. React then renders the missing page and sets `noindex`. A static rewrite cannot inspect publication status. The full SSR server remains available for live venue HTML and true document-level status codes. A decision to activate it should follow measured crawler and performance results.
 
-## Release checks
+## Original rollout procedure
+
+The original rollout replaced the catch-all with the seven rules below. For future deployments, preserve the active rules and record both services' rollback targets. The [release record](static-release-verification.md#production-release) documents the completed checks.
 
 1. After approval, deploy the additive FastAPI endpoints first and verify the catalogue, photo variants and XML at `https://tadimetre-backend.onrender.com/api/v1/places/sitemap.xml`. Keep the current static site build command `npm ci && npm run build`, root `frontend`, publish directory `dist`, and existing public GA4 configuration. The server bundle is outside the publish directory.
 2. After the new files are available, replace the current catch-all with these ordered **Rewrite** rules. Render serves matching files before applying rewrite rules. The domain root uses `index.html` automatically. [Render rewrite matching](https://render.com/docs/redirects-rewrites)
@@ -82,4 +92,4 @@ The static build gives the homepage and privacy page initial markup. The admin f
 
 ## CV entry
 
-Implemented targeted React 19 SSR for a Turkish venue review platform using Vite, Node.js, FastAPI and PostgreSQL. Added publication-aware sitemaps, canonical URLs, JSON-LD and responsive WebP delivery. An optional SSR build exposed all seven venue links in initial HTML. The static release replay reduced the seven 480 px cover files by 71% compared with the originals. Verified the implementation with 664 automated tests.
+Implemented React 19 and Vite static prerendering, client-side venue SEO and a publication-aware XML sitemap with FastAPI and PostgreSQL. Delivered canonical URLs, review JSON-LD, responsive WebP, WOFF2 and code splitting on Render Static Sites. Improved median mobile Lighthouse performance from 88 to 97 on the homepage and 77 to 99 on venue detail. Reduced venue mobile LCP by 52.6% and CLS by 98.5% in lab measurements. Verified the release with 664 automated tests. Separately evaluated optional Node.js SSR locally, where all seven venue links appeared in initial HTML.
