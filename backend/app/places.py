@@ -5,6 +5,7 @@ from collections.abc import AsyncIterator, Sequence
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation, localcontext
 from typing import Annotated, Literal
+from xml.etree import ElementTree
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Path, Query, Request, Response
 from fastapi.encoders import jsonable_encoder
@@ -22,10 +23,12 @@ from app.auth import AdminAreaAccess, require_admin, require_admin_area
 from app.categories import canonical_category, category_options
 from app.db import get_db
 from app.models import Photo, Place, User, Venue
-from app.photo_storage import PhotoStorage, get_photo_storage, is_managed, managed_photo_url
+from app.photo_storage import PhotoStorage, get_photo_storage, is_managed, managed_photo_url, thumbnail_response
 from app.place_queries import place_filter_conditions, public_fields, publication_fields
 from app.schemas import (
     AdminPlaceResponse,
+    CatalogueFilters,
+    CataloguePage,
     EvaluationCreate,
     ExistingPhotoInput,
     GalleryItem,
@@ -36,6 +39,7 @@ from app.schemas import (
     PlacePatch,
     PlaceResponse,
     PublicPlaceListItem,
+    PublicVenuePage,
     PublicVenueReviews,
     PublishedEvaluation,
     UploadedPhotoInput,
@@ -172,6 +176,12 @@ def with_reviewer(statement):
     )
 
 
+def representatives(statement):
+    return statement.with_only_columns(func.min(Place.id)).group_by(
+        Place.venue_id, case((Place.venue_id.is_(None), Place.id)),
+    )
+
+
 def list_places(db: Session, filters: PlaceFilters, *, public: bool, access: AdminAreaAccess | None = None):
     statement = select(Place).options(selectinload(Place.photos)).where(*venue_visibility(public, access))
     if filters.q is not None:
@@ -185,19 +195,30 @@ def list_places(db: Session, filters: PlaceFilters, *, public: bool, access: Adm
         *place_filter_conditions(district=filters.district, category=filters.category)
     )
     if public:
-        representatives = statement.with_only_columns(func.min(Place.id)).group_by(
-            Place.venue_id, case((Place.venue_id.is_(None), Place.id)),
-        )
-        statement = select(Place).options(selectinload(Place.photos)).where(Place.id.in_(representatives))
+        statement = select(Place).options(selectinload(Place.photos)).where(Place.id.in_(representatives(statement)))
+        if isinstance(filters, CatalogueFilters):
+            # Match the existing client-side Unicode folding after selecting representatives.
+            if filters.city:
+                folded = filters.city.lower().replace("\u0307", "")
+                statement = statement.where(
+                    func.replace(func.lower(func.replace(Place.city, "İ", "i")), "\u0307", "") == folded
+                )
+            for dimension in SCORE_DIMENSIONS:
+                minimum = getattr(filters, f"min_{dimension}")
+                if minimum is not None:
+                    statement = statement.where(getattr(Place, dimension) >= minimum)
     statement = statement.order_by(Place.id).limit(filters.limit).offset(filters.offset)
     if public:
+        rows = db.execute(with_reviewer(statement)).all()
         items = [
             {
                 **place_view(place, public=True).model_dump(),
                 "creator_label": public_reviewer_label(display_name),
             }
-            for place, display_name in db.execute(with_reviewer(statement))
+            for place, display_name in rows
         ]
+        if isinstance(filters, CatalogueFilters):
+            attach_public_reviews(db, rows, items)
     else:
         items = admin_place_views(
             db, db.scalars(statement).all(), include_names=access is not None and access.role == "admin",
@@ -276,19 +297,24 @@ def apply_gallery(
         raise HTTPException(status_code=422, detail="Invalid existing photo selection")
     if sorted(uploads) != list(range(len(files))):
         raise HTTPException(status_code=422, detail="Invalid uploaded photo selection")
-    framing_changed = False
+    metadata_changed = False
     for item in items:
-        if isinstance(item, ExistingPhotoInput) and "focal_point" in item.model_fields_set:
-            photo = previous[item.photo_id]
+        if not isinstance(item, ExistingPhotoInput):
+            continue
+        photo = previous[item.photo_id]
+        if "caption" in item.model_fields_set and item.caption != photo.caption:
+            photo.caption = item.caption
+            metadata_changed = True
+        if "focal_point" in item.model_fields_set:
             point = item.focal_point
             if photo.focal_point != (point.model_dump() if point is not None else None):
                 photo.focal_x = point.x if point is not None else None
                 photo.focal_y = point.y if point is not None else None
                 photo.focal_zoom = point.zoom if point is not None else None
-                framing_changed = True
+                metadata_changed = True
 
     if len(kept) == len(items) and kept == list(previous):
-        return [] if framing_changed else None
+        return [] if metadata_changed else None
 
     gallery = []
     for position, item in enumerate(items):
@@ -299,7 +325,7 @@ def apply_gallery(
         else:
             key = storage.save(files[item.upload_index])
             written.append(key)
-            photo = Photo(storage_key=key)
+            photo = Photo(storage_key=key, caption=item.caption)
         if not isinstance(item, ExistingPhotoInput) and item.focal_point is not None:
             photo.focal_x, photo.focal_y = item.focal_point.x, item.focal_point.y
             photo.focal_zoom = item.focal_point.zoom
@@ -486,8 +512,52 @@ def public_list(db: Database, filters: Filters):
     return list_places(db, filters, public=True)
 
 
-@public_router.get("/{place_id}/reviews", response_model=PublicVenueReviews)
-def public_reviews(place_id: PlaceId, db: Database):
+def public_evaluation(place: Place, display_name: str | None):
+    return PublishedEvaluation.model_validate({
+        **place_view(place, public=True).model_dump(),
+        "detail_path": f"/mekanlar/{place.id}",
+        "reviewer_label": public_reviewer_label(display_name),
+    })
+
+
+def attach_public_reviews(db: Session, rows, items):
+    venue_ids = {place.venue_id for place, _ in rows if place.venue_id is not None}
+    groups = {venue_id: [] for venue_id in venue_ids}
+    if groups:
+        siblings = select(Place).options(selectinload(Place.photos)).where(
+            *public_fields, Place.venue_id.in_(venue_ids),
+        ).order_by(Place.id)
+        for place, name in db.execute(with_reviewer(siblings)):
+            groups[place.venue_id].append(public_evaluation(place, name))
+    for (place, _), item in zip(rows, items, strict=True):
+        # Single-review cards already have all their public fields on the representative.
+        reviews = groups.get(place.venue_id, [])
+        item["reviews"] = reviews if len(reviews) > 1 else []
+
+
+@public_router.get("/catalogue", response_model=CataloguePage)
+def public_catalogue(db: Database, filters: Annotated[CatalogueFilters, Query()]):
+    result = list_places(db, filters, public=True)
+    ids = representatives(select(Place).where(*public_fields))
+    options = select(Place.city, Place.district, Place.category).where(Place.id.in_(ids)).distinct()
+    result["options"] = db.execute(options.order_by(*options.selected_columns)).mappings().all()
+    return result
+
+
+@public_router.get("/sitemap.xml", response_class=Response)
+def public_sitemap(db: Database):
+    root = ElementTree.Element("urlset", xmlns="http://www.sitemaps.org/schemas/sitemap/0.9")
+    origin = "https://tadimetre.com"
+    ElementTree.SubElement(ElementTree.SubElement(root, "url"), "loc").text = origin + "/"
+    entries = select(Place.id, Place.updated_at).where(*public_fields).order_by(Place.id)
+    for place_id, updated_at in db.execute(entries):
+        url = ElementTree.SubElement(root, "url")
+        ElementTree.SubElement(url, "loc").text = f"{origin}/mekanlar/{place_id}"
+        ElementTree.SubElement(url, "lastmod").text = updated_at.astimezone(UTC).isoformat()
+    return Response(ElementTree.tostring(root, encoding="utf-8", xml_declaration=True), media_type="application/xml")
+
+
+def public_review_rows(place_id: int, db: Session):
     # Scope the anchor and reviews in the same statement so an unpublished ID cannot reveal siblings.
     anchor = select(Place.venue_id).where(Place.id == place_id, *public_fields).scalar_subquery()
     reviewers = select(Place).options(selectinload(Place.photos)).where(
@@ -496,16 +566,25 @@ def public_reviews(place_id: PlaceId, db: Database):
     rows = db.execute(with_reviewer(reviewers)).all()
     if not rows:
         raise HTTPException(status_code=404, detail="Place not found")
+    return rows
+
+
+@public_router.get("/{place_id}/page", response_model=PublicVenuePage)
+def public_venue_page(place_id: PlaceId, db: Database):
+    rows = public_review_rows(place_id, db)
+    place = next(place for place, _ in rows if place.id == place_id)
+    return {
+        "place": place_view(place, public=True),
+        "reviews": [public_evaluation(review, name) for review, name in rows],
+    }
+
+
+@public_router.get("/{place_id}/reviews", response_model=PublicVenueReviews)
+def public_reviews(place_id: PlaceId, db: Database):
+    rows = public_review_rows(place_id, db)
     return {
         **VenueIdentityOutput.model_validate(rows[0][0]).model_dump(),
-        "reviews": [
-            PublishedEvaluation.model_validate({
-                **place_view(place, public=True).model_dump(),
-                "detail_path": f"/mekanlar/{place.id}",
-                "reviewer_label": public_reviewer_label(display_name),
-            })
-            for place, display_name in rows
-        ],
+        "reviews": [public_evaluation(place, name) for place, name in rows],
     }
 
 
@@ -526,8 +605,18 @@ def photo_response(
 
 
 @public_router.get("/{place_id}/photos/{photo_id}")
-def public_photo(place_id: PlaceId, photo_id: PlaceId, db: Database):
-    return photo_response(db, place_id, photo_id, public=True)
+def public_photo(
+    place_id: PlaceId, photo_id: PlaceId, db: Database, request: Request,
+    width: int | None = None,
+):
+    if width is not None and width not in (320, 480, 640, 720, 800, 1200):
+        raise HTTPException(status_code=422, detail="Unsupported thumbnail width")
+    if width is None:
+        return photo_response(db, place_id, photo_id, public=True)
+    key = db.scalar(select(Photo.storage_key).join(Place, Photo.place_id == Place.id).where(
+        Place.id == place_id, Photo.id == photo_id, *public_fields,
+    ))
+    return thumbnail_response(key, width, request.headers.get("if-none-match"))
 
 
 @admin_router.get("", response_model=PlacePage[AdminPlaceResponse])

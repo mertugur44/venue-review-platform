@@ -90,7 +90,10 @@ async def production_hardening(request: Request, call_next):
 
     response = await call_next(request)
     if path == public_router.prefix or path.startswith((f"{public_router.prefix}/", "/api/v1/admin/")):
-        response.headers["Cache-Control"] = "no-store"
+        if "ETag" not in response.headers:
+            response.headers["Cache-Control"] = "no-store"
+    if path.startswith("/api/"):
+        response.headers["X-Robots-Tag"] = "noindex"
     return _security_headers(response)
 
 

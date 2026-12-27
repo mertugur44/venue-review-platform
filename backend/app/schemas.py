@@ -90,11 +90,11 @@ class GalleryPhotoInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     focal_point: FocalPoint | None = None
+    caption: ReviewText | None = None
 
 
 class PhotoInput(GalleryPhotoInput):
     url: PhotoUrl
-    caption: ReviewText | None = None
 
 
 class ExistingPhotoInput(GalleryPhotoInput):
@@ -174,6 +174,14 @@ class PlaceFilters(BaseModel):
     category: Category | None = None
     limit: int = Field(default=20, ge=1, le=100)
     offset: int = Field(default=0, ge=0, le=2_147_483_647)
+
+
+class CatalogueFilters(PlaceFilters):
+    city: LocationName | None = None
+    min_taste_score: float | None = Field(None, ge=1, le=5)
+    min_price_score: float | None = Field(None, ge=1, le=5)
+    min_atmosphere_score: float | None = Field(None, ge=1, le=5)
+    min_location_score: float | None = Field(None, ge=1, le=5)
 
 
 class PhotoResponse(BaseModel):
@@ -263,6 +271,21 @@ class PublishedEvaluation(BaseModel):
     photos: list[PublishedEvaluationPhoto]
 
 
+class PublicVenuePage(BaseModel):
+    place: PlaceResponse
+    reviews: list[PublishedEvaluation]
+
+
+class CatalogueItem(PublicPlaceListItem):
+    reviews: list[PublishedEvaluation]
+
+
+class CatalogueOption(BaseModel):
+    city: str
+    district: str
+    category: str
+
+
 class PublicVenueReviews(VenueIdentityOutput):
     reviews: list[PublishedEvaluation]
 
@@ -274,3 +297,7 @@ class PlacePage(BaseModel, Generic[PlaceView]):
     items: list[PlaceView]
     limit: int
     offset: int
+
+
+class CataloguePage(PlacePage[CatalogueItem]):
+    options: list[CatalogueOption]

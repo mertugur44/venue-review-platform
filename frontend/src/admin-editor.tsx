@@ -17,7 +17,7 @@ type CandidateLookup = {
   conflicts: number[]
 }
 
-type GalleryEntry = ({ photo: Photo } | { file: File; id: number }) & { focalPoint?: FocalPoint | null }
+type GalleryEntry = ({ photo: Photo } | { file: File; id: number }) & { focalPoint?: FocalPoint | null; caption?: string }
 const scores = Array.from({ length: 9 }, (_, index) => 1 + index * 0.5)
 const scoreFields = [
   ['taste_score', 'Lezzet', 'Yemek ve içecek kalitesi'],
@@ -195,11 +195,14 @@ export function AdminEditor({ place, access, allowPublication = true }: {
     }
     const files: File[] = []
     const photos = gallery.map((entry) => {
-      const framing = { focal_point: entry.focalPoint }
-      if ('photo' in entry) return { photo_id: entry.photo.id, ...framing }
+      const metadata = {
+        focal_point: entry.focalPoint,
+        caption: entry.caption === undefined ? undefined : entry.caption.trim() || null,
+      }
+      if ('photo' in entry) return { photo_id: entry.photo.id, ...metadata }
       const upload_index = files.length
       files.push(entry.file)
-      return { upload_index, ...framing }
+      return { upload_index, ...metadata }
     })
     const selectedStatus = fields.get('status') === 'published' ? 'published' : 'draft'
     const status = canSetStatus && selectedStatus !== place?.status ? selectedStatus
@@ -383,6 +386,15 @@ export function AdminEditor({ place, access, allowPublication = true }: {
                 <GalleryPhoto entry={entry} label={index === coverIndex ? "Kapak fotoğrafı" : `Fotoğraf ${index + 1}`} disabled={busy}
                   onChange={(focalPoint) => setGallery((current) =>
                     current.map((item, position) => position === index ? { ...item, focalPoint } : item))} />
+                <label className="admin-photo-caption ui-fields">
+                  <input type="text" maxLength={2000} placeholder="Fotoğraf açıklaması"
+                    aria-label={`Fotoğraf ${index + 1} açıklaması`}
+                    value={entry.caption ?? ('photo' in entry ? entry.photo.caption ?? '' : '')}
+                    onChange={(event) => {
+                      const caption = event.currentTarget.value
+                      setGallery(current => current.map((item, position) => position === index ? { ...item, caption } : item))
+                    }} />
+                </label>
                 <div className="admin-photo-controls">
                   {index === coverIndex
                     ? <span className="admin-photo-cover-label">Kapak fotoğrafı</span>

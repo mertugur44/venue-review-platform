@@ -22,14 +22,14 @@ main:focus { outline: none; }
   font-family: "Bodoni Moda";
   font-weight: 500;
   font-display: swap;
-  src: url("./assets/BodoniModa500.ttf") format("truetype");
+  src: url("./assets/BodoniModa500.woff2") format("woff2");
 }
 
 @font-face {
   font-family: Manrope;
   font-weight: 200 800;
   font-display: swap;
-  src: url("./assets/manrope.ttf") format("truetype");
+  src: url("./assets/manrope.woff2") format("woff2");
 }
 
 .public-site {
@@ -368,7 +368,8 @@ h2 {
 
 .results { padding-bottom: var(--space-16); }
 
-/* Keep the scrollbar and footer stable while the venue grid loads. */
+/* Keep the footer outside the first viewport until the detail document is ready. */
+.detail-loading { min-block-size: 100vh; min-block-size: 100svh; }
 .results-loading { min-block-size: 75vh; }
 
 .section-heading {
@@ -729,13 +730,18 @@ button.text-link {
   font-size: var(--text-caption);
 }
 
-.public-home .card-reviewer-controls {
+.public-site .card-reviewer-controls {
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-2);
 }
 
-.public-home .card-reviewer-controls button {
+.public-site .detail-info .card-reviewer-controls { margin-top: var(--space-3); }
+
+.public-site .card-reviewer-controls a {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
   max-width: 100%;
   min-height: 44px;
   padding: var(--space-1) var(--space-3);
@@ -749,7 +755,7 @@ button.text-link {
   cursor: pointer;
 }
 
-.public-home .card-reviewer-controls button[aria-pressed='true'] {
+.public-site .card-reviewer-controls a[aria-pressed='true'] {
   border-color: var(--color-primary);
   color: var(--color-on-primary);
   background: var(--color-primary);
