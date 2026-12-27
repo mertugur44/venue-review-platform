@@ -279,7 +279,7 @@ The backend exposes public venue APIs, admin and editor APIs, moderation workflo
 
 | Area | Technologies |
 | --- | --- |
-| Frontend | React, TypeScript, Vite |
+| Frontend | React 19, TypeScript, Vite, Node.js HTTP server |
 | Backend | Python, FastAPI |
 | Database | PostgreSQL |
 | Vector Search | pgvector |
@@ -288,7 +288,7 @@ The backend exposes public venue APIs, admin and editor APIs, moderation workflo
 | Production AI | Cloudflare Workers AI |
 | Rate Limiting | Redis / Valkey |
 | Containerization | Docker, Docker Compose |
-| Testing | Pytest, browser-based validation |
+| Testing | Pytest, Node.js HTTP integration tests, browser-based validation |
 | CI | GitHub Actions |
 | Deployment | Render |
 | Production Database | Supabase PostgreSQL |
@@ -296,9 +296,19 @@ The backend exposes public venue APIs, admin and editor APIs, moderation workflo
 
 ---
 
+## Public rendering and search discovery
+
+The SEO build uses Vite and React 19 to prerender the homepage, privacy page and 404 page for Render Static Sites. The live catalogue and venue evaluations load through FastAPI. The optional Node.js server also renders live venue data on each request. React hydrates the initial markup and handles subsequent navigation. Admin pages use client rendering. GA4 continues to use consent-based manual page views and fixed analytics labels.
+
+The sitemap queries every published evaluation. Venue URLs retain their existing numeric IDs, and canonical links omit filter context. Search results carry indexing directives. Public photos offer responsive WebP variants and editors can add descriptions in the gallery.
+
+The [static release verification](docs/static-release-verification.md) covers the Render build, rewrite rules, release sequence and manual checks. The [performance report](docs/performance-verification.md) records the PageSpeed Insights baseline, Lighthouse diagnostics and local optimization measurements. In the local static replay, the 480-pixel versions of seven covers totalled 431,948 bytes, down 71% from the originals. The static homepage includes the heading, search form and canonical in the initial HTML. The client starts the first public API request before the main JavaScript bundle and uses one combined response for venue details and reviewer data. Responsive WebP images, WOFF2 fonts and a separate assistant bundle reduce the initial asset sizes. Venue links and detail metadata load through React. The [SEO engineering report](docs/seo-implementation.md) records the separate Node.js SSR results.
+
 ## Testing and Quality Assurance
 
 Tadimetre includes automated backend, integration, migration, RAG, assistant, authentication, moderation, and regression tests.
+
+Run `npm ci` and `npm test` from `frontend/` with Node.js 24 or newer. The test command builds both bundles and runs the HTTP and GA4 suites. Use `npm start` to serve the production build locally with FastAPI running on port 8000. The Vite development server remains available through `npm run dev`.
 
 Testing covers:
 
@@ -351,6 +361,8 @@ Supabase Storage
 Cloudflare Workers AI
 Render Key Value / Valkey
 ```
+
+For the free SEO rollout, retain the Render Static Site rooted at `frontend/` with `npm ci && npm run build` and publish only `dist`. Deploy the additive backend endpoints first. The static release requires a sitemap rewrite and scoped route fallbacks. See the [release checks](docs/static-release-verification.md#release-and-rollback) for the proposed rules, the limits of static delivery and the optional Node.js runtime.
 
 Production startup applies Alembic migrations before starting Uvicorn.
 

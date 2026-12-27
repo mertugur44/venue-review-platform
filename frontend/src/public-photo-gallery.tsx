@@ -3,7 +3,11 @@ import type { Photo } from './api'
 import { PhotoFrame } from './components'
 import './public-photo-gallery.css'
 
-export function PublicPhotoGallery({ photos }: { photos: Photo[] }) {
+function photoAlt(photo: Photo, name: string, index: number) {
+  return photo.caption?.trim() || name + ' · Fotoğraf ' + (index + 1)
+}
+
+export function PublicPhotoGallery({ photos, name }: { photos: Photo[]; name: string }) {
   const visiblePhotos = photos.filter((photo) => photo.url)
   const photoCount = visiblePhotos.length
   const trackRef = useRef<HTMLDivElement>(null)
@@ -60,7 +64,7 @@ export function PublicPhotoGallery({ photos }: { photos: Photo[] }) {
         {visiblePhotos.map((photo, index) => (
           <figure key={photo.id}>
             <div className="public-gallery-thumbnail-wrap">
-              <PhotoFrame photo={photo} eager={index === 0} framed />
+              <PhotoFrame photo={photo} eager={index === 0} framed frame="gallery" alt={photoAlt(photo, name, index)} />
               <button
                 className="public-gallery-thumbnail"
                 type="button"
@@ -79,6 +83,7 @@ export function PublicPhotoGallery({ photos }: { photos: Photo[] }) {
       {selected !== null && selectedPhoto && (
         <PhotoLightbox
           photo={selectedPhoto}
+          alt={photoAlt(selectedPhoto, name, selected)}
           index={selected}
           count={photoCount}
           step={(direction) => setSelected((current) => current === null
@@ -94,7 +99,8 @@ export function PublicPhotoGallery({ photos }: { photos: Photo[] }) {
   )
 }
 
-function PhotoLightbox({ photo, index, count, step, onClose }: {
+function PhotoLightbox({ photo, alt, index, count, step, onClose }: {
+  alt: string
   photo: Photo
   index: number
   count: number
@@ -166,7 +172,7 @@ function PhotoLightbox({ photo, index, count, step, onClose }: {
             onPointerCancel={() => { swipe.current = null }}
             onDragStart={(event) => event.preventDefault()}
           >
-            <PhotoFrame key={photo.id} photo={photo} eager />
+            <PhotoFrame key={photo.id} photo={photo} alt={alt} eager />
           </div>
           {multiple && <button className="ui-button public-photo-lightbox-prev" type="button" aria-label="Önceki fotoğraf" onClick={() => step(-1)}>
             <span className="public-photo-lightbox-icon" aria-hidden="true" />

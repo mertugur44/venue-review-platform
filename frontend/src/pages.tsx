@@ -1,12 +1,12 @@
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type FormEvent, type ReactNode, type RefObject } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode, type RefObject } from 'react'
 import { analytics } from './analytics'
-import { ApiError, filterLimits, filterValueKey, getFilterOptions, getPlace, getPlaceReviews, getPlaces, maxApiInteger, minimumScoreOptions, scoreDimensions, scoreFilterKey, type Filters, type Place, type ScoreDimension } from './api'
+import { ApiError, filterLimits, filterValueKey, filterOptions, getVenuePage, getPlaces, maxApiInteger, minimumScoreOptions, scoreDimensions, scoreFilterKey, type Filters, type Place, type PlacePage, type VenuePage, type ScoreDimension } from './api'
 import { displayLabel, PhotoGallery, PlaceCard, StatusPanel, TadimetreScore, VisitDate } from './components'
 import { PublicPhotoGallery } from './public-photo-gallery'
 import { Link, navigate } from './navigation'
+import { catalogueRoute, listUrl, pageSize, readFilters } from './routes'
+import { homeSeo, missingSeo, reviewAuthor, useSeo, venuePageSeo } from './seo'
 
-const pageSize = 12
-const filterKeys = ['q', 'city', 'district', 'category'] as const
 const updateDateFormat = new Intl.DateTimeFormat('tr-TR', { dateStyle: 'long', timeZone: 'Europe/Istanbul' })
 
 type RequestState<T> =
@@ -14,12 +14,21 @@ type RequestState<T> =
   | { status: 'success'; data: T }
   | { status: 'error'; error: unknown }
 
-export function useRequest<T>(load: (signal: AbortSignal) => Promise<T>, enabled = true) {
-  const [state, setState] = useState<RequestState<T>>({ status: 'loading' })
+export function useRequest<T>(load: (signal: AbortSignal) => Promise<T>, enabled = true, initial?: T) {
+  const [state, setState] = useState<RequestState<T>>(() => initial === undefined
+    ? { status: 'loading' }
+    : { status: 'success', data: initial })
+  const seeded = useRef(initial !== undefined ? load : null)
   const [attempt, setAttempt] = useState(0)
 
   useEffect(() => {
-    if (!enabled) return
+    if (!enabled) {
+      seeded.current = null
+      return
+    }
+    if (seeded.current === load && attempt === 0) return
+    seeded.current = null
+    setState({ status: 'loading' })
     const controller = new AbortController()
     load(controller.signal).then(
       (data) => {
@@ -40,29 +49,6 @@ export function useRequest<T>(load: (signal: AbortSignal) => Promise<T>, enabled
   return { state, retry }
 }
 
-function readFilters(params: URLSearchParams | FormData): Filters {
-  const filters: Filters = {}
-  for (const key of filterKeys) {
-    const raw = params.get(key)
-    if (typeof raw !== 'string') continue
-
-    const value = Array.from(raw.trim()).slice(0, filterLimits[key]).join('')
-    if (value) filters[key] = value
-  }
-  for (const dimension of scoreDimensions) {
-    const key = scoreFilterKey(dimension)
-    const value = params.get(key)
-    if (typeof value === 'string' && minimumScoreOptions.includes(value)) filters[key] = value
-  }
-  return filters
-}
-
-function listUrl(filters: Filters, offset = 0) {
-  const params = new URLSearchParams(filters)
-  if (offset > 0) params.set('offset', String(offset))
-  return params.size ? `/?${params}` : '/'
-}
-
 function filterValues(values: string[], selected?: string) {
   if (!selected || values.includes(selected)) return values
   const key = filterValueKey(selected)
@@ -70,7 +56,7 @@ function filterValues(values: string[], selected?: string) {
   return match ? values.map((value) => value === match ? selected : value) : [selected, ...values]
 }
 
-type Catalogue = ReturnType<typeof useRequest<Awaited<ReturnType<typeof getFilterOptions>>>>
+type Catalogue = { state: RequestState<ReturnType<typeof filterOptions>>; retry: () => void }
 
 export function CityNavigation({ search, catalogue }: { search: string; catalogue: Catalogue }) {
   if (catalogue.state.status !== 'success') return null
@@ -171,9 +157,10 @@ function FilterForm({ filters, catalogue }: { filters: Filters; catalogue: Catal
   )
 }
 
-function PlaceResults({ filters, offset }: { filters: Filters; offset: number }) {
-  const [load] = useState(() => (signal: AbortSignal) => getPlaces(filters, pageSize + 1, offset, signal))
-  const { state, retry } = useRequest(load)
+function PlaceResults({ filters, offset, results }: {
+  filters: Filters; offset: number; results: ReturnType<typeof useRequest<PlacePage>>
+}) {
+  const { state, retry } = results
 
   if (state.status === 'loading') {
     return <div className="results-loading"><StatusPanel>Mekanlar yükleniyor…</StatusPanel></div>
@@ -195,7 +182,7 @@ function PlaceResults({ filters, offset }: { filters: Filters; offset: number })
     <>
       {items.length ? (
         <div className="card-grid">
-          {items.map((place) => <PlaceCard key={place.id} place={place} from={from} />)}
+          {items.map((place, index) => <PlaceCard key={place.id} place={place} from={from} first={index === 0} />)}
         </div>
       ) : (
         <StatusPanel>
@@ -215,22 +202,25 @@ function PlaceResults({ filters, offset }: { filters: Filters; offset: number })
   )
 }
 
-export function HomePage({ search, catalogue }: { search: string; catalogue: Catalogue }) {
-  const params = new URLSearchParams(search)
-  const filters = readFilters(params)
-  const rawOffset = params.get('offset') ?? ''
-  const offset = /^\d+$/.test(rawOffset) && Number(rawOffset) <= maxApiInteger ? Number(rawOffset) : 0
-  const resultsUrl = listUrl(filters, offset)
-  const heading = useRef<HTMLHeadingElement>(null)
-  const previousResultsUrl = useRef(resultsUrl)
-
-  useEffect(() => { document.title = 'Tadimetre' }, [])
-  useEffect(() => {
-    if (previousResultsUrl.current === resultsUrl) return
-
-    previousResultsUrl.current = resultsUrl
-    heading.current?.focus()
+export function useCatalogue(search: string, enabled: boolean, initial?: PlacePage) {
+  const { resultsUrl } = catalogueRoute(search)
+  const load = useMemo(() => {
+    const { filters, offset } = catalogueRoute(resultsUrl.slice(1))
+    return (signal: AbortSignal) => getPlaces(filters, pageSize + 1, offset, signal)
   }, [resultsUrl])
+  const results = useRequest(load, enabled, initial)
+  const { state, retry } = results
+  const catalogue: Catalogue = {
+    state: state.status === 'success' ? { status: 'success', data: filterOptions(state.data.options) } : state,
+    retry,
+  }
+  return { results, catalogue }
+}
+
+export function HomePage({ search, results, catalogue }: { search: string } & ReturnType<typeof useCatalogue>) {
+  const { filters, offset } = catalogueRoute(search)
+  const { state } = results
+  useSeo(homeSeo(search, state.status === 'success' ? state.data : undefined))
 
   return (
     <>
@@ -241,10 +231,10 @@ export function HomePage({ search, catalogue }: { search: string; catalogue: Cat
       </section>
       <section className="results" aria-labelledby="results-title">
         <div className="section-heading">
-          <h2 id="results-title" ref={heading} tabIndex={-1}>Mekanlar</h2>
+          <h2 id="results-title" tabIndex={-1}>Mekanlar</h2>
 
         </div>
-        <PlaceResults key={resultsUrl} filters={filters} offset={offset} />
+        <PlaceResults filters={filters} offset={offset} results={results} />
       </section>
     </>
   )
@@ -341,21 +331,30 @@ function DetailScores({ place, infoRef }: { place: Place; infoRef: RefObject<HTM
       }
 
       const infoLeft = info.getBoundingClientRect().left
-      const supportingText = [...info.querySelectorAll('.category, .location, .dates dt, .dates dd')].map(textRight)
+      const supportingText = [...info.querySelectorAll('.category, .location, .dates dt, .dates dd, .card-reviewer-controls a')].map(textRight)
       const occupiedWidth = Math.ceil(Math.max(textRight(title), ...supportingText) - infoLeft)
-      scores.style.setProperty('--occupied-info-width', occupiedWidth + 'px')
-      const width = scores.getBoundingClientRect().width
-      setDesktopRoad((previous) => previous?.width === width ? previous : desktopScoreRoad(width, finishSpace))
+      if (scores.style.getPropertyValue('--occupied-info-width') !== occupiedWidth + 'px') {
+        scores.style.setProperty('--occupied-info-width', occupiedWidth + 'px')
+      }
     }
 
     const observer = new ResizeObserver(measure)
-    observer.observe(scores)
+    const roadObserver = new ResizeObserver(([entry]) => {
+      const width = entry.contentRect.width
+      const finishSpace = parseFloat(getComputedStyle(scores).getPropertyValue('--finish-space'))
+      setDesktopRoad(previous => {
+        if (!finishSpace) return null
+        return previous?.width === width ? previous : desktopScoreRoad(width, finishSpace)
+      })
+    })
+    roadObserver.observe(scores)
     observer.observe(info)
     observer.observe(title)
     document.fonts.addEventListener('loadingdone', measure)
     measure()
     return () => {
       observer.disconnect()
+      roadObserver.disconnect()
       document.fonts.removeEventListener('loadingdone', measure)
     }
   }, [infoRef, place.name])
@@ -384,15 +383,15 @@ function DetailScores({ place, infoRef }: { place: Place; infoRef: RefObject<HTM
   )
 }
 
-export function DetailPage({ id }: { id: number }) {
+export function DetailPage({ id, initial, search }: {
+  id: number; initial?: VenuePage; search: string
+}) {
   const infoRef = useRef<HTMLDivElement>(null)
-  const [load] = useState(() => (signal: AbortSignal) => getPlace(id, signal))
-  const { state, retry } = useRequest(load)
-  const [loadReviews] = useState(() => (signal: AbortSignal) => getPlaceReviews(id, signal))
-  const reviews = useRequest(loadReviews)
-  const name = state.status === 'success' ? state.data.name : 'Mekan detayı'
-
-  useEffect(() => { document.title = `${name} · Tadimetre` }, [name])
+  const [load] = useState(() => (signal: AbortSignal) => getVenuePage(id, signal))
+  const { state, retry } = useRequest(load, true, initial)
+  const evaluations = state.status === 'success' ? state.data.reviews : []
+  const author = reviewAuthor(evaluations, id)
+  useSeo(venuePageSeo(state.status === 'success' ? { status: 'success', data: state.data.place } : state, evaluations))
   const venueViewed = useRef(false)
   useEffect(() => {
     if (state.status !== 'success' || venueViewed.current) return
@@ -400,7 +399,9 @@ export function DetailPage({ id }: { id: number }) {
     analytics.track('venue_view')
   }, [state.status])
 
-  if (state.status === 'loading') return <StatusPanel>Mekan yükleniyor…</StatusPanel>
+  if (state.status === 'loading') {
+    return <div className="detail-loading"><StatusPanel>Mekan yükleniyor…</StatusPanel></div>
+  }
   if (state.status === 'error') {
     if (state.error instanceof ApiError && state.error.status === 404) return <NotFound />
     return (
@@ -411,18 +412,24 @@ export function DetailPage({ id }: { id: number }) {
     )
   }
 
-  const place = state.data
-  const labels = reviews.state.status === 'success'
-    ? reviews.state.data.reviews.map(({ reviewer_label }) => reviewer_label)
-    : []
-  const reviewers = [...new Set([place.creator_label, ...labels].map((label) => label?.trim()).filter(Boolean))]
+  const place = state.data.place
+  const siblings = evaluations.filter(item => item.detail_path !== '/mekanlar/' + id)
   return (
     <PlaceDetail
-      reviewers={reviewers.join(', ')}
+      reviewers={author}
+      related={siblings.length > 0 && (
+        <nav className="card-reviewer-controls" aria-label="Diğer değerlendirmeler">
+          {siblings.map(({ detail_path, reviewer_label }, index) => (
+            <Link key={detail_path} href={detail_path + search}>
+              {reviewer_label?.trim() || 'Değerlendirme ' + (index + 1)}
+            </Link>
+          ))}
+        </nav>
+      )}
       place={{ ...place, district: displayLabel(place.district), city: displayLabel(place.city) }}
       infoRef={infoRef}
       rating={<DetailScores place={place} infoRef={infoRef} />}
-      gallery={<PublicPhotoGallery photos={place.photos} />}
+      gallery={<PublicPhotoGallery photos={place.photos} name={place.name} />}
     />
   )
 }
@@ -432,8 +439,9 @@ type DetailData = Pick<Place, 'category' | 'name' | 'district' | 'updated_at' | 
   last_visit_date: Place['last_visit_date'] | null
 }
 
-export function PlaceDetail({ place, gallery, rating, titleAside, infoRef, reviewers }: {
+export function PlaceDetail({ place, gallery, rating, titleAside, infoRef, reviewers, related }: {
   reviewers?: string
+  related?: ReactNode
   place: DetailData
   gallery?: ReactNode
   rating?: ReactNode
@@ -466,6 +474,7 @@ export function PlaceDetail({ place, gallery, rating, titleAside, infoRef, revie
               </div>
             )}
           </dl>
+          {related}
         </div>
         {rating}
       </header>
@@ -481,6 +490,7 @@ export function PlaceDetail({ place, gallery, rating, titleAside, infoRef, revie
 }
 
 export function NotFound() {
+  useSeo(missingSeo)
   return (
     <div className="status-panel">
       <h1 id="page-title">Mekan bulunamadı</h1>

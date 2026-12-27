@@ -1,14 +1,18 @@
 import { useEffect, useRef, useState } from 'react'
 import { analytics, type AnalyticsConsent } from './analytics'
 import { Link } from './navigation'
+import { privacySeo, useSeo } from './seo'
 
 export function useCookiePreferences() {
-  const [consent, setConsent] = useState(analytics.getConsent)
+  const [consent, setConsent] = useState<AnalyticsConsent>(null)
   const [editing, setEditing] = useState(false)
   const panel = useRef<HTMLElement>(null)
   const trigger = useRef<HTMLButtonElement>(null)
 
-  useEffect(() => analytics.subscribe(() => setConsent(analytics.getConsent())), [])
+  useEffect(() => {
+    setConsent(analytics.getConsent())
+    return analytics.subscribe(() => setConsent(analytics.getConsent()))
+  }, [])
   useEffect(() => {
     if (editing) panel.current?.focus()
   }, [editing])
@@ -51,7 +55,7 @@ export function useCookiePreferences() {
 }
 
 export function PrivacyPage() {
-  useEffect(() => { document.title = 'Gizlilik ve çerezler · Tadimetre' }, [])
+  useSeo(privacySeo)
   const stream = import.meta.env.VITE_GA_MEASUREMENT_ID?.trim().slice(2)
   const sessionCookie = 'tadimetre_ga_' + (stream || '<akış kimliği>')
 

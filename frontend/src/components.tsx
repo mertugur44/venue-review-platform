@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { getPlaceReviews, type FocalPoint, type Photo, type Place, type PublishedEvaluation } from './api'
+import { useState, type ReactNode } from 'react'
+import { type CatalogueItem, type FocalPoint, type Photo } from './api'
 import { Link } from './navigation'
+import { photoLayout } from './photo-layout'
 import './tadimetre.css'
 
 export function displayLabel(value: string) {
@@ -69,22 +70,31 @@ export function photoFramingStyle(point?: FocalPoint | null) {
   }
 }
 
-export function PhotoFrame({ photo, eager = false, fullSizeLabel, framed = false }: {
+export function PhotoFrame({ photo, eager = false, fullSizeLabel, framed = false, alt = "", frame }: {
   framed?: boolean
   photo?: Omit<Photo, 'id'>
   eager?: boolean
   fullSizeLabel?: string
+  alt?: string
+  frame?: 'card' | 'gallery'
 }) {
   const [failedUrl, setFailedUrl] = useState<string>()
   const url = photo?.url
   const unavailable = Boolean(url && url === failedUrl)
 
   if (url && !unavailable) {
+    const layout = frame && photoLayout[frame]
+    const responsive = layout && /^\/api\/v1\/places\/\d+\/photos\/\d+$/.test(url)
     const picture = (
       <div className="photo-frame">
         <img
           src={url}
-          alt=""
+          alt={alt}
+          width={layout?.width}
+          height={layout?.height}
+          srcSet={responsive ? photoLayout.widths.map(width => url + '?width=' + width + ' ' + width + 'w').join(', ') : undefined}
+          sizes={responsive ? layout.sizes : undefined}
+          fetchPriority={eager && layout ? 'high' : undefined}
           style={framed ? photoFramingStyle(photo?.focal_point) : undefined}
           loading={eager ? 'eager' : 'lazy'}
           decoding="async"
@@ -121,9 +131,8 @@ export function VisitDate({ date, compact = false }: { date: string; compact?: b
   return <time dateTime={date}>{label}</time>
 }
 
-export function PlaceCard({ place, from }: { place: Place; from: string }) {
-  const card = useRef<HTMLElement>(null)
-  const [reviews, setReviews] = useState<PublishedEvaluation[]>([])
+export function PlaceCard({ place, from, first }: { place: CatalogueItem; from: string; first: boolean }) {
+  const { reviews } = place
   const [selectedPath, setSelectedPath] = useState<string>()
   const representativePath = `/mekanlar/${place.id}`
   const activePath = selectedPath ?? representativePath
@@ -133,38 +142,10 @@ export function PlaceCard({ place, from }: { place: Place; from: string }) {
   const creatorLabel = ('reviewer_label' in evaluation ? evaluation.reviewer_label : place.creator_label)?.trim()
   const hasMultipleReviews = reviews.length > 1
 
-  useEffect(() => {
-    const controller = new AbortController()
-
-    function loadReviews() {
-      getPlaceReviews(place.id, controller.signal).then(
-        ({ reviews }) => {
-          if (!controller.signal.aborted) setReviews(reviews)
-        },
-        () => {
-          // The representative remains usable if its review list is unavailable.
-        },
-      )
-    }
-
-    const observer = new IntersectionObserver(([entry]) => {
-      if (entry.isIntersecting) {
-        observer.disconnect()
-        loadReviews()
-      }
-    }, { rootMargin: '200px' })
-
-    if (card.current) observer.observe(card.current)
-    return () => {
-      observer.disconnect()
-      controller.abort()
-    }
-  }, [place.id])
-
   return (
-    <article ref={card} className="place-card">
+    <article className="place-card">
       <Link href={activePath + from} className="card-link" aria-labelledby={`place-${place.id}`}>
-        <PhotoFrame photo={cover} framed />
+        <PhotoFrame photo={cover} framed eager={first} frame="card" />
         <div className="card-content">
           <h3 id={`place-${place.id}`}>{place.name}</h3>
           <div>
@@ -184,14 +165,25 @@ export function PlaceCard({ place, from }: { place: Place; from: string }) {
           <p>{reviews.length} değerlendirme</p>
           <div className="card-reviewer-controls">
             {reviews.map(({ detail_path, reviewer_label }, index) => (
-              <button
+              <Link
                 key={detail_path}
-                type="button"
+                href={detail_path + from}
+                role="button"
                 aria-pressed={activePath === detail_path}
-                onClick={() => setSelectedPath(detail_path)}
+                onClick={(event) => {
+                  if (event.button !== 0 || event.ctrlKey || event.shiftKey || event.altKey || event.metaKey) return
+                  event.preventDefault()
+                  setSelectedPath(detail_path)
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === ' ') {
+                    event.preventDefault()
+                    setSelectedPath(detail_path)
+                  }
+                }}
               >
                 {reviewer_label?.trim() || `Değerlendirme ${index + 1}`}
-              </button>
+              </Link>
             ))}
           </div>
         </div>
