@@ -1,6 +1,6 @@
 # Retrieval-first assistant
 
-Branch `feat/assistant-retrieval-first`, based on `38ee998`. The backend keeps the existing chat contract, published catalogue, PostgreSQL/pgvector index, hosted providers and Redis limits.
+The baseline revision was `38ee998`. The backend keeps the existing chat contract, published catalogue, PostgreSQL/pgvector index, hosted providers and Redis limits.
 
 ## Routing and evidence
 
@@ -42,10 +42,4 @@ Use the isolated database setup in [evaluation README](README.md), with PostgreS
 
 ## Limits and release verification
 
-The branch has no live provider measurements. The controlled results establish behavior on these datasets under failure, not a general accuracy estimate. Semantic similarity does not establish entailment. Literal retrieval is bounded to 100 current public sources and may miss inflections, paraphrases or later reviews. Address matching is lexical and can miss multiword or ambiguous locations. The extra lookup may cost an embedding request before intent refinement. Explicit source matches avoid that request. Actual latency, cost and provider availability require an authorized hosted run. Recheck live logs and use fresh Turkish holdouts after approval.
-
-## CV and ATS terminology
-
-**CV wording** — Implemented retrieval-first hybrid RAG for a Turkish venue assistant using Python, FastAPI, PostgreSQL and pgvector. Improved task success from 3/10 to 10/10 on a fixed ten-turn evaluation with hosted providers unavailable, while retaining 65/65 on two earlier regression sets. Verified evidence scope and privacy-safe diagnostics with 494 passing tests.
-
-**Project stack** — Python, FastAPI, REST API, PostgreSQL, Supabase, pgvector, cosine similarity search, retrieval-augmented generation (RAG), semantic retrieval, Cloudflare Workers AI, BGE-M3 embeddings, hosted LLMs, structured intent classification, multi-turn conversation state, Redis rate limiting, Uvicorn, Render, pytest, integration testing, evidence grounding and failure injection. Provider names describe the documented production stack. The tests used controlled provider failures and fixtures.
+No live provider measurements were collected for the candidate. The controlled results establish behavior on these datasets under failure, not a general accuracy estimate. Semantic similarity does not establish entailment. Literal retrieval is bounded to 100 current public sources and may miss inflections, paraphrases or later reviews. Address matching is lexical and can miss multiword or ambiguous locations. The extra lookup may cost an embedding request before intent refinement. Explicit source matches avoid that request. Actual latency, cost and provider availability require an authorized hosted run. Recheck live logs and use fresh Turkish holdouts after approval.

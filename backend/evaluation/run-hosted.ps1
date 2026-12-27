@@ -1,4 +1,4 @@
-# Run from the evaluation worktree with the production RAG_HOSTED_* settings already in the process.
+# Run from the repository root with the production RAG_HOSTED_* settings already in the process.
 $ErrorActionPreference = 'Stop'
 $backend = Split-Path -Parent $PSScriptRoot
 $required = @(

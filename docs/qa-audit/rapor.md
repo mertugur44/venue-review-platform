@@ -1,12 +1,12 @@
 # Tadimetre test paketi denetimi
 
-**27 Aralık 2026 · main b5fbe88 · qa/test-suite-audit**
+**27 Aralık 2026 · main b5fbe88**
 
-Bu belge ilk denetimi kaydeder. [Onay sonrası uygulama ve güncel ölçümler](uygulama.md) ile [güncel vaka dökümü](vakalar-sonrasi.csv) ayrı tutuldu. Aşağıdaki sayılar ve satır numaraları b5fbe88’e aittir.
+Bu belge ilk denetimi kaydeder. [Uygulama ve güncel ölçümler](uygulama.md) ile [güncel vaka dökümü](vakalar-sonrasi.csv) ayrı tutuldu. Aşağıdaki sayılar ve satır numaraları b5fbe88’e aittir.
 
 Tam koşuda **664/664** vaka geçti. Yayın yetkisi, özel verilerin gizliliği, çoklu değerlendirme, geçmiş verilerin taşınması, önbellek ve GA4 rızası için güçlü koruma var. Önemli bir açık yeniden üretildi. İki indeksleme testi, başarılı olduklarında bile veritabanında mekan kayıtları bırakıyor. En büyük hız kazanımı için aday, iş akışı testlerindeki tekrar eden hesap hazırlığı. Öncelik, bu iki alanı ayrı değişikliklerle ele almak.
 
-[664 vaka ve süreleri](vakalar.csv) · [Dosya, dal ve süre dökümü](olcumler.md) · [AI/RAG incelemesi](ai-rag.md) · [Proje raporu, CV ve ATS](envanter.md)
+[664 vaka ve süreleri](vakalar.csv) · [Dosya, dal ve süre dökümü](olcumler.md) · [AI/RAG incelemesi](ai-rag.md)
 
 ## Ölçülen başlangıç durumu
 
@@ -50,7 +50,7 @@ Node V8 raporunda yalnızca server.mjs, src/api.ts ve src/analytics.ts göründ�
 
 İkinci deneyde İndekslenebilir mekan, Güncel isim ve Otomatik indeks adları birer kez kaldı. İlk deneyde her biri üç kez bulundu. Redis DBSIZE sonucu 0. Benzersiz Redis anahtar önekleri ve temizlik bu koşuda işledi. Kalıntı, tekrar kullanılan test veritabanında görünmez veri birikimine ve sonraki sorguların kirlenmesine neden olabilir. Bu deney üretimde veri kaybı göstermez.
 
-**Onay sonrası öneri.** İki test için geçici, migration uygulanmış veritabanı veya işçi başına yalıtılmış şema kullan. Alternatif olarak oluşturulan venue kimliklerini silme öncesinde kaydet ve yalnızca testin kendi kayıtlarını finally içinde temizle. Ayrı bağlantıları, gerçek commit ve watcher PID kontrolünü koru. İki kez art arda çalıştırıldığında ilgili tablo sayıları başlangıç değerlerine dönmeli. Hata yolunda da aynı kontrol yapılmalı. AI worktree’siyle koordinasyon gerekiyor.
+**İzolasyon seçenekleri.** İki test için geçici, migration uygulanmış veritabanı veya işçi başına yalıtılmış şema kullan. Alternatif olarak oluşturulan venue kimliklerini silme öncesinde kaydet ve yalnızca testin kendi kayıtlarını finally içinde temizle. Ayrı bağlantıları, gerçek commit ve watcher PID kontrolünü koru. İki kez art arda çalıştırıldığında ilgili tablo sayıları başlangıç değerlerine dönmeli. Hata yolunda da aynı kontrol yapılmalı.
 
 Normal fixture test başına dış transaction açıyor, Session işlemleri create_savepoint ile sınırlandırılıyor ve test sonunda rollback yapılıyor. Migration testleri şemayı değiştiriyor. Küresel oturum sözlükleri, giriş denemeleri, thumbnail LRU ve uygulama override’ları işçi içinde paylaşılabiliyor. Tek karıştırılmış koşu sıra bağımlılığına karşı sınırlı kanıt sağlar. Paralel koşuya geçmeden önce ayrı veritabanı, Redis öneki ve dosya dizini kullan. test_security.py:27 içindeki doğrudan clear işlemlerini, diğer testlerdeki gibi monkeypatch ile geçici koleksiyonlara taşı. Testler arası oturum ve önbellek temizliğini doğrula. PG sequence değerlerinin artması tek başına veri sızıntısı sayılmaz.
 
@@ -71,7 +71,7 @@ Grafik ve kod incelemesi aynı yolu gösteriyor. test_venue_workflow:27 içindek
 
 ## Test kararları ve temizlik planı
 
-227 Python işlev gövdesini konum bilgisi hariç AST düzeyinde karşılaştırdım. Birebir aynı gövde yok. Her işlevde assert veya pytest.raises/fail bulunuyor. 72 işlevde monkeypatch kullanımı var. Ortam ayarı, saat, ağ dublörü ve gerçek işlevi saran gözlemci farklı amaçlara hizmet ediyor. Aşağıdaki kararlar davranışın hangi değişikliği yakalayabildiğine dayanıyor. Dosya adlarında test_ öneki kısaltıldı.
+227 Python işlev gövdesi konum bilgisi hariç AST düzeyinde karşılaştırıldı. Birebir aynı gövde yok. Her işlevde assert veya pytest.raises/fail bulunuyor. 72 işlevde monkeypatch kullanımı var. Ortam ayarı, saat, ağ dublörü ve gerçek işlevi saran gözlemci farklı amaçlara hizmet ediyor. Aşağıdaki kararlar davranışın hangi değişikliği yakalayabildiğine dayanıyor. Dosya adlarında test_ öneki kısaltıldı.
 
 | Alan | Karar | Gerekçe ve korunacak davranış |
 |---|---|---|
@@ -105,19 +105,17 @@ Grafik ve kod incelemesi aynı yolu gösteriyor. test_venue_workflow:27 içindek
 | P2 | İstemci ve GA4 | Arama, filtre, sayfalama, geri navigasyon, karşılaştırma, galeri ve yönetim formu. Ön yükleme hatasında normal fetch, eski isteğin iptali, başlık temizliği. GA betik yükleme hatası, sekmeler arası rıza, depolama hatası ve kişisel veri sızıntısı. |
 | P2 | Operasyon | admin_password ve attribute_legacy_evaluations CLI çıkışları, geçersiz girdi ve güvenli hata. Üretim benzeri başlangıçta migration başarısızlığı ve sağlık denetimi. |
 
-## Önerilen çalışma düzeni
+## Regresyon doğrulaması
 
-1. **Geliştirme.** Hızlı yerel koşuyu açıkça etiketle. Servisler olmadan 96 geçen vaka, değişiklikle ilgili PG/Redis testleriyle tamamlanmalı. İstemci SEO ve GA4 için ilgili Node dosyaları yeterli. Şema, sağlayıcı adaptörü ve statik dosya değişikliklerinde ilgili entegrasyonu çalıştır.
-2. **PR.** Her değişiklikte tam backend ve frontend işleri paralel çalışsın. Mevcut [workflow](../../.github/workflows/backend-ci.yml) backend, PG, Redis, migration ve imaj derlemesini kapsıyor. Frontend için npm ci ve npm test ekle. CI’da servis kaynaklı beklenmeyen skip ve başarısızlıkları görünür kıl. JUnit ve kapsam çıktısı sakla. AI/RAG sözleşme ve gerçek altyapı testlerini ayrı raporla.
-3. **CI ve gece koşusu.** Bağımlılık sürümlerini kaydet. Tekrarlı karışık sıra, izole şema, eşzamanlılık ve migration testleri çalıştır. Yeni kritik dallar için değişiklik bazında inceleme yap. Kapsam veya test sayısı için keyfi eşik koyma. Hata tekrarında ilk sonucu sakla.
-4. **Sürüm.** Temiz kurulum ve eski veri yükseltmesi, dağıtım adayının statik dosyaları, gerçek API ve önbellek başlıkları, yetki, sitemap ve GA4 rıza davranışı kontrol edilmeli. Üretimde salt okunur sağlık, public API, sitemap ve statik içerik kontrolleri. Yazma ve moderasyon senaryoları izole ortamda. Gerçek model değerlendirmesi ayrıca yetkilendirilmeli.
-5. **Onay sonrası sıralama.** Önce izolasyon, sonra eksik güvenlik ve veri bütünlüğü senaryoları, ardından fixture optimizasyonu ve tekrarların azaltılması. Her adımı ayrı diff ile incele. Test adlarının önce/sonra karşılığını, kaybolan dalları ve kritik davranışı bozduğunda yakalanan hatayı göster. Özellikle erişim engeli, yayın koşulu, eski sürüm kontrolü ve cache doğrulamasında hedefli mutasyonları yalnızca geçici kopyada dene.
+Servisler olmadan geçen 96 vaka PostgreSQL ve Redis entegrasyonlarını kapsamıyor. [CI doğrulama raporu](ci-dogrulama.md) sonraki aşamada eklenen frontend ve HTTP sözleşme kontrollerini açıklıyor. Tekrarlı karışık sıra, izole şema ve eşzamanlılık deneyleri sıra bağımlılığı ve ortak durum risklerini sınar.
+
+Sürüm doğrulaması temiz kurulum, eski veri yükseltmesi, statik dosyalar, API ve önbellek başlıkları, yetki, sitemap ve GA4 rıza davranışını kapsar. Yazma ve moderasyon senaryoları izole ortamda çalışır. Üretim kontrolleri salt okunur sağlık, public API, sitemap ve statik içerik ile sınırlıdır. Gerçek model değerlendirmesi ayrı yetkilendirme gerektirir.
 
 ## Yeniden üretim ve sınırlar
 
-Git kökü ve üst dizinlerde uygulanabilir AGENTS.md bulunmadı. Superpowers worktree ve doğrulama adımları, Graphify yerel AST çıkarımı ve sorguları kullanıldı. Grafik 120 kod dosyası, 1.684 düğüm, 4.742 bağlantı içerdi. pyproject.toml ve sembol üretmeyen dosyalar doğrudan incelendi. Sayılar pytest koleksiyonu ve Node sonuçlarından, süreler pytest aşamalarından alındı. Grafik bağımlılık incelemesinde kullanıldı.
+AST tabanlı bağımlılık grafiği 120 kod dosyası, 1.684 düğüm, 4.742 bağlantı içerdi. pyproject.toml ve sembol üretmeyen dosyalar doğrudan incelendi. Sayılar pytest koleksiyonu ve Node sonuçlarından, süreler pytest aşamalarından alındı. Grafik bağımlılık incelemesinde kullanıldı.
 
-Windows üzerinde mevcut sanal ortamın Python yolu geçersizdi. Yerel mekan-degerlendirme-platformu-backend:latest imajı yalnızca Python bağımlılıkları için kullanıldı. QA checkout’unun backend dizini salt okunur bağlandı ve /audit çalışma dizini ile PYTHONPATH önceliği verildi. Python 3.13.18, pytest 9.2.0, coverage.py 7.18.1, pgvector/pgvector:0.8.7-pg17-bookworm, redis:7.4-alpine. Geçici PostgreSQL ve Redis aynı izole ağ alanında çalıştı. Dış ağ, üretim ayarı, gerçek AI çağrısı ve tarayıcı otomasyonu kullanılmadı. Frontend Node 26.14.0, Vite 8.4.0, package-lock.json.
+Windows üzerinde mevcut sanal ortamın Python yolu geçersizdi. Yerel mekan-degerlendirme-platformu-backend:latest imajı yalnızca Python bağımlılıkları için kullanıldı. İncelenen revizyonun backend dizini salt okunur bağlandı ve /audit çalışma dizini ile PYTHONPATH önceliği verildi. Python 3.13.18, pytest 9.2.0, coverage.py 7.18.1, pgvector/pgvector:0.8.7-pg17-bookworm, redis:7.4-alpine. Geçici PostgreSQL ve Redis aynı izole ağ alanında çalıştı. Dış ağ, üretim ayarı, gerçek AI çağrısı ve tarayıcı otomasyonu kullanılmadı. Frontend Node 26.14.0, Vite 8.4.0, package-lock.json.
 
 Backend dizininde yalnızca boş test veritabanına ait POSTGRES_* değişkenleriyle aşağıdaki sıra kullanılabilir. Tam koşuda RUN_POSTGRES_TESTS=1 ve TEST_REDIS_URL=redis://127.0.0.1:6379/0. Varsayılan koşuda bu iki değişken kaldırılır.
 
@@ -142,5 +140,3 @@ Frontend dizininde npm ci --ignore-scripts, npm test ve ardından aşağıdaki k
 ~~~text
 node --test --experimental-test-coverage --test-coverage-include="src/*.ts" --test-coverage-include="server.mjs" tests/*.test.mjs
 ~~~
-
-Denetim uygulama, test, üretim ayarı ve AI worktree’lerinde değişiklik yapmadan tamamlandı. Bulgular ve plan onay için sunuluyor.
