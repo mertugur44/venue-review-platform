@@ -1,8 +1,30 @@
 import json
 import logging
+import re
 from dataclasses import dataclass, field
-from http.client import HTTPSConnection
+from http.client import HTTPException, HTTPSConnection
 from urllib.parse import urlsplit
+
+
+OUT_OF_CAPACITY = 3040
+
+
+class ProviderError(RuntimeError):
+    """A refused request. Cloudflare uses HTTP 429 for a spent daily allowance and for a busy model."""
+
+    def __init__(self, status: int, code: int | None):
+        super().__init__(f"Provider returned HTTP {status} code {code}")
+        self.status, self.code = status, code
+        self.retryable = status >= 500 or code == OUT_OF_CAPACITY
+
+
+def _error_code(response) -> int | None:
+    """Read only the numeric code. The message may repeat parts of the prompt, so it is never kept."""
+    try:
+        found = re.search(rb'"(?:internal_?)?code"\s*:\s*"?(\d{4,5})\b', response.read(4096), re.I)
+    except (OSError, HTTPException):
+        return None
+    return int(found[1]) if found else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,8 +62,11 @@ class JsonEndpoint:
             )
             with connection.getresponse() as response:
                 if response.status != 200:
-                    logging.getLogger(__name__).info("Hosted provider resource=%s status=%d", resource, response.status)
-                    raise RuntimeError(f"Provider returned HTTP {response.status}")
+                    error = ProviderError(response.status, _error_code(response))
+                    logging.getLogger(__name__).info(
+                        "Hosted provider resource=%s status=%d code=%s", resource, error.status, error.code,
+                    )
+                    raise error
                 payload = response.read(max_bytes + 1)
                 if len(payload) > max_bytes:
                     raise ValueError("Provider response exceeded the byte limit")

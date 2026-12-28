@@ -1,5 +1,7 @@
 # Tadimetre assistant evaluation
 
+> This page and the reports beside it describe earlier versions of the assistant. `local.py`, `independent.py` and `run-hosted.ps1` were removed with the code they tested, so only the `--live` command below still works. The current evaluation is in [v2](v2/README.md).
+
 The benchmark uses seven published evaluations from the [public catalogue](https://tadimetre-backend.onrender.com/api/v1/places?limit=100). The application baseline was main at d5f5752. The production API does not expose a build ID. The live run used the public chat endpoint, and the local comparison used the Git revision above and the local candidate. No production data was written.
 
 ## Expected outcomes

@@ -1,10 +1,10 @@
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from decimal import Decimal
 from hashlib import sha256
 
 from pgvector import Vector
-from sqlalchemy import String, and_, case, cast, func, literal, literal_column, or_, select, union_all
+from sqlalchemy import String, and_, case, cast, func, literal_column, select
 from sqlalchemy.orm import Session
 
 from app.models import Place, Review, ReviewChunk, User, Visit
@@ -32,7 +32,6 @@ class PlaceEvidence:
     venue_id: int | None = field(default=None, kw_only=True)
     reviewer_name: str | None = field(default=None, kw_only=True)
     visit_date: str | None = field(default=None, kw_only=True)
-    supporting_reviews: tuple["PlaceEvidence", ...] = field(default=(), kw_only=True)
 
     @property
     def venue_key(self) -> int:
@@ -78,156 +77,8 @@ def _review_evidence(row, evidence_type=PlaceEvidence):
     return evidence_type(**values, scores={key: value for key, value in scores.items() if value is not None})
 
 
-def sibling_evaluation_ids(db: Session, evidence: PlaceEvidence) -> list[int]:
-    if evidence.venue_id is None:
-        return []
-    return list(db.scalars(select(Place.id).where(
-        *public_fields, Place.venue_id == evidence.venue_id, Place.id != evidence.place_id,
-    )))
-
-
 def _fingerprint_sql(source):
     return func.sha256(func.convert_to(source, literal_column("'UTF8'")))
-
-
-def _live_sources(
-    *, district: str | None, category: str | None, place_ids: Sequence[int] | None,
-    min_rating: Decimal | None = None, score_filters: Mapping[ScoreDimension, float] | None = None,
-    exact_scores: frozenset[ScoreDimension] = frozenset(),
-    excluded_categories: Sequence[str] = (), excluded_districts: Sequence[str] = (),
-    excluded_venue_keys: Sequence[int] = (),
-):
-    filters = (*public_fields, *place_filter_conditions(
-        district=district, category=category, place_ids=place_ids, min_rating=min_rating,
-        score_filters=score_filters, exact_scores=exact_scores, excluded_categories=excluded_categories,
-        excluded_districts=excluded_districts, excluded_venue_keys=excluded_venue_keys,
-    ))
-    current = select(
-        *_place_evidence_columns(), literal("short_review").label("source_field"),
-        Place.short_review.label("content"), literal(None).label("review_id"),
-        _fingerprint_sql(Place.short_review).label("source_fingerprint"),
-        *_review_provenance(Place.reviewer_id, Place.last_visit_date),
-    ).where(*filters)
-    historical = select(
-        *_place_evidence_columns(), literal("body").label("source_field"),
-        Review.body.label("content"), Review.id.label("review_id"),
-        _fingerprint_sql(Review.body).label("source_fingerprint"),
-        *_review_provenance(Review.author_id, cast(Visit.visited_on, String)),
-    ).select_from(Place).join(Visit).join(Review).where(*filters)
-    return union_all(current, historical).subquery()
-
-
-def live_place_sources(
-    db: Session, *, district: str | None, category: str | None,
-    place_ids: Sequence[int] | None, limit: int, max_content_length: int, min_rating: Decimal | None = None,
-    score_filters: Mapping[ScoreDimension, float] | None = None,
-    exact_scores: frozenset[ScoreDimension] = frozenset(),
-    excluded_categories: Sequence[str] = (), excluded_districts: Sequence[str] = (),
-    excluded_venue_keys: Sequence[int] = (),
-    allow_review_prefix: bool = False,
-    distinct_venues: bool = True,
-    content_pattern: str | None = None,
-) -> list[PlaceEvidence]:
-    """Read current excerpts without relying on the vector index."""
-    sources = _live_sources(
-        district=district, category=category, place_ids=place_ids, min_rating=min_rating,
-        score_filters=score_filters, exact_scores=exact_scores, excluded_categories=excluded_categories,
-        excluded_districts=excluded_districts, excluded_venue_keys=excluded_venue_keys,
-    )
-    content = sources.c.content
-    if allow_review_prefix:
-        content = func.left(content, max_content_length).label("content")
-    key = sources.c.venue_key if distinct_venues else sources.c.place_id
-    pattern_filters = [] if content_pattern is None else [content.op("~*")(content_pattern)]
-    candidates = (
-        select(*(content if column.key == "content" else column for column in sources.c))
-        .distinct(key)
-        .where(content.op("~")("[^[:space:]]"), func.char_length(content) <= max_content_length, *pattern_filters)
-        .order_by(key, sources.c.place_id, sources.c.review_id.desc().nulls_last())
-        .subquery()
-    )
-    statement = select(candidates).order_by(candidates.c.place_id).limit(limit)
-    return [_review_evidence(row) for row in db.execute(statement).mappings()]
-
-
-def revalidate_place_sources(
-    db: Session, evidence: Sequence[PlaceEvidence], *, district: str | None, category: str | None,
-    min_rating: Decimal | None = None,
-    score_filters: Mapping[ScoreDimension, float] | None = None,
-    exact_scores: frozenset[ScoreDimension] = frozenset(),
-    excluded_categories: Sequence[str] = (), excluded_districts: Sequence[str] = (),
-    excluded_venue_keys: Sequence[int] = (),
-) -> list[PlaceEvidence]:
-    """Refresh metadata and discard sources that changed while the model was running."""
-    sources = _live_sources(
-        district=district, category=category, place_ids=[item.place_id for item in evidence], min_rating=min_rating,
-        score_filters=score_filters, exact_scores=exact_scores, excluded_categories=excluded_categories,
-        excluded_districts=excluded_districts, excluded_venue_keys=excluded_venue_keys,
-    )
-    statement = select(sources).where(or_(*(
-        and_(
-            sources.c.place_id == item.place_id,
-            sources.c.review_id == item.review_id,
-            sources.c.source_fingerprint == item.source_fingerprint,
-            func.strpos(sources.c.content, item.content) > 0,
-        )
-        for item in evidence
-    )))
-    current = {
-        (row["place_id"], row["review_id"]): _review_evidence(row)
-        for row in db.execute(statement).mappings()
-    }
-    return [
-        replace(live, content=item.content)
-        for item in evidence
-        if (live := current.get((item.place_id, item.review_id))) is not None
-    ]
-
-
-def metadata_place_sources(
-    db: Session, *, district: str | None, category: str | None, place_ids: Sequence[int] | None,
-    min_rating: Decimal | None, limit: int, score_filters: Mapping[ScoreDimension, float] | None = None,
-    exact_scores: frozenset[ScoreDimension] = frozenset(),
-    excluded_categories: Sequence[str] = (), excluded_districts: Sequence[str] = (),
-    excluded_venue_keys: Sequence[int] = (),
-    group_by_category: bool = False,
-    rank_overall: bool = False,
-    include_scores: Sequence[ScoreDimension] = (),
-) -> list[PlaceEvidence]:
-    score_columns = [getattr(Place, dimension) for dimension in (score_filters or {})]
-    selected_scores = tuple(dict.fromkeys([*(score_filters or {}), *include_scores]))
-    order = [Place.overall_rating.desc(), Place.id]
-    if score_columns and not rank_overall:
-        order.insert(0, sum(score_columns).desc())
-    candidates = select(*_place_evidence_columns(), *(getattr(Place, dimension) for dimension in selected_scores)).where(
-        *public_fields, *place_filter_conditions(
-            district=district, category=category, place_ids=place_ids, min_rating=min_rating,
-            score_filters=score_filters, exact_scores=exact_scores, excluded_categories=excluded_categories,
-            excluded_districts=excluded_districts, excluded_venue_keys=excluded_venue_keys,
-        ),
-    )
-    ranked = candidates.add_columns(
-        func.row_number().over(partition_by=physical_venue_key, order_by=order).label("evaluation_rank"),
-        func.row_number().over(order_by=order).label("result_rank"),
-    ).subquery()
-    statement = select(ranked).where(ranked.c.evaluation_rank == 1)
-    if group_by_category:
-        categories = statement.add_columns(func.row_number().over(
-            partition_by=ranked.c.category, order_by=ranked.c.result_rank,
-        ).label("category_rank")).subquery()
-        statement = select(categories).where(categories.c.category_rank == 1).order_by(categories.c.result_rank)
-    else:
-        statement = statement.order_by(ranked.c.result_rank)
-    statement = statement.limit(limit)
-
-    return [
-        PlaceEvidence(
-            review_id=None, source_fingerprint=None, source_field="metadata", content="",
-            scores={dimension: row[dimension] for dimension in selected_scores if row[dimension] is not None},
-            **{name: row[name] for name in ("place_id", "venue_id", "place_name", "district", "category", "rating")},
-        )
-        for row in db.execute(statement).mappings()
-    ]
 
 
 def source_fingerprint(source_text: str) -> bytes:
