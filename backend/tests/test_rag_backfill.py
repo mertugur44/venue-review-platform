@@ -1,4 +1,5 @@
 from datetime import date
+from uuid import uuid4
 
 import pytest
 from sqlalchemy import delete, func, select, update
@@ -6,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.db import get_db
 from app.main import app
-from app.models import EmbeddingJob, Place, Review, ReviewChunk, User, Visit
+from app.models import EmbeddingJob, Place, Review, ReviewChunk, User, Venue, Visit
 from app.rag import index_cli
 from app.rag.indexing import backfill
 from app.rag.repository import MAX_SNIPPET_LENGTH, source_fingerprint
@@ -162,8 +163,22 @@ def test_embedding_failure_leaves_chunks_in_place_and_search_rejects_stale_sourc
     assert backfill(db, provider).indexed_chunks == 1
 
 
+@pytest.fixture
+def committed_address(postgres_engine):
+    # The API commits before returning a place ID. The address survives renames and
+    # identifies only this test's venues even if the response or the place is gone.
+    address = f"Sahil Sokak {uuid4().hex}"
+    try:
+        yield address
+    finally:
+        with postgres_engine.begin() as connection:
+            owned = select(Venue.id).where(Venue.address == address)
+            connection.execute(delete(Place).where(Place.venue_id.in_(owned)))
+            connection.execute(delete(Venue).where(Venue.address == address))
+
+
 def test_watch_indexes_admin_creates_edits_and_publishes_without_reembedding(
-    request_api, admin_headers, postgres_engine, monkeypatch,
+    request_api, admin_headers, postgres_engine, monkeypatch, committed_address,
 ):
     provider = FakeProvider(max_chars=500)
     endpoint = "/api/v1/admin/places"
@@ -176,7 +191,7 @@ def test_watch_indexes_admin_creates_edits_and_publishes_without_reembedding(
     ids = []
     base = {
         "name": "İndekslenebilir mekan", "city": "İstanbul", "district": "Moda",
-        "address": "Sahil Sokak", "category": "Pizza", "overall_rating": 4, "last_visit_date": "2026-11-01",
+        "address": committed_address, "category": "Pizza", "overall_rating": 4, "last_visit_date": "2026-11-01",
     }
 
     def admin(method, path=endpoint, **payload):
@@ -226,7 +241,7 @@ def test_watch_indexes_admin_creates_edits_and_publishes_without_reembedding(
 
         assert chunks() == before
         assert len(provider.embedded) == 4
-        raise KeyboardInterrupt
+        raise KeyboardInterrupt("watch complete")
 
     ticks = next_tick()
 
@@ -235,21 +250,18 @@ def test_watch_indexes_admin_creates_edits_and_publishes_without_reembedding(
         return next(ticks)
 
     monkeypatch.setattr(index_cli, "sleep", advance_poll)
-    try:
-        with postgres_engine.connect() as watcher:
-            assert watcher.scalar(select(func.count()).select_from(Place)) == 0
-            watcher_pid = watcher.scalar(select(func.pg_backend_pid()))
-            watcher.commit()
-            with pytest.raises(KeyboardInterrupt):
-                index_cli.reconcile(watcher, provider, place_id=None, interval=30)
-        assert admin_pids and watcher_pid not in admin_pids
-    finally:
-        if ids:
-            with postgres_engine.begin() as connection:
-                connection.execute(delete(Place).where(Place.id.in_(ids)))
+    with postgres_engine.connect() as watcher:
+        assert watcher.scalar(select(func.count()).select_from(Place)) == 0
+        watcher_pid = watcher.scalar(select(func.pg_backend_pid()))
+        watcher.commit()
+        with pytest.raises(KeyboardInterrupt, match="watch complete"):
+            index_cli.reconcile(watcher, provider, place_id=None, interval=30)
+    assert admin_pids and watcher_pid not in admin_pids
 
 
-def test_production_web_service_reconciles_admin_review_changes(admin_headers, postgres_engine, monkeypatch):
+def test_production_web_service_reconciles_admin_review_changes(
+    admin_headers, postgres_engine, monkeypatch, committed_address,
+):
     from time import monotonic, sleep
 
     from fastapi.testclient import TestClient
@@ -274,29 +286,23 @@ def test_production_web_service_reconciles_admin_review_changes(admin_headers, p
             sleep(0.02)
         pytest.fail(f"Published review did not become indexed: {text}")
 
-    place_id = None
-    try:
-        with TestClient(app, headers=admin_headers) as client:
-            response = client.post(endpoint, json={
-                "name": "Otomatik indeks", "city": "İstanbul", "district": "Moda", "address": "Sahil Sokak",
-                "category": "Pizza", "overall_rating": 4, "last_visit_date": "2026-11-01",
-                "status": "published", "short_review": "İlk değerlendirme.",
-            })
-            assert response.status_code == 201, response.text
-            place_id = response.json()["id"]
-            wait_for_chunk("İlk değerlendirme.")
-            detail = f"{endpoint}/{place_id}"
-            response = client.patch(detail, json={"short_review": "Güncel değerlendirme."})
-            assert response.status_code == 200, response.text
-            wait_for_chunk("Güncel değerlendirme.")
-            assert client.delete(detail).status_code == 204
-            with postgres_engine.connect() as connection:
-                assert not [row for row in chunk_rows(connection) if row.place_id == place_id]
-        assert provider.embedded == ["İlk değerlendirme.", "Güncel değerlendirme."]
-    finally:
-        if place_id is not None:
-            with postgres_engine.begin() as connection:
-                connection.execute(delete(Place).where(Place.id == place_id))
+    with TestClient(app, headers=admin_headers) as client:
+        response = client.post(endpoint, json={
+            "name": "Otomatik indeks", "city": "İstanbul", "district": "Moda", "address": committed_address,
+            "category": "Pizza", "overall_rating": 4, "last_visit_date": "2026-11-01",
+            "status": "published", "short_review": "İlk değerlendirme.",
+        })
+        assert response.status_code == 201, response.text
+        place_id = response.json()["id"]
+        wait_for_chunk("İlk değerlendirme.")
+        detail = f"{endpoint}/{place_id}"
+        response = client.patch(detail, json={"short_review": "Güncel değerlendirme."})
+        assert response.status_code == 200, response.text
+        wait_for_chunk("Güncel değerlendirme.")
+        assert client.delete(detail).status_code == 204
+        with postgres_engine.connect() as connection:
+            assert not [row for row in chunk_rows(connection) if row.place_id == place_id]
+    assert provider.embedded == ["İlk değerlendirme.", "Güncel değerlendirme."]
 
 
 def test_concurrent_source_edit_during_inference_discards_result(postgres_connection, corpus):
