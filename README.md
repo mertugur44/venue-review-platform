@@ -2,7 +2,7 @@
 
 **Tadimetre** is a full-stack venue review and recommendation platform that combines structured venue ratings with an AI-powered recommendation assistant.
 
-The platform allows users to evaluate places based on **taste, price, atmosphere, and location**. The AI assistant uses Semantic Search, Retrieval-Augmented Generation (RAG), and controlled tool execution to recommend and compare venues based on actual review content.
+The platform allows users to evaluate places based on **taste, price, atmosphere, and location**. The AI assistant uses Semantic Search, Retrieval-Augmented Generation (RAG), and structured planning to recommend and compare venues based on actual review content.
 
 ## Key Features
 
@@ -14,7 +14,7 @@ The platform allows users to evaluate places based on **taste, price, atmosphere
 - AI-powered venue recommendations
 - Semantic Search with vector embeddings
 - Retrieval-Augmented Generation (RAG)
-- Tool Calling / Function Calling
+- Structured LLM planning with server-side verification
 - Multi-step Agentic Workflow
 - Multi-user admin and editor system
 - Role-Based Access Control (RBAC)
@@ -129,13 +129,11 @@ The system stores creator, updater, submitter, and approver metadata to maintain
 
 The AI assistant recommends venues based on actual review content stored in Tadimetre.
 
-The assistant combines:
+Each message makes one call to the hosted model. The model receives the published catalogue, the recent conversation and the active filters, and returns a structured plan: the action, the complete set of filters, venue IDs and the numbers of supporting review sentences. The backend then applies the filters, resolves the sentences to published text, checks publication again and writes the reply from the database. The model never writes text that users see.
 
-- Vector embeddings
-- pgvector similarity search
-- Evidence validation
-- Structured tools
-- LLM-based grounded response generation
+If the catalogue's reviews outgrow the prompt budget, pgvector semantic search chooses which reviews are sent. Scores and metadata are always sent.
+
+If the model is unavailable, the endpoint returns HTTP `503` and asks the user to retry. It does not guess.
 
 The main assistant endpoint is:
 
@@ -175,47 +173,12 @@ can retrieve a relevant pizza venue even when the exact wording does not appear 
 
 ### RAG Safeguards
 
-Recommendation results are filtered using confidence rules before being passed to the language model.
-
-The retrieval safeguards include:
-
-- Maximum cosine-distance threshold
-- Minimum separation between the top candidates
-- Evidence validation
-- Private and unpublished review filtering
-- Venue-level result grouping
+- District, category, exclusion and score filters are applied by the backend, whatever venues the model picks
+- A review-based recommendation needs a sentence from a published review, resolved by number and shown verbatim
+- Unpublished venues are never sent to the model, and publication is checked again before replying
+- Evaluations of one physical venue are grouped into one result
 
 If the available evidence is insufficient, the assistant returns an insufficient-evidence response instead of generating an unsupported recommendation.
-
----
-
-## Tool Calling and Agentic Workflow
-
-The assistant can execute structured tools:
-
-| Tool | Purpose |
-| --- | --- |
-| `search_places` | Finds suitable venues |
-| `get_place_details` | Retrieves detailed venue information |
-| `get_review_evidence` | Retrieves grounded review evidence |
-| `compare_places` | Compares distinct venues |
-
-The assistant supports bounded multi-step tool execution.
-
-Example request:
-
-```text
-Find two pizza places and compare them.
-```
-
-The workflow can:
-
-1. Search for suitable venues.
-2. Retrieve supporting review evidence.
-3. Compare the selected venues.
-4. Generate a grounded answer.
-
-Tool execution is bounded to prevent uncontrolled agent loops.
 
 ---
 
@@ -223,7 +186,7 @@ Tool execution is bounded to prevent uncontrolled agent loops.
 
 Tadimetre uses Cloudflare Workers AI for BGE-M3 embeddings and grounded answer plans. The API and indexer must use the same hosted embedding model, revision, dimensions and prompt configuration. PostgreSQL with pgvector stores the evidence index. SQL filters, public visibility and live-review verification apply before generation.
 
-The embedding and chat compatibility base URLs end in the Cloudflare account's `/ai/v1` path. Hosted embedding settings are required for semantic retrieval. Hosted LLM settings enable generation and tool calls. Structured catalogue requests and the rest of the application can run without AI credentials in development.
+The embedding and chat compatibility base URLs end in the Cloudflare account's `/ai/v1` path. The assistant requires the hosted LLM settings and returns HTTP `503` without them. Hosted embedding settings are used for indexing and for large catalogues. The rest of the application runs without AI credentials in development.
 
 ---
 

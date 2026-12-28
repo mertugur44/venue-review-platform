@@ -40,6 +40,8 @@ ScoreFilters = dict[ScoreDimension, ScoreMinimum]
 MAX_SOURCES = 3
 MAX_SEEN_VENUES = 500
 MAX_SEARCH_TEXT = 1000
+MAX_TURNS = 6
+MAX_TURN_TEXT = 240
 MAX_ANSWER_LENGTH = 1200
 
 
@@ -90,17 +92,42 @@ class ActiveSearch(RequestModel):
     venue_ids: list[VenueId] = Field(default_factory=list, max_length=MAX_SOURCES)
 
 
+ScoreField = Literal["rating"] | ScoreDimension
+FilterTexts = Annotated[list[Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]], Field(max_length=32)]
+
+
+class ScoreCondition(RequestModel):
+    field: ScoreField
+    op: Literal[">=", ">", "=", "<=", "<"]
+    value: Annotated[float, Field(ge=0, le=10)]
+
+
+class Filters(RequestModel):
+    """Every condition in force after a turn. The server applies them, never the model."""
+
+    districts: FilterTexts = Field(default_factory=list)
+    exclude_districts: FilterTexts = Field(default_factory=list)
+    categories: FilterTexts = Field(default_factory=list)
+    exclude_categories: FilterTexts = Field(default_factory=list)
+    address: Annotated[str, StringConstraints(strip_whitespace=True, max_length=120)] = ""
+    scores: Annotated[list[ScoreCondition], Field(max_length=10)] = Field(default_factory=list)
+
+
+class ConversationTurn(RequestModel):
+    user: Annotated[str, StringConstraints(min_length=1, max_length=MAX_TURN_TEXT), AfterValidator(_message_without_nul)]
+    action: Annotated[str, StringConstraints(max_length=20)] = ""
+    venue_ids: list[VenueId] = Field(default_factory=list, max_length=MAX_SOURCES)
+
+
 class ConversationState(RequestModel):
+    # Sent by browser tabs opened before turns and filters existed. Never returned.
     search: ActiveSearch | None = None
     recommendation: ActiveSearch | None = None
+    turns: list[ConversationTurn] = Field(default_factory=list, max_length=MAX_TURNS)
+    filters: Filters = Field(default_factory=Filters)
     reference_ids: list[VenueId] = Field(default_factory=list, max_length=MAX_SOURCES)
     seen_venue_keys: list[VenueKey] = Field(default_factory=list, max_length=MAX_SEEN_VENUES)
     seen_limit_reached: bool = False
-
-    @property
-    def last_recommendation(self) -> ActiveSearch | None:
-        candidate = self.recommendation or self.search
-        return candidate if candidate and candidate.venue_ids else None
 
 
 class ChatRequest(RequestModel):

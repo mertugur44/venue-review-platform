@@ -19,7 +19,7 @@ from app.runtime import production_mode
 
 
 # Uvicorn owns its access and error loggers. Attach a handler only to our diagnostics.
-for namespace in ("app.assistant", "app.rag.providers.http"):
+for namespace in ("app.assistant", "app.rag.providers.http", "app.rag.providers.llm"):
     diagnostics = logging.getLogger(namespace)
     if not diagnostics.handlers:
         handler = logging.StreamHandler()
