@@ -1,11 +1,14 @@
 import json
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier, Event
 
 import pytest
 from sqlalchemy.orm import Session
 
-from app.assistant import catalogue as assistant_catalogue
+from app.assistant import catalogue as assistant_catalogue, planner
 from app.assistant.catalogue import split_sentences
 from app.assistant.planner import SCHEMA, parse_plan
+from app.db import get_db
 from app.main import app
 from app.models import Photo, Venue
 from app.rag.providers.http import ProviderError
@@ -25,9 +28,11 @@ class FakeModel:
     def __init__(self):
         self.plans = []
         self.calls = []
+        self.timeouts = []
 
     def complete(self, messages, *, schema, timeout):
         self.calls.append(messages)
+        self.timeouts.append(timeout)
         plan = self.plans.pop(0)
         if callable(plan):
             plan = plan()
@@ -329,12 +334,20 @@ def test_records_changed_while_the_model_runs_are_not_used(data, chat, change):
     "metin", "{", '{"action":"dance"}', '{"action":"recommend","filters":{"sql":"DROP"}}', ProviderError(500, None),
     ProviderError(429, 3040),
 ])
-def test_one_malformed_plan_is_retried(data, chat, model, broken):
+def test_one_malformed_plan_is_retried(data, chat, model, broken, monkeypatch):
     add_place(data)
     data.commit()
-    model.plans.append(broken)
+    now = 0
+    monkeypatch.setattr(planner, "perf_counter", lambda: now)
+
+    def first_attempt():
+        nonlocal now
+        now = 17
+        return broken
+
+    model.plans.append(first_attempt)
     assert chat("kafe", {"action": "recommend"})["status"] == "success"
-    assert len(model.calls) == 2
+    assert model.timeouts == [20, 3]
 
 
 @pytest.mark.parametrize("plans", [
@@ -347,6 +360,55 @@ def test_provider_failure_is_reported_instead_of_guessed(db_api, data, model, pl
     response = db_api("POST", CHAT, json={"message": "kafe öner", "conversation": {}})
     assert response.status_code == 503 and response.json()["error"]["code"] == "assistant_unavailable"
     assert len(model.calls) == len(plans)
+
+
+def test_retry_is_skipped_when_the_shared_deadline_is_too_close(db_api, model, monkeypatch):
+    now = 0
+    monkeypatch.setattr(planner, "perf_counter", lambda: now)
+
+    def slow_failure():
+        nonlocal now
+        now = 18
+        return ProviderError(500, None)
+
+    model.plans = [slow_failure, {"action": "recommend"}]
+    response = db_api("POST", CHAT, json={"message": "kafe öner"})
+    assert response.status_code == 503 and response.json()["error"]["code"] == "assistant_unavailable"
+    assert len(model.calls) == 1
+
+
+def test_model_capacity_rejects_ninth_request_and_recovers_after_failures(request_api, model, postgres_engine, monkeypatch):
+    def independent_session():
+        with Session(postgres_engine) as session:
+            yield session
+
+    monkeypatch.setitem(app.dependency_overrides, get_db, independent_session)
+    entered = Barrier(9, timeout=10)
+    release = Event()
+
+    def blocked_provider():
+        entered.wait()
+        if not release.wait(timeout=10):
+            raise AssertionError("Blocked requests were not released")
+        return TimeoutError()
+
+    def send():
+        return request_api("POST", CHAT, json={"message": "kafe öner"})
+
+    model.plans = [blocked_provider] * 8 + [{"action": "recommend"}]
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        pending = [pool.submit(send) for _ in range(8)]
+        try:
+            entered.wait()
+            busy = send()
+            assert busy.status_code == 503 and busy.json()["error"]["code"] == "assistant_unavailable"
+            assert len(model.calls) == 8
+        finally:
+            release.set()
+        assert all(request.result().status_code == 503 for request in pending)
+
+    assert send().status_code == 200
+    assert len(model.calls) == 9
 
 
 def test_unconfigured_model_is_unavailable(db_api, data, model, monkeypatch):

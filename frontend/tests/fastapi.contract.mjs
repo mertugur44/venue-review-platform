@@ -9,6 +9,8 @@ const {
   getVenueAccess, loginAdmin, logoutAdmin, reviewAdminPlace, saveAdminPlace,
 } = await import('../src/admin-api.ts')
 
+const { describeAssistantError, sendAssistantChat } = await import('../src/assistant-api.ts')
+
 const origin = 'http://127.0.0.1:8765'
 const signal = new AbortController().signal
 const fields = {
@@ -85,4 +87,15 @@ test('FastAPI distinguishes editor access, forbidden approval and publication by
   assert.equal((await getVenuePage(draft.id, signal)).place.id, draft.id)
   await deleteAdminPlace(draft.id)
   await logoutAdmin()
+})
+
+test('the assistant client handles an unconfigured model as temporary unavailability', async t => {
+  connect(t)
+  await assert.rejects(sendAssistantChat('Kafe öner', [], signal), error => {
+    assert.ok(error instanceof ApiError)
+    assert.equal(error.status, 503)
+    assert.equal(error.data.error.code, 'assistant_unavailable')
+    assert.match(describeAssistantError(error).message, /Taksi Durağı.*tekrar dene/)
+    return true
+  })
 })
