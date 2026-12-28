@@ -76,3 +76,29 @@ python tests/run_contract.py
 Hedefli koşuların ardından tüm iş tabloları boştu. Dört tam koşu sonrasında venues sayısı 3, 6, 9 ve 12 oldu. Diğer sekiz tablo boş kaldı. Üç mekan adının her biri dört kez görüldü. [Ayrı RAG izolasyon kaydı](rag-izolasyonu.md) yeni mimari için yeniden üretme ve kabul ölçütlerini içeriyor.
 
 Ölçülen sonuçlar iki fazla isteğin kaldırılması, iki ek bağımsız yapılandırma vakası ve ortama bağlı üç başarısızlığın giderilmesidir. Bağımsız CI işleri hata kaynağını ayrı raporlar. CI toplam süresine etkisi ölçülmedi. Tarayıcı etkileşimleri, gerçek Supabase ve hosted model kalitesi bu doğrulamanın dışında.
+
+## PR 68 sonrası doğrulama
+
+Temel revizyon 68b9911. Önceki tablolar eski asistan mimarisinin sonuçlarını gösterir. Aşağıdaki karşılaştırma aynı revizyonda test değişiklikleri öncesi ve sonrasına aittir. Yerel Docker ortamında Python 3.13.18, pytest 9.2.0, coverage.py 7.18.1, PostgreSQL 17 ve pgvector 0.8.7, Redis 7.4, Node 24.24.0 ve Vite 8.4.0 kullanıldı. Test ağı dış erişime kapalıydı. Gerçek model çağrısı yapılmadı.
+
+| Ölçüm | Önce | Sonra |
+| --- | ---: | ---: |
+| Backend, pytest süresi | 291 · 33,81 sn | 293 · 35,97 sn |
+| Backend, Docker dahil | 36,76 sn | 39,07 sn |
+| Varsayılan pytest | 93 geçti, 198 atlandı · 3,94 sn | 93 geçti, 200 atlandı · 3,91 sn |
+| Backend, kapsam koşusu | 291 · 42,33 sn | 293 · 36,12 sn |
+| Python satır kapsamı | 2493/2654 · %93,93 | 2494/2654 · %93,97 |
+| Python dal kapsamı | 544/650 · %83,69 | 545/650 · %83,85 |
+| Frontend, derleme dahil | 30 · 3,75 sn | 30 · 4,45 sn |
+| FastAPI sözleşmesi, sunucu dahil | 2 · 4,94 sn | 3 · 4,94 sn |
+| Toplam | 323 | 326 |
+
+Süreler tekil ölçümlerdir. Docker başlangıcı, dosya erişimi ve eşzamanlı iş yükü süreleri etkileyebilir. Python kapsamı için backend dizininde `python -m coverage run --branch --source=app -m pytest -q` ve `python -m coverage json` kullanıldı. Frontend `npm run test:coverage` iki ölçümde de yüklenen dosyalarda %72,38 satır, %85,71 dal, %60,78 işlev gösterdi. Ayrı sözleşme paketi ve tarayıcı etkileşimleri bu ölçümün dışında.
+
+Tam koşuların yanında 133 AI/RAG vakası 6,29 sn içinde geçti. `pytest_collection_modifyitems` içinde `random.Random(4242).shuffle(items)` ile 293 vaka 36,23 sn içinde geçti. Tam koşularda atlama yoktu. Starlette TestClient için mevcut httpx kullanım uyarısı sürdü. En uzun aşamalar migration doğrulamaları (1,37 ve 1,26 sn) ve gerçek Redis penceresinin dolmasıydı (1,08 sn).
+
+[Backend testleri](../../backend/tests/test_assistant_contract.py) konuşma bağlamını, hariç tutulan ilçeleri, filtre değişimlerini, puan karşılaştırmalarını, kaynak alıntılarını, eksik bilgiyi ve model çağrısı sırasında değişen yayın durumunu kapsıyor. Hatalı plan, sağlayıcı hatası ve zaman aşımı ayrı yollar. Ortak süre bütçesinde 3 sn kalınca tek tekrar yapılması, 2 sn kalınca 503 dönmesi doğrulandı. Sekiz eşzamanlı model çağrısı sürerken dokuzuncu istek 503 aldı. Zaman aşımlarından sonra yeni istek geçti. [Redis testleri](../../backend/tests/test_assistant_rate_limit.py) istemci ve toplam kota sınırlarını ayrıca kontrol ediyor. [İstemci sözleşmesi](../../frontend/tests/fastapi.contract.mjs) gerçek FastAPI 503 yanıtını ve Türkçe hata metnini doğruluyor.
+
+Yayın yetkisi, oturum, medya ve veri bütünlüğü kontrolleri hem ilgili backend sınırlarında hem istemci sözleşmesinde farklı hataları yakalıyor. Aynı HTTP durumuna ulaşan girdi ve sağlayıcı hataları farklı doğrulama kurallarını sınadığı için korundu. Yeni değişikliklerde mevcut vaka silinmedi.
+
+Yerel CI kontrollerinde `pip check`, Alembic şema denetimi, base revizyonuna dönüş, head yükseltmesi, üretim hedefli backend imajı ve Linux `npm ci` ile `npm test` başarılıydı. Sözleşme sunucusu kapandı. Ayrı sözleşme veritabanı, tam test veritabanı ve Redis boş kaldı. [İndeksleme izolasyonu](rag-izolasyonu.md) kesinti deneylerini içerir. GitHub Actions koşusu, canlı üretim ve model kalitesi bu doğrulamanın kapsamı dışındadır.
