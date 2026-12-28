@@ -1,6 +1,8 @@
 import logging
 import os
 import re
+from functools import lru_cache
+from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
 from typing import Protocol
@@ -159,6 +161,33 @@ class SupabasePhotoStorage:
             logger.warning("Supabase photo download failed status=%s", response.status_code)
             raise HTTPException(status_code=503, detail="Photo storage unavailable")
         return _photo_response(response.content)
+
+
+def _thumbnail(key: str, width: int) -> bytes:
+    content = get_photo_storage().response(key).body
+    with Image.open(BytesIO(content)) as image:
+        if image.width <= width:
+            return content
+        image.thumbnail((width, image.height), Image.Resampling.LANCZOS)
+        output = BytesIO()
+        image.save(output, format="WEBP", quality=82)
+        return output.getvalue()
+
+
+# Each managed upload gets a new immutable key. Keep only small variants in memory.
+_small_thumbnail = lru_cache(maxsize=12)(_thumbnail)
+
+
+def thumbnail_response(key: str | None, width: int, validator: str | None) -> Response:
+    # The caller checks publication on every request, including conditional requests.
+    if not key or not is_managed(key):
+        raise HTTPException(status_code=404, detail="Photo not found")
+    etag = f'"{sha256(key.encode()).hexdigest()}-{width}-v2"'
+    headers = {"ETag": etag, "Cache-Control": "public, no-cache, must-revalidate"}
+    if validator == etag:
+        return Response(status_code=304, headers=headers)
+    content = _small_thumbnail(key, width) if width <= 800 else _thumbnail(key, width)
+    return Response(content, media_type="image/webp", headers=headers)
 
 
 def _photo_response(content: bytes) -> Response:

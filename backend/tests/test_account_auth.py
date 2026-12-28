@@ -1,3 +1,5 @@
+from functools import cache
+
 import pytest
 from alembic import command
 from alembic.config import Config
@@ -16,18 +18,19 @@ PASSWORD = "test-only-account-password"
 PREVIOUS_REVISION = "0008_photo_focal_zoom"
 
 
-@pytest.fixture(autouse=True)
-def auth_state(monkeypatch):
-    for env in ("ADMIN_USERNAME", "ADMIN_PASSWORD_HASH", "ADMIN_API_TOKEN"):
-        monkeypatch.delenv(env, raising=False)
-    monkeypatch.setattr(auth, "sessions", {})
-    monkeypatch.setattr(auth, "login_failures", auth.deque())
+pytestmark = pytest.mark.usefixtures("auth_state")
+
+
+@cache
+def fixture_password_hash():
+    # Share only the immutable seed hash. Every login still verifies the password.
+    return auth.hash_password(PASSWORD)
 
 
 def create_user(connection, email, *, role="editor", active=True):
     with Session(connection, join_transaction_mode="create_savepoint") as db:
         account = User(
-            display_name="Test account", email=email, password_hash=auth.hash_password(PASSWORD),
+            display_name="Test account", email=email, password_hash=fixture_password_hash(),
             role=role, is_active=active,
         )
         db.add(account)
@@ -44,6 +47,32 @@ def login(api, username, password=PASSWORD):
 def cookie(response):
     assert response.status_code == 204, response.text
     return {"Cookie": f"{auth.COOKIE}={response.cookies[auth.COOKIE]}"}
+
+
+def test_session_expires_at_the_deadline(db_api, postgres_connection, monkeypatch):
+    create_user(postgres_connection, "account@example.com")
+    now = 100.0
+    monkeypatch.setattr(auth, "monotonic", lambda: now)
+    headers = cookie(login(db_api, "account@example.com"))
+    now += auth.SESSION_SECONDS - 1
+    assert db_api("GET", f"{ADMIN}/session", headers=headers).status_code == 204
+    now += 1
+    assert db_api("GET", f"{ADMIN}/session", headers=headers).status_code == 401
+    assert db_api("GET", f"{ADMIN}/places", headers=headers).status_code == 401
+    now -= 1
+    assert db_api("GET", f"{ADMIN}/session", headers=headers).status_code == 401
+
+
+def test_relogin_rotates_the_presented_cookie(db_api, postgres_connection):
+    email = "account@example.com"
+    create_user(postgres_connection, email)
+    old = cookie(login(db_api, email))
+    new = cookie(db_api(
+        "POST", f"{ADMIN}/login", headers={**old, **CSRF}, json={"username": email, "password": PASSWORD},
+    ))
+    assert new != old
+    assert db_api("GET", f"{ADMIN}/session", headers=old).status_code == 401
+    assert db_api("GET", f"{ADMIN}/session", headers=new).status_code == 204
 
 
 @pytest.mark.parametrize(("role", "status"), [("admin", 200), ("editor", 403)])
@@ -92,7 +121,7 @@ def test_deactivated_account_loses_access_on_next_request(db_api, postgres_conne
 def test_database_email_takes_precedence_over_existing_environment_identity(db_api, postgres_connection, monkeypatch):
     email = "owner@example.com"
     monkeypatch.setenv("ADMIN_USERNAME", email)
-    monkeypatch.setenv("ADMIN_PASSWORD_HASH", auth.hash_password(PASSWORD))
+    monkeypatch.setenv("ADMIN_PASSWORD_HASH", fixture_password_hash())
     headers = cookie(login(db_api, email))
     assert db_api("GET", f"{ADMIN}/places", headers=headers).status_code == 200
 

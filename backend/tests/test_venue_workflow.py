@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.rag.indexing import backfill
 from app.rag.service import semantic_search
-from test_account_auth import CSRF, auth_state, cookie, create_user, login
+from test_account_auth import CSRF, cookie, create_user, login
 from test_admin_panel import configure_login, login_as_admin, png
 from test_rag_backfill import FakeProvider
 
@@ -24,13 +24,13 @@ PAYLOAD = {
 
 
 @pytest.fixture
-def actors(db_api, postgres_connection):
-    result = {}
-    for role, name in (("editor", "first"), ("editor", "second"), ("admin", "admin")):
+def actor(db_api, postgres_connection, auth_state):
+    def sign_in(name, *, role="editor"):
         email = f"{name}@example.com"
         user_id = create_user(postgres_connection, email, role=role)
-        result[name] = (user_id, {**cookie(login(db_api, email)), **CSRF})
-    return result
+        return user_id, {**cookie(login(db_api, email)), **CSRF}
+
+    return sign_in
 
 
 def create(api, headers, **fields):
@@ -50,10 +50,10 @@ def change(api, place, headers, *, action=None, payload=None):
     return api("PATCH", path(place), headers=headers, json=payload)
 
 
-def test_admin_reads_creator_and_updater_display_names(db_api, actors, postgres_connection):
-    admin_id, admin = actors["admin"]
-    reviewer_id, _ = actors["first"]
-    updater_id, _ = actors["second"]
+def test_admin_reads_creator_and_updater_display_names(db_api, actor, postgres_connection):
+    admin_id, admin = actor("admin", role="admin")
+    reviewer_id = create_user(postgres_connection, "first@example.com")
+    updater_id = create_user(postgres_connection, "second@example.com")
     for user_id, name in ((admin_id, " Mert "), (reviewer_id, "Reviewer"), (updater_id, "Editor")):
         postgres_connection.execute(
             text("UPDATE users SET display_name = :name WHERE id = :id"), {"id": user_id, "name": name},
@@ -80,9 +80,9 @@ def test_admin_reads_creator_and_updater_display_names(db_api, actors, postgres_
     assert not {"created_by_display_name", "updated_by_display_name"} & public.keys()
 
 
-def test_admin_audit_names_are_null_when_blank_or_unavailable(db_api, actors, postgres_connection):
-    editor_id, editor = actors["first"]
-    _, admin = actors["admin"]
+def test_admin_audit_names_are_null_when_blank_or_unavailable(db_api, actor, postgres_connection):
+    editor_id, editor = actor("first")
+    _, admin = actor("admin", role="admin")
     place = create(db_api, editor)
     postgres_connection.execute(text("UPDATE users SET display_name = '   ' WHERE id = :id"), {"id": editor_id})
     postgres_connection.execute(text("UPDATE places SET updated_by = NULL WHERE id = :id"), {"id": place["id"]})
@@ -94,10 +94,10 @@ def test_admin_audit_names_are_null_when_blank_or_unavailable(db_api, actors, po
     assert record["updated_by_display_name"] is None
 
 
-def test_editor_ownership_and_audit_scope(db_api, actors):
-    editor_id, editor = actors["first"]
-    _, other = actors["second"]
-    admin_id, admin = actors["admin"]
+def test_editor_ownership_and_audit_scope(db_api, actor):
+    editor_id, editor = actor("first")
+    _, other = actor("second")
+    admin_id, admin = actor("admin", role="admin")
     place = create(db_api, editor)
     other_place = create(db_api, other)
     assert place["status"] == "draft"
@@ -122,9 +122,9 @@ def test_editor_ownership_and_audit_scope(db_api, actors):
     assert editor_record.get("updated_by_display_name") is None
 
 
-def test_submission_approval_rejection_and_public_boundary(db_api, actors, postgres_connection):
-    editor_id, editor = actors["first"]
-    admin_id, admin = actors["admin"]
+def test_submission_approval_rejection_and_public_boundary(db_api, actor, postgres_connection):
+    editor_id, editor = actor("first")
+    admin_id, admin = actor("admin", role="admin")
     place = create(db_api, editor)
     assert change(db_api, place, editor, payload={"status": "published"}).status_code == 403
     assert change(db_api, place, admin, payload={"status": "published"}).status_code == 409
@@ -135,7 +135,8 @@ def test_submission_approval_rejection_and_public_boundary(db_api, actors, postg
     assert pending["submitted_by"] == pending["updated_by"] == editor_id
     assert pending["submitted_at"] and pending["approved_at"] is None
     assert db_api("GET", path(pending), headers=editor).json() == pending
-    assert db_api("GET", path(pending), headers=actors["second"][1]).status_code == 404
+    _, other = actor("second")
+    assert db_api("GET", path(pending), headers=other).status_code == 404
     assert db_api("GET", MANAGE, headers=admin).json()["items"] == [
         pending | {"created_by_display_name": "Test account", "updated_by_display_name": "Test account"},
     ]
@@ -172,9 +173,9 @@ def test_submission_approval_rejection_and_public_boundary(db_api, actors, postg
     assert db_api("GET", PUBLIC).json()["items"] == [public.json() | {"creator_label": None}]
 
 
-def test_payload_cannot_set_audit_or_status_and_inactive_editor_stays_blocked(db_api, postgres_connection, actors):
-    editor_id, editor = actors["first"]
-    admin_id, _ = actors["admin"]
+def test_payload_cannot_set_audit_or_status_and_inactive_editor_stays_blocked(db_api, postgres_connection, actor):
+    editor_id, editor = actor("first")
+    admin_id = create_user(postgres_connection, "admin@example.com", role="admin")
     assert db_api("POST", MANAGE, headers=editor, json=PAYLOAD | {"status": "published"}).status_code == 403
     for payload in ({"created_by": admin_id}, {"updated_by": admin_id}, {"approved_by": admin_id}, {"status": "pending_review"}):
         assert db_api("POST", MANAGE, headers=editor, json=PAYLOAD | payload).status_code == 422
@@ -186,11 +187,11 @@ def test_payload_cannot_set_audit_or_status_and_inactive_editor_stays_blocked(db
     assert change(db_api, place, editor, action="submit").status_code == 401
 
 
-def test_multipart_and_managed_photos_follow_owner_and_public_scope(db_api, actors, tmp_path, monkeypatch):
+def test_multipart_and_managed_photos_follow_owner_and_public_scope(db_api, actor, tmp_path, monkeypatch):
     monkeypatch.setenv("PHOTO_STORAGE_DIR", str(tmp_path))
-    _, editor = actors["first"]
-    _, other = actors["second"]
-    _, admin = actors["admin"]
+    _, editor = actor("first")
+    _, other = actor("second")
+    _, admin = actor("admin", role="admin")
     response = db_api("POST", f"{MANAGE}/editor", headers=editor, files=[
         ("place", (None, json.dumps(PAYLOAD | {"photos": [{"upload_index": 0}]}))),
         ("files", ("cover.png", png("blue"), "image/png")),
@@ -209,9 +210,9 @@ def test_multipart_and_managed_photos_follow_owner_and_public_scope(db_api, acto
     assert db_api("GET", public_photo).status_code == 200
 
 
-def test_only_published_venues_are_indexed_and_retrieved(db_api, postgres_connection, actors):
-    _, editor = actors["first"]
-    _, admin = actors["admin"]
+def test_only_published_venues_are_indexed_and_retrieved(db_api, postgres_connection, actor):
+    _, editor = actor("first")
+    _, admin = actor("admin", role="admin")
     draft = create(db_api, editor)
     pending = change(db_api, create(db_api, editor), editor, action="submit").json()
     provider = FakeProvider()

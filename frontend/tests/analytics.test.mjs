@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { afterEach, test } from 'node:test'
 import { createAnalytics } from '../src/analytics.ts'
+
+afterEach(() => {
+  delete globalThis.document
+  delete globalThis.window
+})
 
 function setup({ id = 'G-TEST123', consent, path = '/?q=secret', manualMeasurement = true } = {}) {
   const scripts = []
@@ -111,4 +116,37 @@ test('pauses on an admin visit and resumes on a new public visit', () => {
   analytics.sync('/', 'home')
   assert.equal(window['ga-disable-G-TEST123'], false)
   assert.deepEqual(events().map(([, name]) => name), ['page_view', 'page_view'])
+})
+
+test('a failed script load allows a retry without replaying queued interactions', () => {
+  const { analytics, events, scripts } = setup({ consent: 'granted' })
+  analytics.sync('/', 'home')
+  analytics.track('filter_use')
+  scripts[0].onerror()
+  analytics.sync('/', 'home')
+  scripts[0].onload()
+  assert.deepEqual(events(), [])
+  scripts[1].onload()
+  assert.deepEqual(events().map(([, name]) => name), ['page_view'])
+})
+
+test('consent changes in another tab disable tracking and unsubscribe cleanly', () => {
+  const { analytics, events, scripts, storage } = setup({ consent: 'granted' })
+  const target = new EventTarget()
+  window.addEventListener = target.addEventListener.bind(target)
+  window.removeEventListener = target.removeEventListener.bind(target)
+  const changes = []
+  const unsubscribe = analytics.subscribe(() => changes.push(analytics.getConsent()))
+  analytics.sync('/', 'home')
+  scripts[0].onload()
+  storage.delete('tadimetre-analytics-consent')
+  target.dispatchEvent(Object.assign(new Event('storage'), { key: 'unrelated' }))
+  assert.deepEqual(changes, [])
+  target.dispatchEvent(Object.assign(new Event('storage'), { key: null }))
+  analytics.track('filter_use')
+  assert.equal(window['ga-disable-G-TEST123'], true)
+  assert.deepEqual(events().map(([, name]) => name), ['page_view'])
+  unsubscribe()
+  target.dispatchEvent(Object.assign(new Event('storage'), { key: null }))
+  assert.deepEqual(changes, [null])
 })
