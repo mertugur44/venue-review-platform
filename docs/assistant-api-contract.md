@@ -1,6 +1,6 @@
 # Mekan Asistanı API sözleşmesi
 
-Doğrulanmış kaynaklar ve geçerli bir model planı olduğunda backend `success` döner. Üretim kapalıysa veya plan kullanılamıyorsa doğrulanmış kartlar `retrieval_only` olarak döner. Backend süreç başına bir generation işi kabul eder. IP bazlı istek sınırı dağıtımda ters proxy üzerinden uygulanabilir.
+Hosted modelin planı doğrulandığında backend `success` döner. Model kullanılamıyorsa 503 döner, tahmine dayalı yanıt üretilmez.
 
 V1 için **`POST /api/v1/assistant/chat`** yeterli. Bir çağrı bir kullanıcı mesajını işler ve tek JSON yanıtı döndürür. Widget konuşmayı sekme oturumunda tutar. Backend her istekte gönderilen sınırlı bağlamı okur, önceki sonuçlarla ilgili referansları güncel public veriye karşı çözer ve yalnızca doğrulanmış kaynaklardan yanıt oluşturur.
 
@@ -23,14 +23,15 @@ Widget ilk turda `{"message":"Kadıköy’de sakin kahve içilecek bir yer arıy
 
 Bir history kaydı bir kullanıcı mesajı ve önceki asistan yanıtının bağlam özetidir. Alanın kendisi rolü belirler. Asistanın serbest metni, alıntılar, adlar ve mekan puanları tekrar gönderilmez. `role`, `conversation_id`, `session_id`, `locale` ve istemci metadata alanlarına V1’de ihtiyaç yoktur. Ürün dili sabit Türkçedir. Bilinmeyen alanlar 422 ile reddedilir. Eski `history[].filters` ipuçları için boş değer yerine ilgili anahtar atlanır.
 
-## 2. Çok turlu konuşma ve retrieval
+## 2. Çok turlu konuşma ve plan
 
-1. Widget görünen konuşmayı ve son başarılı yanıttaki `conversation` nesnesini bellekte tutar. Hata veya iptal edilen istek bu nesneyi değiştirmez. Yeni sohbet görünür konuşmayı ve arama durumunu temizler.
-2. `conversation.search` etkin aramanın yorum ölçütlerini, ilçe ve kategori filtrelerini, genel puan alt sınırını, alt puan koşullarını, hariç tutulan ilçe ve kategorileri ve varsa bekleyen puan sorusunu taşır. Sonraki aramalar bu ölçütleri korur. Kullanıcının istediği eklemeler, değişiklikler ve kaldırmalar aynı durum üzerinde uygulanır. Mekan bilgisi soruları etkin aramayı değiştirmez. Yeni sohbet arama ölçütlerini temizler. Açık katalog istekleri doğrudan SQL ile çözülür. Diğer ifadeler için kullanılan model yalnızca doğrulanabilir bir niyet planı verir. Backend katalog değerlerini ve yayın kapsamını doğrular.
-3. `conversation.reference_ids` son bağlamsal kartları, `conversation.recommendation` son başarılı önerinin ölçütlerini ve gösterilen değerlendirmelerini taşır. Sonraki arama boş dönerse açıklama bu öneriye dayanır. Alternatif arama, sohbet boyunca gösterilen fiziksel mekanları `conversation.seen_venue_keys` ile sorgu öncesinde hariç tutar. En fazla 500 kimlik tutulur. Daha fazla kimlik biriktiğinde widget üzerinden yeni sohbet açılması istenir. Backend her istekte güncel yayın durumunu ve uygunluk koşullarını denetler. İstemci durumu arama ipucudur, kanıt veya erişim yetkisi sağlamaz.
-4. Önce SQL ile adayların olup olmadığı belirlenir. Backend yayında ve public erişime uygun olma koşulunu daima uygular. Kullanıcı “kahve içilecek” dediğinde, yalnızca kelime benzerliğinden `category=Kafe` varsayılmaz. Açık ve SQL kategorisine eşlenebilen filtreler uygulanır. `applied_filters` gerçekten çalıştırılan ilçe ve kategoriyi bildirir. Public görünürlük her isteğin sabit kuralı olduğu için göstergeye girmez.
-5. Bir semantic istek için backend son kullanıcı mesajı ve gerekli bağlamdan arama niyetini çıkarır. “Bunlardan hangisi çalışmak için daha iyi?” sorgusunda güncel çalışma kanıtı, önceki iki mekanla sınırlı olarak aranır. Takip isteğindeki ID kapsamı SQL’de sıralama ve limit öncesinde uygulanır. Kaynaklar `places.short_review` ve tarihsel `reviews.body`. PostgreSQL + pgvector mevcut kaynak parmak izi, içerik ve model/boyut kontrollerini uygular. Sorgu yalnızca yapılandırılmış filtrelerden oluşuyorsa embedding adımı atlanır. SQL, kategori, ilçe ve açık asgari puan koşullarını değerlendirir. Kartlar doğrulanmış mekan alanlarını gösterir. Güncel yorum varsa alıntı da eklenebilir.
-6. Sonuç bir karşılaştırma istiyorsa, yalnızca desteklenen farklar belirtilir. Örneğin adaylardan biri yayından kalkmışsa iki mekan hakkında karşılaştırmalı hüküm kurulmaz. Hiç uygun SQL adayı kalmadıysa `no_matching_venue`. SQL adayı var ama istenen ölçütü destekleyen değerlendirme yoksa `insufficient_evidence`. Önceki turda bir mekanın gösterilmiş olması yeni ölçüt için kanıt sayılmaz.
+1. Widget son başarılı yanıttaki `conversation` nesnesini değiştirmeden geri gönderir. Hata veya iptal bu nesneyi değiştirmez. Yeni sohbet boş nesneyle başlar. Nesnenin içeriği istemci için kapalıdır.
+2. `conversation.turns` son 6 turun kullanıcı metnini (en fazla 240 karakter), işlem türünü ve gösterilen kartları taşır. `filters` geçerli koşulların tamamıdır. `reference_ids` son gösterilen kartlar, `seen_venue_keys` sohbette gösterilen fiziksel mekanlardır. Eski sekmelerin gönderdiği `search` okunur, geri döndürülmez. `history` gönderen istemciler de desteklenir.
+3. Her mesaj tek model çağrısı yapar. Model yayınlanmış kataloğu, konuşmayı ve filtreleri alır. İşlem türünü, bu mesajdan sonra geçerli filtrelerin tam listesini, mekan kimliklerini ve yorum cümlelerinin numaralarını döndürür. Kullanıcının göreceği metni yazmaz.
+4. Filtreleri, hariç tutmaları, puan koşullarını ve sıralamayı backend uygular. Modelin seçtiği mekan filtreye uymuyorsa gösterilmez. Yoruma dayalı öneri için yayındaki bir cümle zorunludur.
+5. Model yanıtından sonra katalog yeniden okunur. Bu sırada yayından kalkan mekan veya değişen cümle kullanılmaz.
+6. Bozuk plan aynı süre bütçesi içinde bir kez yeniden istenir. Zaman aşımı ve günlük kota reddi yeniden denenmez.
+7. Yorumların toplamı 60.000 karakteri aşarsa hangi yorumların gönderileceğini pgvector araması seçer. Puan ve temel alanlar her zaman gönderilir.
 
 ## 3. Yanıt durumları
 
@@ -38,18 +39,18 @@ Her 200 yanıtta `status`, `answer`, `applied_filters` ve `sources` bulunur. `co
 
 | HTTP | `status` veya `error.code` | Anlam ve frontend davranışı |
 | --- | --- | --- |
-| 200 | `success` | Cloudflare Workers AI cevap planındaki kanıt doğrulandı. Yanıt balonu ve 1–3 kaynak kartı göster. |
+| 200 | `success` | Plan doğrulandı. Yanıt metni ve 1–3 kart. Alıntı varsa yanıt metninde de yer alır. |
 | 200 | `insufficient_evidence` | Uygun kayıtlar var ama güvenilir kanıt yetersiz veya konuşma referansı eksik. Açıklama ya da netleştirme sorusunu göster. Kart dizisi boş. |
-| 200 | `retrieval_only` | Güvenilir kaynaklar bulundu. SQL alanları ya da doğrulanmış yorumlar yanıtı destekledi. Üretim gereksiz olduğunda veya kullanılamadığında bu durum döner. Backend’in özet fallback metnini ve 1–3 kartı göster. |
+| 200 | `retrieval_only` | Önceki sürümlerin durumu. Güncel backend döndürmez, istemciler uyumluluk için destekler. |
 | 200 | `no_matching_venue` | Etkin ilçe, kategori, puan, yayın ve varsa takip adayları koşullarından sonra SQL kümesi boş. Yanıt metni etkin puan ölçütlerini belirtir. Kart dizisi boş. |
 | 422 | `validation_error` | Geçersiz veya bozuk JSON, boş/geçersiz mesaj, alan ya da tip uyuşmazlığı. Mesaj taslağını koru. |
 | 413 | `payload_too_large` | Gövde byte sınırını aşıyor. Metni kısaltma uyarısı göster. |
 | 415 | `unsupported_media_type` | İstek JSON olarak gönderilmedi. |
 | 429 | `rate_limited` | İstek sıklığı aşıldı. `Retry-After` süresini bekle. |
-| 503 | `assistant_unavailable` | Gerekli embedding, DB/retrieval veya işlem kapasitesi geçici olarak yok ve güvenilir bir sonuç seti hazır değil. Varsa `Retry-After` değerini kullan. Kullanıcıya yeniden deneme seçeneği ver. |
+| 503 | `assistant_unavailable` | Hosted model, veritabanı veya işlem kapasitesi geçici olarak yok. Kullanıcıya yeniden deneme seçeneği ver. |
 | 500 | `internal_error` | Beklenmeyen sunucu hatası. Genel hata metnini göster. |
 
-LLM kullanılamadığı halde onaylanmış kartlar varsa `retrieval_only` döner. Başarılı bir kanıt değerlendirmesi yetersiz sonuç verirse `insufficient_evidence` döner. Gerekli değerlendirme çalışamadığında 503 döner. Bu ayrım sayesinde sistem arızası kanıtsızlık gibi görünmez. Rate limit ve geçici kullanılamama için HTTP durumları ve `Retry-After` başlığı kullanılır. [RFC 6585 §4](https://www.rfc-editor.org/rfc/rfc6585#section-4) · [RFC 9110 §15.6.4](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.6.4)
+Yorumlar isteği doğrulamıyorsa `insufficient_evidence`, model çalışamıyorsa 503 döner. Bu ayrım sayesinde sistem arızası kanıtsızlık gibi görünmez. Rate limit ve geçici kullanılamama için HTTP durumları ve `Retry-After` başlığı kullanılır. [RFC 6585 §4](https://www.rfc-editor.org/rfc/rfc6585#section-4) · [RFC 9110 §15.6.4](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.6.4)
 
 `applied_filters` daima bir dizi. En fazla bir `district` ve bir `category`, bu sırayla. Her öğede backend’in katalogdan çözdüğü `value` ve sabit kullanıcı etiketi `label` bulunur. Örneğin `{"type":"district","label":"İlçe","value":"Kadıköy"}`. Filtre yoksa `[]`. Frontend göstergeleri bu alanlardan render eder.
 
@@ -58,7 +59,7 @@ LLM kullanılamadığı halde onaylanmış kartlar varsa `retrieval_only` döner
 ```json
 {
   "status": "success",
-  "answer": "Sana bir yer önerebilirim 👇",
+  "answer": "Yorumlara göre şunu önerebilirim 👇\nKıyı Kahve · “Laptopla iki saat rahatça çalıştım.”",
   "applied_filters": [{"type": "district", "label": "İlçe", "value": "Kadıköy"}],
   "sources": [
     {
@@ -84,29 +85,6 @@ LLM kullanılamadığı halde onaylanmış kartlar varsa `retrieval_only` döner
   "answer": "Kadıköy’de priz erişimi hakkında yeterli değerlendirme bulamadım.",
   "applied_filters": [{"type": "district", "label": "İlçe", "value": "Kadıköy"}],
   "sources": []
-}
-```
-
-### Kartla öneri
-
-```json
-{
-  "status": "retrieval_only",
-  "answer": "Şu yere bir göz atabilirsin 👇",
-  "applied_filters": [{"type": "district", "label": "İlçe", "value": "Kadıköy"}],
-  "sources": [
-    {
-      "venue_id": 27,
-      "name": "Avlu Kahve",
-      "url": "/mekanlar/27",
-      "rating": 4,
-      "category": "Kafe",
-      "district": "Kadıköy",
-      "cover_photo_url": null,
-      "source_type": "historical_review",
-      "snippet": "Köşedeki masa sessizdi, laptopla çalışabildim."
-    }
-  ]
 }
 ```
 
@@ -145,30 +123,9 @@ Non-2xx hata gövdesinde yalnızca `status: error` ve `error: {code, message}` b
 | `cover_photo_url` | Ana görsel için public galerinin ilk kullanılabilir URL’si veya `null`. Mevcut public fotoğraf rotası ve geçerli HTTP(S) medya adresleri kullanılabilir. URL’yi model seçmez. |
 | `source_type`, `snippet` | `short_review` ve `historical_review` kartlarında `snippet`, canlı kaynaktan 1–320 karakterlik birebir alıntıdır. `venue_metadata` kartları yalnız doğrulanmış mekan alanlarını içerir ve `snippet` boş olur. |
 
-V1’de mekan başına bir kart, cevap başına en fazla **3 farklı mekan**. Aynı fiziksel mekana ait yayınlanmış değerlendirmeler, sonuç sınırı ve semantik mesafe farkı uygulanmadan önce tek aday olarak gruplanır. Karttaki puan ve alıntı, seçilen değerlendirmeye aittir. Farklı değerlendirmelerin puanları birleştirilmez. Tek alıntının desteklemediği iddialar yanıta eklenmez. `sources` sırası, öneri sırasıdır. Model sayı dizilerini, teknik cosine skorunu, iç review/chunk kimliğini ve ham top-k listesini public yanıta koymaya gerek yoktur.
+Mekan başına bir kart, cevap başına en fazla **3 farklı mekan**. Aynı fiziksel mekanın değerlendirmeleri tek sonuçta gruplanır, puanları birleştirilmez. `sources` sırası öneri sırasıdır. Alıntı aynı yorumdan bitişik olmayan cümleler içeriyorsa araları `[…]` ile gösterilir.
 
-Sorgu vektörü hazırlanırken “olan bir yer” gibi genel son ifadeler çıkarılır. Model yanıtı için kullanıcı sorusu özgün haliyle kullanılır. İndeksleyici uzun yorumları 320 karakteri aşmayan birebir kesitlere böler. Önceden indekslenmiş daha uzun parçalar yeniden indekslenene kadar elenir. Semantik aramada daha düşük cosine mesafesi daha yakın eşleşmedir. Varsayılan üst sınır `0.48` değeridir ve `RAG_ASSISTANT_MAX_DISTANCE` ile değiştirilebilir. En yakın iki farklı mekanın mesafesi arasında `0.035` fark yoksa sistem `insufficient_evidence` döner. Bu fark, ikinci mekan üst sınırın hemen dışında kalsa da kontrol edilir. Semantik arama en fazla bir kart döndürür. Yalnızca SQL filtresi içeren istekler en fazla üç kart döndürebilir. Model değiştiğinde eşiği etiketli geliştirme verisiyle yeniden belirlemek gerekir.
-
-Backend, kullanıcı sorusunu ve retrieval’ın doğruladığı kimlik ile alıntıları ayrı veri alanlarında etkin modele iletir. Model bir JSON planıyla mekan kimliklerini ve iki sabit anlatım biçiminden birini seçer. Backend izinli kimlikleri ve plan şemasını doğrular. Öneri metnini tek kısa cümleyle oluşturur. Mekan adı ve yorum kartta kalır. Kullanıcı gerekçeyi doğrudan sorduğunda backend önceki arama niyetine göre aynı mekanın doğrulanmış parçalarından kısa bir alıntı seçer. Kategori, ilçe veya açık asgari puan filtresi doğrulandığında yorum diğer nitelikleri desteklemese bile `retrieval_only` bir kart ve açık belirsizlik dönebilir. Bu kartlarda `source_type` değeri `venue_metadata` ve `snippet` boş olur. Boş, geçersiz veya zamanında dönmeyen planlarda backend mevcut fallback metnini ve hâlâ geçerli kartları kullanır. Kaynak bulunmadığında generation çağrısı yapılmaz.
-
-Lezzet, fiyat, ortam ve konum tercihleri SQL'de ilgili alt puana uygulanır. Olumlu istek için alt sınır 3, güçlü olumlu istek için 4'tür. Fiyat puanı yükseldikçe fiyat uygunluğu artar. Genel puan isteği `overall_rating` üzerinden çalışır. Sakinlik, manzara ve benzeri özel nitelikler canlı yorum kanıtı gerektirir. Yalnız puan isteyen sorgularda embedding ve LLM çağrısı yapılmaz. “Lezzeti üç buçuk üstü”, “en az”, “minimum”, “ve üstü”, “üzeri” ve “+” gibi açık ifadeler kullanıcı değerini dahil eden bir alt sınır uygular. “Fiyatı 3” ve “Fiyatı 3 puan olan yerler” ilgili puana tam eşitlik uygular. Noktalı, virgüllü ve Türkçe yazıyla belirtilen puanlar kabul edilir. Aralık ya da adım kuralına uymayan puanlar, geçerli bir puan isteyen HTTP 422 yanıtıyla reddedilir.
-
-Tek nitel puan tercihi birden fazla aday bırakırsa yanıt, mevcut `insufficient_evidence` durumuyla kartsız bir ek tercih sorusu döndürür. Sonraki tercih SQL'e AND olarak eklenir. Kullanıcı mevcut tercihlerin yeterli olduğunu söylerse genel öneri için en fazla üç ayrı kategoriden kart döner. Açık kategori filtresinde aynı kategoriden en fazla üç kart dönebilir. Semantik eşik 0.48, mekanlar arası asgari fark 0.035 ve semantik kart sınırı bir olarak kalır.
-
-Inference sırasında veri değişebileceğinden yanıtı biçimlendirmeden önce seçilen kartların public durumu ve canlı kaynak parmak izi tekrar doğrulanır. Artık geçerli olmayan kart ve ona bağlı iddialar elenir. Kalan kanıt yeterli değilse sonuç durumu güncel SQL ve kanıt kümesine göre yeniden belirlenir.
-
-### Hosted model araçları
-
-Cloudflare Workers AI Chat Completions, doğrulanmış kanıtla başlayan generation aşamasında `tool_choice=auto` kullanır. Model her turda en fazla bir işlev seçer. Backend çağrı kimliğini ve Pydantic argümanlarını doğrular, sonucu aynı kimlikle `tool` mesajı olarak geri verir. Model bir JSON cevap planı döndürdüğünde araç döngüsü biter. En fazla üç araç çağrısından sonra backend yalnızca mevcut JSON cevap planını ister. Aynı çağrı kimliği veya eşdeğer argümanlarla tekrarlanan araç çağrısı fallback'e gider. Bu turlar tek generation zaman bütçesini paylaşır.
-
-| Araç | Sonuç |
-| --- | --- |
-| `search_places` | Mevcut doğrulanmış adayları listeler. İlçe veya kategoriyle bu listeyi daraltabilir. |
-| `get_place_details` | Bir adayın adı, kategorisi, ilçesi, puanı ve kamusal bağlantısı. |
-| `get_review_evidence` | Ortak retrieval’ın aday için doğruladığı alıntı. Başka yayınlanmış değerlendirmeler de destekliyorsa araç sonucu alıntıları değerlendirme bağlantısı, varsa kamusal değerlendirici adı, ziyaret tarihi ve ilgili puanlarıyla ayrı ayrı taşır. |
-| `compare_places` | İki veya üç doğrulanmış aday için aynı kamusal alanlar ve yorum alıntıları. |
-
-Araçlar yalnızca o isteğin retrieval sonucuna erişir. Doğrudan SQL, yeni arama kapsamı, harici ağ, admin verisi veya yazma yetkisi yoktur. Hatalı veya kapsam dışı çağrı generation fallback'ine gider. Son planın mekan kimlikleri ve canlı kaynaklar mevcut grounding kurallarıyla doğrulanır. Açık bul ve karşılaştır isteklerinde mevcut SQL filtreleri doğrulanmış adayları iki veya üç mekanla sınırlar. Kanıt yoksa veya istek mevcut yapılandırılmış yanıt dalında sonuçlanırsa model çalıştırılmaz.
+Koşullar `>=`, `>`, `=`, `<=`, `<` ile her puana uygulanabilir. `score_filters` ve `exact_scores` yalnızca `>=` ve `=` koşullarını bildirir. Diğer koşullar eşleşme bulunamadığında yanıt metninde yazar.
 
 ## 5. Pydantic model taslağı
 
@@ -190,7 +147,7 @@ Taslak alanları ve invariant’ları tanımlar. Request modellerinde sıkı tip
 ## 6. Validation ve işlem sınırları
 
 - **Gövde ve alanlar.** En fazla **16 KiB** JSON gövdesi. Hem bildirilen boyut hem gerçekten okunan byte sayısı parse öncesinde denetlenir. Trim sonrası boş mesaj, fazladan history turn ve geçersiz ID inference’a girmeden reddedilir. Python ve frontend karakter sayımını Unicode code point bazında tutar.
-- **Model kapasitesi.** V1 için önerilen başlangıç ayarı IP başına dakikada **10 istek** ve bu endpoint için aynı anda **1** inference işi. Limit aynı instance veya mevcut ters proxy’de uygulanabilir. Yalnızca güvenilir proxy zinciri IP başlıklarını belirler. Limit aşımında 429, geçici model kapasitesi dolduğunda 503. Prompt, cevap ve işlem süresi sınırlanır. Model çağrısı gerçekten durana kadar model kapasitesi meşgul kabul edilir. İstemcide widget başına bir istek yürür.
+- **Model kapasitesi.** IP başına dakikada 10 istek ve toplam günlük sınır uygulanır. Süreç başına en fazla 8 model çağrısı aynı anda çalışır, fazlası 503 alır. Bir isteğin model süresi `RAG_HOSTED_LLM_TIMEOUT_SECONDS` ile sınırlıdır.
 - **Girdi ve çıktı.** Kullanıcı mesajı, history ve alıntılar düz metin olarak render edilir. HTML, Markdown ve script çalıştırılmaz. Frontend React metin düğümü kullanır ve linkleri yalnızca doğrulanmış URL alanlarından oluşturur. Prompt içindeki metinler veri bölümünde tutulur. Prompt, SQL, yetki ve tool çağrısı kontrolü uygulama katmanından gelir. Filtreler ve kimlikler parametreli SQL ile kullanılır.
 - **Kamusal kapsam.** Taslak veya eksik yayın kaydı, kullanıcı mesajı ve history ile açılamaz. Modelin admin erişimi, dış URL çağrısı veya DB yazma yetkisi yoktur. Embedding ve LLM, gerekli olduğunda Cloudflare Workers AI ile çalışır. Ayrı merkezi rate-limit altyapısı yerine mevcut servis kapasitesinden başlamak yeterlidir.
 
@@ -211,8 +168,7 @@ Taslak alanları ve invariant’ları tanımlar. Request modellerinde sıkı tip
 ### Backend
 
 - Şema ve gövde doğrulaması, kapasite sınırı, konuşma bağlamını çözme, public SQL filtreleri, retrieval ve kanıt seçimi backend’e aittir.
-- `retrieval_only` için sabit Türkçe fallback metnini backend üretir. Metin bütün istemcilerde aynı sonucu açıklarken frontend yalnızca sunumunu belirler. Ağ sorunu gibi backend gövdesi bulunmayan durumda frontend kendi genel mesajını gösterir.
-- Yapılandırılmış loglar toplam istek, embedding, SQL retrieval ve generation sürelerini, bulunan aday parça sayısını ve dönen kart sayısını, sonuç durumunu ya da hata kodunu ve kullanılan embedding/LLM model kimliğini içerir. Atlanan aşamanın süresi boş kalır. Sunucu tarafında istek korelasyon kimliği yeterlidir. Mesajlar, history ve ham model çıktısı loglanmaz.
+- Loglar işlem türünü, deneme sayısını, süreyi, bitiş nedenini ve token sayılarını içerir. Mesajlar, yorumlar ve model çıktısı loglanmaz.
 
 ## 8. Versiyonlama ve uygulama planı
 
@@ -222,9 +178,11 @@ V1 kapsamı JSON request/response ve tek public chat uç noktasıdır. Streaming
 | --- | --- |
 | `backend/app/assistant/schemas.py` | Pydantic modelleri, durum ve hata enum’ları ve kaynak kartı. |
 | `backend/app/assistant/router.py`, `backend/app/main.py` | Public route, endpoint’e özel hata eşlemesi, no-store ve uygulamaya bağlama. |
-| `backend/app/assistant/service.py` | Context çözümü, SQL adayları, mevcut RAG servis/repository kullanımı, kaynak doğrulaması ve fallback kararı. |
-| `backend/app/assistant/generation.py`, `backend/app/rag/providers/llm/` | Doğrulanabilir cevap planı, backend metin biçimlendirmesi ve Cloudflare Workers AI istemcisi. |
-| `backend/tests/test_assistant_contract.py` | HTTP durumları, history sınırı, sahte ID ile taslağa erişim, eski adayın elenmesi, kaynak eşlemesi ve LLM fallback. |
+| `backend/app/assistant/catalogue.py` | Yayınlanmış katalog, numaralı cümleler ve filtreler. |
+| `backend/app/assistant/planner.py` | Model talimatı, plan şeması ve tek yeniden deneme. |
+| `backend/app/assistant/service.py` | Planın doğrulanması, yanıt metni, kartlar ve konuşma durumu. |
+| `backend/app/rag/providers/llm/` | Cloudflare Workers AI istemcisi. |
+| `backend/tests/test_assistant_contract.py` | HTTP durumları, history sınırı, sahte ID ile taslağa erişim, eski adayın elenmesi, kaynak eşlemesi ve model hataları. |
 | `frontend/src/assistant-api.ts` | TypeScript request/response tipleri ve same-origin JSON çağrısı. |
 | `frontend/src/assistant.tsx`, `frontend/src/assistant.css` | Widget, konuşma state’i, durum görünümleri, filtre göstergeleri, kaynak kartları ve responsive davranış. |
 | `frontend/src/main.tsx`, `frontend/vite.config.ts` | Public kabuğa widget, geliştirme ve preview için `/api/v1/assistant` proxy yolu. |
