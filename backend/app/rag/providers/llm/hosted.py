@@ -1,9 +1,13 @@
+import logging
 from dataclasses import dataclass, replace
 from typing import Literal
 
 from app.rag.providers.http import JsonEndpoint
-from app.rag.providers.llm.completions import plan_content, request_completion
-from app.rag.providers.llm.interface import ToolCall
+from app.rag.providers.llm.interface import IncompleteCompletion
+
+
+logger = logging.getLogger(__name__)
+MAX_RESPONSE_BYTES = 64 * 1024
 
 
 @dataclass(frozen=True, slots=True)
@@ -12,39 +16,37 @@ class HostedLLMProvider:
     model_id: str
     response_format: Literal["json_object", "json_schema"] = "json_object"
     reasoning_effort: str = "low"
-    max_completion_tokens: int = 256
+    max_completion_tokens: int = 1024
 
-    def _format(self, schema: dict) -> dict:
+    def complete(self, messages: list[dict], *, schema: dict, timeout: float) -> str:
         response_format: dict = {"type": self.response_format}
         if self.response_format == "json_schema":
-            response_format["json_schema"] = {"name": "answer_plan", "strict": True, "schema": schema}
-        return response_format
-
-    def _token_options(self) -> dict:
-        return {
-            "reasoning_effort": self.reasoning_effort,
-            "max_completion_tokens": self.max_completion_tokens,
-        }
-
-    def tool_turn(
-        self, messages: list[dict], *, tools: list[dict] | None, schema: dict, timeout: float,
-    ) -> ToolCall | str:
-        options = self._token_options()
-        if tools is None:
-            options["response_format"] = self._format(schema)
-        else:
-            options.update(tools=tools, tool_choice="auto", parallel_tool_calls=False)
+            response_format["json_schema"] = {"name": "assistant_plan", "strict": True, "schema": schema}
+        # Qwen, Gemma and GLM on Workers AI switch thinking on and off with a template option.
+        # Gemma has no effort levels, so it needs "on" where Qwen takes "low".
+        reasoning = ({"chat_template_kwargs": {"enable_thinking": self.reasoning_effort == "on"}}
+                     if self.reasoning_effort in ("on", "none") else {"reasoning_effort": self.reasoning_effort})
         endpoint = replace(self.endpoint, timeout=min(timeout, self.endpoint.timeout))
-        choice = request_completion(endpoint, self.model_id, messages, options)
-        if not isinstance(choice, dict) or not isinstance(message := choice.get("message"), dict):
-            raise ValueError("Invalid assistant message")
-        if message.get("role", "assistant") != "assistant":
-            raise ValueError("Unexpected assistant message role")
-        calls = message.get("tool_calls")
-        if tools is not None and choice.get("finish_reason") == "tool_calls":
-            if not isinstance(calls, list) or len(calls) != 1:
-                raise ValueError("Expected one assistant tool call")
-            return ToolCall.model_validate(calls[0])
-        if calls is not None and calls != []:
-            raise ValueError("Unexpected tool calls in assistant answer")
-        return plan_content(choice)
+        result = endpoint.post("/chat/completions", {
+            "model": self.model_id, "messages": messages, "temperature": 0, "stream": False,
+            **reasoning, "max_completion_tokens": self.max_completion_tokens,
+            "response_format": response_format,
+        }, max_bytes=MAX_RESPONSE_BYTES)
+        try:
+            choice, = result["choices"]
+            finish, content = choice["finish_reason"], choice["message"]["content"]
+        except (KeyError, TypeError, ValueError) as exc:
+            raise IncompleteCompletion("Unexpected completion shape") from exc
+        usage = result.get("usage")
+        usage = usage if isinstance(usage, dict) else {}
+        details = usage.get("prompt_tokens_details")
+        cached = details.get("cached_tokens") if isinstance(details, dict) else None
+        details = usage.get("completion_tokens_details")
+        thought = details.get("reasoning_tokens") if isinstance(details, dict) else None
+        # Counts only. Prompts, answers and review text never reach the logs.
+        logger.info("Hosted completion finish=%.20s prompt_tokens=%s completion_tokens=%s cached_tokens=%s "
+                    "reasoning_tokens=%s",
+                    finish, usage.get("prompt_tokens"), usage.get("completion_tokens"), cached, thought)
+        if finish != "stop" or not isinstance(content, str):
+            raise IncompleteCompletion("Provider did not return a complete plan")
+        return content
