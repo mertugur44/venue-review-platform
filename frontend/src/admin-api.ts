@@ -46,7 +46,7 @@ export interface EvaluationFields extends Partial<Record<ScoreDimension, number>
 type PlaceFields = EvaluationFields & Omit<VenueIdentity, 'category'> & { category?: string }
 
 
-type PhotoSelection = ({ photo_id: number } | { upload_index: number }) & { focal_point?: FocalPoint | null }
+type PhotoSelection = ({ photo_id: number } | { upload_index: number }) & { focal_point?: FocalPoint | null; caption?: string | null }
 const adminUrl = '/api/v1/admin'
 export const sessionExpiredEvent = 'admin-session-expired'
 export const adminPageSize = 20

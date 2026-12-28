@@ -1,9 +1,12 @@
 import json
 from datetime import datetime
+from functools import cache
 from io import BytesIO
 
 import pytest
 from PIL import Image
+from sqlalchemy import event
+from sqlalchemy.exc import OperationalError
 
 from app import auth, places
 
@@ -26,14 +29,15 @@ PLACE = {
 
 
 @pytest.fixture
-def configure_login(monkeypatch):
-    salt = b"pytest-only-salt"
-    digest = auth.password_digest(TEST_LOGIN["password"], salt)
+def configure_login(monkeypatch, auth_state):
     monkeypatch.setenv("ADMIN_USERNAME", TEST_LOGIN["username"])
-    monkeypatch.setenv("ADMIN_PASSWORD_HASH", f"{salt.hex()}:{digest.hex()}")
+    monkeypatch.setenv("ADMIN_PASSWORD_HASH", owner_hash())
     monkeypatch.delenv("ADMIN_COOKIE_SECURE", raising=False)
-    monkeypatch.setattr(auth, "sessions", {})
-    monkeypatch.setattr(auth, "login_failures", auth.deque())
+
+
+@cache
+def owner_hash():
+    return auth.hash_password(TEST_LOGIN["password"])
 
 
 def login_as_admin(request_api):
@@ -81,6 +85,8 @@ def test_login_session_csrf_and_logout(request_api, configure_login):
 
 
 def test_login_throttle(request_api, configure_login, monkeypatch):
+    now = 100.0
+    monkeypatch.setattr(auth, "monotonic", lambda: now)
     monkeypatch.setattr(auth, "MAX_LOGIN_FAILURES", 2)
     for _ in range(2):
         result = request_api(
@@ -91,6 +97,8 @@ def test_login_throttle(request_api, configure_login, monkeypatch):
     blocked = request_api("POST", f"{ADMIN}/login", headers=REQUEST_HEADER, json=TEST_LOGIN)
     assert blocked.status_code == 429
     assert int(blocked.headers["retry-after"]) > 0
+    now += auth.LOGIN_WINDOW
+    login_as_admin(request_api)
 
 
 def test_editor_workflow(db_api, configure_login, tmp_path, monkeypatch):
@@ -248,3 +256,27 @@ def test_delete_checks_storage_before_removing_place(db_api, admin_headers, tmp_
 
     assert db_api("GET", path, headers=admin_headers).json() == place
     assert db_api("GET", place["photos"][0]["url"], headers=admin_headers).status_code == 200
+
+
+def test_failed_photo_insert_rolls_back_upload_and_place(
+    db_api, postgres_connection, admin_headers, tmp_path, monkeypatch,
+):
+    monkeypatch.setenv("PHOTO_STORAGE_DIR", str(tmp_path))
+
+    def fail_insert(connection, cursor, statement, parameters, context, executemany):
+        if statement.startswith("INSERT INTO photos"):
+            assert len(list(tmp_path.iterdir())) == 1
+            raise OperationalError(statement, parameters, RuntimeError("simulated write failure"))
+
+    event.listen(postgres_connection, "before_cursor_execute", fail_insert)
+    try:
+        with pytest.raises(OperationalError, match="simulated write failure"):
+            db_api(
+                "POST", f"{MANAGE}/editor", headers=admin_headers,
+                data={"place": json.dumps({**PLACE, "photos": [{"upload_index": 0}]})},
+                files=[("files", ("cover.png", png("red"), "image/png"))],
+            )
+    finally:
+        event.remove(postgres_connection, "before_cursor_execute", fail_insert)
+    assert not list(tmp_path.iterdir())
+    assert db_api("GET", MANAGE, headers=admin_headers).json()["items"] == []

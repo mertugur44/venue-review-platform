@@ -5,8 +5,8 @@ function subscribe(onChange: () => void) {
   return () => window.removeEventListener('popstate', onChange)
 }
 
-export function useLocation() {
-  return useSyncExternalStore(subscribe, () => window.location.pathname + window.location.search)
+export function useLocation(initial = '/') {
+  return useSyncExternalStore(subscribe, () => window.location.pathname + window.location.search, () => initial)
 }
 
 export function navigate(href: string, replace = false) {

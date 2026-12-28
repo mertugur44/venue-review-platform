@@ -3,8 +3,10 @@ from datetime import datetime
 import pytest
 from sqlalchemy import text
 
-from app import auth
-from test_account_auth import ADMIN, CSRF, PASSWORD, auth_state, cookie, create_user, login
+from test_account_auth import ADMIN, CSRF, PASSWORD, cookie, create_user, fixture_password_hash, login
+
+
+pytestmark = pytest.mark.usefixtures("auth_state")
 
 
 EDITORS = f"{ADMIN}/editors"
@@ -118,7 +120,7 @@ def test_management_cannot_modify_admins_or_promote_editors(db_api, postgres_con
 def test_legacy_owner_and_bearer_can_manage_editors(db_api, monkeypatch, admin_headers):
     email = "owner@example.com"
     monkeypatch.setenv("ADMIN_USERNAME", email)
-    monkeypatch.setenv("ADMIN_PASSWORD_HASH", auth.hash_password(PASSWORD))
+    monkeypatch.setenv("ADMIN_PASSWORD_HASH", fixture_password_hash())
     headers = cookie(login(db_api, email))
     assert db_api("GET", EDITORS, headers=headers).status_code == 200
     assert db_api("GET", EDITORS).status_code == 401

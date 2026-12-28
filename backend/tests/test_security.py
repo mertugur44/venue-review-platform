@@ -1,5 +1,7 @@
 from collections import deque
 
+import pytest
+
 from app.assistant import rate_limit
 
 
@@ -24,15 +26,19 @@ def test_production_hardening_hides_docs_and_sets_headers(request_api, monkeypat
     assert response.headers["content-security-policy"] == "default-src 'none'; base-uri 'none'; frame-ancestors 'none'"
 
 
-def test_production_assistant_rate_limit_returns_429(request_api, monkeypatch):
+@pytest.fixture
+def memory_rate_limit(monkeypatch):
+    monkeypatch.delenv("REDIS_URL", raising=False)
     monkeypatch.setenv("APP_ENV", "production")
+    monkeypatch.setattr(rate_limit, "client_requests", {})
+    monkeypatch.setattr(rate_limit, "global_requests", deque())
+
+
+def test_production_assistant_rate_limit_returns_429(request_api, monkeypatch, memory_rate_limit):
     monkeypatch.setenv("RAG_ASSISTANT_RATE_LIMIT_REQUESTS", "1")
     monkeypatch.setenv("RAG_ASSISTANT_RATE_LIMIT_WINDOW_SECONDS", "60")
     monkeypatch.setenv("RAG_ASSISTANT_GLOBAL_RATE_LIMIT_REQUESTS", "100")
     monkeypatch.setenv("RAG_ASSISTANT_GLOBAL_RATE_LIMIT_WINDOW_SECONDS", "86400")
-    with rate_limit.rate_lock:
-        rate_limit.client_requests.clear()
-        rate_limit.global_requests.clear()
 
     headers = {"Content-Type": "application/json", "X-Forwarded-For": "198.51.100.10"}
     first = request_api("POST", CHAT, headers=headers, content=b"{}")
@@ -45,11 +51,8 @@ def test_production_assistant_rate_limit_returns_429(request_api, monkeypatch):
     assert blocked.headers["cache-control"] == "no-store"
 
 
-def test_global_rate_limit_does_not_track_rejected_new_clients(request_api, monkeypatch):
-    monkeypatch.setenv("APP_ENV", "production")
+def test_global_rate_limit_does_not_track_rejected_new_clients(request_api, monkeypatch, memory_rate_limit):
     monkeypatch.setenv("RAG_ASSISTANT_GLOBAL_RATE_LIMIT_REQUESTS", "1")
-    monkeypatch.setattr(rate_limit, "client_requests", {})
-    monkeypatch.setattr(rate_limit, "global_requests", deque())
 
     accepted = request_api("POST", CHAT, json={}, peer="198.51.100.10")
     assert accepted.status_code == 422
@@ -58,12 +61,9 @@ def test_global_rate_limit_does_not_track_rejected_new_clients(request_api, monk
     assert set(rate_limit.client_requests) == {"198.51.100.10"}
 
 
-def test_oversized_rate_limit_setting_uses_default(request_api, monkeypatch):
-    monkeypatch.setenv("APP_ENV", "production")
+def test_oversized_rate_limit_setting_uses_default(request_api, monkeypatch, memory_rate_limit):
     monkeypatch.setenv("RAG_ASSISTANT_RATE_LIMIT_REQUESTS", "9" * 5000)
     monkeypatch.setenv("RAG_ASSISTANT_GLOBAL_RATE_LIMIT_REQUESTS", "100")
-    monkeypatch.setattr(rate_limit, "client_requests", {})
-    monkeypatch.setattr(rate_limit, "global_requests", deque())
 
     for _ in range(10):
         assert request_api("POST", CHAT, json={}).status_code == 422

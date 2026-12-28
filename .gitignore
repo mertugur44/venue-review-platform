@@ -1,4 +1,5 @@
 # Yerel ortam ve sırlar
+/.worktrees/
 .env
 .env.*
 !.env.example
@@ -18,6 +19,7 @@ htmlcov/
 # Frontend
 node_modules/
 dist/
+frontend/dist-ssr/
 *.tsbuildinfo
 
 # IDE ve işletim sistemi

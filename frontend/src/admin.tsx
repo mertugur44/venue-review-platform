@@ -1,3 +1,4 @@
+import { adminSeo, applySeo } from './seo'
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import {
   adminError, adminPageSize, deleteAdminPlace, getAdminPlace,
@@ -385,7 +386,7 @@ function ProtectedPage({ pathname, search }: { pathname: string; search: string 
 export default function AdminApp({ pathname, search }: { pathname: string; search: string }) {
   useEffect(() => {
     const title = pathname === loginPath ? 'Admin girişi' : pathname === editorsPath ? 'Editör Yönetimi' : 'Mekan Yönetimi'
-    document.title = title + ' · Tadimetre'
+    applySeo(document, { ...adminSeo, title: title + ' · Tadimetre' })
   }, [pathname])
   return (
     <div className="admin-shell">

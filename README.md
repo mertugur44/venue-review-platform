@@ -242,7 +242,7 @@ The backend exposes public venue APIs, admin and editor APIs, moderation workflo
 
 | Area | Technologies |
 | --- | --- |
-| Frontend | React, TypeScript, Vite |
+| Frontend | React 19, TypeScript, Vite, Node.js HTTP server |
 | Backend | Python, FastAPI |
 | Database | PostgreSQL |
 | Vector Search | pgvector |
@@ -251,7 +251,7 @@ The backend exposes public venue APIs, admin and editor APIs, moderation workflo
 | Production AI | Cloudflare Workers AI |
 | Rate Limiting | Redis / Valkey |
 | Containerization | Docker, Docker Compose |
-| Testing | Pytest, browser-based validation |
+| Testing | Pytest, Node.js HTTP integration tests, browser-based validation |
 | CI | GitHub Actions |
 | Deployment | Render |
 | Production Database | Supabase PostgreSQL |
@@ -259,9 +259,23 @@ The backend exposes public venue APIs, admin and editor APIs, moderation workflo
 
 ---
 
+## Public rendering and search discovery
+
+Production uses the free Render Static Site. Vite and React 19 prerender the homepage, privacy page and 404 page. React hydrates the initial markup and handles subsequent navigation. The live catalogue and venue evaluations load through FastAPI. The optional Node.js server renders live venue data per request and was evaluated locally. Admin pages use client rendering. GA4 uses consent-based manual page views and fixed analytics labels.
+
+The sitemap queries every published evaluation. Venue URLs retain their existing numeric IDs, and canonical links omit filter context. Search results carry indexing directives. Public photos offer responsive WebP variants and editors can add descriptions in the gallery.
+
+The static homepage includes the heading, search form and canonical in the initial HTML. The client starts the first public API request before the main JavaScript bundle and uses one combined response for venue details and reviewer data. Venue links and detail metadata load through React. Responsive WebP, WOFF2 and code splitting reduced initial asset sizes. In the local static replay, the 480-pixel versions of seven covers totalled 431,948 bytes, down 71% from the originals.
+
+For release `a218469`, median mobile Lighthouse performance rose from 88 to 97 on the homepage and from 77 to 99 on venue 2. Mobile LCP fell by 39.6% and 52.6% respectively. The [performance report](docs/performance-verification.md) includes the baselines, 12 post-release lab runs and regressions. Real-user Core Web Vitals data remains insufficient.
+
+Search Console accepted the sitemap and discovered eight URLs. The homepage and venue 2 were already indexed. Indexing for the other six venues remains unverified. Invalid venue URLs can return HTTP 200 under the static wildcard, leaving a soft-404 risk. The [static release record](docs/static-release-verification.md) covers the active rewrites and manual checks. The [SEO engineering report](docs/seo-implementation.md) covers the optional Node.js SSR evaluation.
+
 ## Testing and Quality Assurance
 
 Tadimetre includes automated backend, integration, migration, RAG, assistant, authentication, moderation, and regression tests.
+
+Run `npm ci` and `npm test` from `frontend/` with Node.js 24 or newer. The test command builds both bundles and runs the HTTP and GA4 suites. Use `npm start` to serve the production build locally with FastAPI running on port 8000. The Vite development server remains available through `npm run dev`.
 
 Testing covers:
 
@@ -314,6 +328,8 @@ Supabase Storage
 Cloudflare Workers AI
 Render Key Value / Valkey
 ```
+
+The free Render Static Site builds from `frontend/` with `npm ci && npm run build` and publishes only `dist`. The seven scoped rewrites include the dynamic sitemap and API routes. The catch-all was removed and frontend Auto-Deploy is set to **On Commit**. See the [release and rollback procedure](docs/static-release-verification.md#release-and-rollback) for the active rules and backend-first deployment sequence.
 
 Production startup applies Alembic migrations before starting Uvicorn.
 
@@ -409,7 +425,7 @@ docker compose --env-file .env.example -p venue-mvp-check down
 
 Additional technical documentation is available in the repository:
 
-- [Architecture and Git Workflow](docs/architecture.md)
+- [Architecture](docs/architecture.md)
 - [Assistant quality audit](docs/assistant-quality-audit.md)
 - [Retrieval evaluation](docs/rag-retrieval-evaluation.md)
 - [Data Model](docs/data-model.md)

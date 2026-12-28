@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://tadimetre.com/sitemap.xml

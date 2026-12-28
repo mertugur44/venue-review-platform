@@ -14,7 +14,7 @@ from test_account_auth import create_user
 from test_admin_panel import png
 from test_rag_backfill import FakeProvider
 
-from test_venue_workflow import MANAGE, PUBLIC, actors, change, create
+from test_venue_workflow import MANAGE, PUBLIC, actor, change, create
 
 
 IDENTITY = {
@@ -30,9 +30,9 @@ def candidates(api, headers, **fields):
     return response.json()
 
 
-def test_candidate_normalization_and_branch_boundaries(db_api, actors):
-    _, admin = actors["admin"]
-    _, editor = actors["first"]
+def test_candidate_normalization_and_branch_boundaries(db_api, actor):
+    _, admin = actor("admin", role="admin")
+    _, editor = actor("first")
     assert candidates(db_api, editor) == []
     create(db_api, admin, **IDENTITY)
     matches = candidates(db_api, editor, name=" ZULA   burger! ", city="ISTANBUL",
@@ -43,10 +43,10 @@ def test_candidate_normalization_and_branch_boundaries(db_api, actors):
     assert db_api("POST", f"{MANAGE}/venue-candidates", json=IDENTITY).status_code == 401
 
 
-def test_publish_two_independent_reviews(db_api, actors, postgres_connection):
-    _, admin = actors["admin"]
-    _, editor = actors["first"]
-    _, other = actors["second"]
+def test_publish_two_independent_reviews(db_api, actor, postgres_connection):
+    _, admin = actor("admin", role="admin")
+    _, editor = actor("first")
+    _, other = actor("second")
     original = create(db_api, admin, **IDENTITY, photos=[{"url": "https://example.com/a.png"}])
     [venue] = candidates(db_api, editor)
     attach = f"{MANAGE}/venues/{venue['venue_id']}/reviews"
@@ -101,15 +101,16 @@ def test_publish_two_independent_reviews(db_api, actors, postgres_connection):
     assert [first["photos"][0]["url"], second["photos"][0]["url"]] == [
         "https://example.com/a.png", "https://example.com/b.png",
     ]
-    assert db_api("GET", PUBLIC).json()["items"][0]["id"] == original["id"]
-    assert len(db_api("GET", PUBLIC).json()["items"]) == 1
+    items = db_api("GET", PUBLIC).json()["items"]
+    assert len(items) == 1
+    assert items[0]["id"] == original["id"]
     assert db_api("GET", PUBLIC, params={"limit": 1, "offset": 1}).json()["items"] == []
     assert db_api("GET", f"{PUBLIC}/{draft['id']}").json()["short_review"] == REVIEW["short_review"]
 
 
-def test_editor_cannot_discover_or_reuse_another_private_venue(db_api, actors):
-    _, first = actors["first"]
-    _, second = actors["second"]
+def test_editor_cannot_discover_or_reuse_another_private_venue(db_api, actor):
+    _, first = actor("first")
+    _, second = actor("second")
     create(db_api, first, **IDENTITY)
     [venue] = candidates(db_api, first)
     assert candidates(db_api, second) == []
@@ -179,9 +180,9 @@ def test_migration_preserves_identity_scores_audit_photos_and_chunks(db_api, pos
             command.downgrade(config, previous)
 
 
-def test_downgrade_refuses_to_drop_shared_venue(db_api, actors, postgres_connection):
-    _, admin = actors["admin"]
-    _, editor = actors["first"]
+def test_downgrade_refuses_to_drop_shared_venue(db_api, actor, postgres_connection):
+    _, admin = actor("admin", role="admin")
+    _, editor = actor("first")
     create(db_api, admin, **IDENTITY)
     [venue] = candidates(db_api, editor)
     attach = f"{MANAGE}/venues/{venue['venue_id']}/reviews"
@@ -192,10 +193,10 @@ def test_downgrade_refuses_to_drop_shared_venue(db_api, actors, postgres_connect
             command.downgrade(config, "0011_place_review_workflow")
 
 
-def test_managed_upload_belongs_to_the_attached_review(db_api, actors, tmp_path, monkeypatch):
+def test_managed_upload_belongs_to_the_attached_review(db_api, actor, tmp_path, monkeypatch):
     monkeypatch.setenv("PHOTO_STORAGE_DIR", str(tmp_path))
-    _, admin = actors["admin"]
-    _, editor = actors["first"]
+    _, admin = actor("admin", role="admin")
+    _, editor = actor("first")
     original = create(db_api, admin, **IDENTITY)
     [venue] = candidates(db_api, editor)
     attach = f"{MANAGE}/venues/{venue['venue_id']}/reviews/editor"

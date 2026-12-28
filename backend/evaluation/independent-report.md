@@ -1,6 +1,6 @@
 # Tadimetre hosted assistant reliability
 
-Base 52792d4 (PR #62), branch fix/assistant-hosted-reliability. The public API was tested before changing the assistant. The candidate was tested in a disposable PostgreSQL/pgvector database. No production records were edited. The public endpoint does not expose a build identifier.
+Baseline revision `52792d4` (PR #62). The public API was tested before changing the assistant. The candidate was tested in a disposable PostgreSQL/pgvector database. No production records were edited. The public endpoint does not expose a build identifier.
 
 ## Comparable results
 

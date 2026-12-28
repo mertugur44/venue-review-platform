@@ -2,7 +2,7 @@
 
 > This page and the reports beside it describe earlier versions of the assistant. `local.py`, `independent.py` and `run-hosted.ps1` were removed with the code they tested, so only the `--live` command below still works. The current evaluation is in [v2](v2/README.md).
 
-The benchmark uses seven published evaluations from the [public catalogue](https://tadimetre-backend.onrender.com/api/v1/places?limit=100). The application baseline was main at d5f5752. The production API does not expose a build ID. The live run used the public chat endpoint, and the local comparison used the Git revision above and the uncommitted branch. No production data was written.
+The benchmark uses seven published evaluations from the [public catalogue](https://tadimetre-backend.onrender.com/api/v1/places?limit=100). The application baseline was main at d5f5752. The production API does not expose a build ID. The live run used the public chat endpoint, and the local comparison used the Git revision above and the local candidate. No production data was written.
 
 ## Expected outcomes
 
@@ -43,19 +43,19 @@ The live run returned HTTP 200 for all 50 turns. Statuses were 31 retrieval-only
 
 ## Reproduction
 
-From the worktree root, run the public production benchmark with Python 3.11 or later. It uses the public endpoint only, checks for catalogue drift and spaces requests at least 6.5 seconds apart. Use a new output path.
+From the repository root, run the public production benchmark with Python 3.11 or later. It uses the public endpoint only, checks for catalogue drift and spaces requests at least 6.5 seconds apart. Use a new output path.
 
 ```powershell
 python -B backend/evaluation/evaluate.py --live backend/evaluation/live-rerun.jsonl
 ```
 
-For the undeployed branch, supply the existing Render RAG_HOSTED_* settings in the PowerShell process through a secure environment. Do not paste credentials into the repository. Docker Desktop must be running. This command uses a disposable pgvector database, the real hosted embedding and LLM endpoints, and the normal assistant API. It builds the index in a transaction that rolls back. It does not use production database credentials.
+For the local candidate, supply the existing Render RAG_HOSTED_* settings in the PowerShell process through a secure environment. Do not paste credentials into the repository. Docker Desktop must be running. This command uses a disposable pgvector database, the real hosted embedding and LLM endpoints, and the normal assistant API. It builds the index in a transaction that rolls back. It does not use production database credentials.
 
 ```powershell
 .\backend\evaluation\run-hosted.ps1
 ```
 
-To reproduce the local controlled comparison, use an empty migrated PostgreSQL container with alias `tadimetre-quality-db` on an isolated Docker network and the backend development image. Run from the backend directory in the container, with the same fixture directory mounted against each version. Use the evaluation files from this branch for the d5f5752 run as well.
+To reproduce the local controlled comparison, use an empty migrated PostgreSQL container with alias `tadimetre-quality-db` on an isolated Docker network and the backend development image. Run from the backend directory in the container, with the same fixture directory mounted against each version. Use the same evaluation files for the d5f5752 run as well.
 
 ```bash
 python -m evaluation.local - --intent-timeout

@@ -18,7 +18,10 @@ FastAPI OpenAPI şemasını `GET /openapi.json` ve Swagger arayüzünü `GET /do
 | POST | `/api/v1/admin/places/{place_id}/submit` | Taslağın sahibi olan editör | 200, `AdminPlace` |
 | POST | `/api/v1/admin/places/{place_id}/approve` | Admin | 200, `AdminPlace` |
 | POST | `/api/v1/admin/places/{place_id}/reject` | Admin | 200, `AdminPlace` |
-| GET | `/api/v1/places/{place_id}/photos/{photo_id}` | Herkese açık, yayındaki mekan | 200, WebP |
+| GET | `/api/v1/places/{place_id}/page` | Herkese açık, yayındaki değerlendirme | 200, detay ve aynı mekanın yayınlanmış değerlendirmeleri |
+| GET | `/api/v1/places/catalogue` | Herkese açık, yayındaki mekanlar | 200, sayfalı katalog ve filtre seçenekleri |
+| GET | `/api/v1/places/sitemap.xml` | Herkese açık, yayındaki değerlendirmeler | 200, XML |
+| GET | `/api/v1/places/{place_id}/photos/{photo_id}` | Herkese açık, yayındaki mekan | 200, WebP veya doğrulanan önbellek için 304 |
 | GET | `/api/v1/admin/places/{place_id}/photos/{photo_id}` | Admin veya kapsamlı editör | 200, WebP |
 
 `POST /api/v1/admin/login` isteği `{username, password}` alır ve başarılı girişte 204 ile HttpOnly, SameSite=Strict çerezi döndürür. `GET /api/v1/admin/session` geçerli oturumda 204, diğer durumlarda 401 döndürür. `POST /api/v1/admin/logout` oturumu sonlandırır ve 204 döndürür. Giriş, çıkış ve çerezle yetkilendirilen yazma istekleri `X-Admin-Request: 1` başlığını gerektirir. Yerel API istemcileri, sunucuda yapılandırılmışsa mekan yönetimi için `Authorization: Bearer <token>` kullanabilir.
@@ -101,6 +104,12 @@ Liste elemanları ve detay yanıtı aynı `Place` biçimini kullanır.
 
 `AdminPlace`, `status` (`draft`, `pending_review` veya `published`) ile `created_by`, `updated_by`, `submitted_by`, `submitted_at`, `approved_by` ve `approved_at` alanlarını içerir. Hesap referansları kullanıcı kimlikleridir. Eski mekanlar ile ortam yöneticisi ve bearer token için eşlenmiş hesap kimliği yoksa ilgili alan `null` kalır. Eski kayıtlarda `city`, `address`, `overall_rating` ve `last_visit_date` boş olabilir. Public liste, detay ve yüklenen görseller yalnızca gerekli alanları tamamlanmış yayındaki mekanlar için erişilebilir. Yüklenen fotoğrafların `url` değeri erişime uygun API yolunu içerir. URL’si bulunmayan eski fotoğraf referansları `null` döner.
 
+Mekan sayfası uç noktası `place` alanında seçili değerlendirme detayını, `reviews` alanında aynı mekanın yayınlanmış değerlendirmelerini döndürür. Seçili değerlendirme yayında değilse diğer değerlendirmeler de bu adres üzerinden erişilemez ve istek 404 döner.
+
+Katalog uç noktası mevcut liste filtrelerine ek olarak `city` ve dört `min_*_score` parametresini kabul eder. Arama, ilçe ve kategori filtreleri temsilci seçilmeden önce, şehir ve puan filtreleri seçimden sonra uygulanır. `options` tüm yayındaki temsilcilerden alınan şehir, ilçe ve kategori birleşimlerini içerir. Birden fazla değerlendirmesi olan mekanların `reviews` dizisi tüm yayındaki değerlendirmeleri içerir. Tek değerlendirmeli kayıtlarda bilgiler kartın kendi alanlarında yer alır ve dizi boştur.
+
+Site haritası ana sayfayı ve yayımlanmış her değerlendirme için ayrı bir adresi içerir. Fotoğraf uç noktasında isteğe bağlı `width` parametresi 320, 480, 640, 720, 800 veya 1200 değerini alır. Özgün dosya boyutu aşılmaz. Küçük resimlerde `If-None-Match` kontrolünden önce yayın durumu doğrulanır.
+
 API, `overall_rating` değerini JSON sayısı olarak döndürür. `3.5` gibi değerler yanıtta aynen korunur.
 
 ## Yazma istekleri
@@ -108,7 +117,7 @@ API, `overall_rating` değerini JSON sayısı olarak döndürür. `3.5` gibi de�
 - **POST** — `name` (200), `city` (120), `district` (120), `address` (500) ve `category` (80) boş olmayan metinlerdir. Baş ve son boşlukları temizlenir. `last_visit_date` geçerli bir `YYYY-MM-DD` tarihidir.
 - **Puan** — `overall_rating` POST isteğinde zorunludur. POST ve PATCH isteklerinde 1.0 ile 5.0 arasında, uç değerler dahil, 0.5 adımlı bir JSON sayısı kabul edilir. `4` ve `4.5` geçerlidir. `0.5`, `3.2`, `5.5`, `"4"`, `true` ve `null` için API 422 döner.
 - **İsteğe bağlı alanlar** — `short_review`, `pros` ve `cons` boş olmayan en fazla 2.000 karakterlik metin veya `null` alır. POST isteğinde `photos` atlanırsa boş galeri oluşturulur. Admin isteklerinde `status` atlanırsa kayıt `published`, editör isteklerinde ise `draft` olur. Admin formu yeni kayıtları varsayılan olarak `draft` gönderir.
-- **Fotoğraf** — `photos` dizisi en fazla 30 öğe alır. `{url, caption?}` yeni bir HTTP(S) bağlantısı ekler. `{photo_id}` aynı mekana ait mevcut bir fotoğrafı ve kimliğini korur. Multipart uç noktaları ayrıca `{upload_index}` ile yeni dosyalara başvurur. Dizi sırası galeri sırasıdır.
+- **Fotoğraf** — `photos` dizisi en fazla 30 öğe alır. `{url, caption?}` yeni bir HTTP(S) bağlantısı ekler. `{photo_id}` aynı mekana ait mevcut bir fotoğrafı ve kimliğini korur. Multipart uç noktaları ayrıca `{upload_index}` ile yeni dosyalara başvurur. Dizi sırası galeri sırasıdır. Tüm fotoğraf türlerinde `caption` isteğe bağlıdır. Mevcut fotoğrafta alan atlanırsa açıklama korunur, `null` gönderilirse temizlenir.
 - **PATCH** — Gönderilmeyen alan korunur. `null` yalnızca `short_review`, `pros` ve `cons` alanlarını temizler. `photos` gönderilirse yalnızca dizideki öğeler belirtilen sırayla kaydedilir. `photos: []` galeriyi temizler.
 - **Tekrar ziyaret** — Mevcut mekan kimliğine `PATCH` ile yeni `last_visit_date` ve değişen değerlendirme alanları gönderilir. `created_at` korunur ve kayıtta değişiklik yapıldığında `updated_at` yenilenir. Kimlikler ve zaman damgaları sunucu tarafından yönetilir. Bilinmeyen JSON alanları 422 döner.
 
