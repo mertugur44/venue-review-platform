@@ -1,291 +1,331 @@
-
 # Tadimetre – AI-Powered Venue Review & Recommendation Platform
 
-Tadimetre is a production-deployed, full-stack venue review and recommendation platform that combines personal dining experiences, structured ratings, and database-grounded AI recommendations.
+**Tadimetre** is a full-stack venue review and recommendation platform that combines structured venue evaluations, AI-powered discovery, and multi-user editorial management.
 
-The platform helps users discover and compare venues based on taste, price, atmosphere, and location. It features a Turkish-language AI assistant, a multi-user editorial management system, and a production architecture focused on reliability, security, search visibility, and performance.
+The platform helps users discover and compare venues based on taste, price, atmosphere, and location. Its AI assistant interprets natural language requests through structured LLM planning and generates database-grounded responses using published venue reviews.
 
-**Live Demo:** [tadimetre.com](https://tadimetre.com)
+Built with React, TypeScript, FastAPI, and PostgreSQL, Tadimetre integrates hosted AI services, automated testing, technical SEO, and continuous deployment in a live production environment.
+
+**Live Application:** [tadimetre.com](https://tadimetre.com/)
 
 ## Application Preview
 
-### Venue Discovery
+### Homepage
 
-![Tadimetre Homepage](docs/screenshots/homepage.png)
+![Tadimetre homepage](docs/screenshots/homepage.png)
 
-### Venue Details and Rating System
+### Venue Details
 
-![Venue Details](docs/screenshots/venue-detail.png)
+![Venue evaluation and rating details](docs/screenshots/venue-detail.png)
 
-### AI Assistant – Taksi Durağı
+### AI Recommendation Assistant
 
-<table>
-  <tr>
-    <th>Venue Recommendations</th>
-    <th>Venue Comparison</th>
-  </tr>
-  <tr>
-    <td width="50%"><img src="docs/screenshots/ai-recommendation.png" alt="AI venue recommendations" width="100%"></td>
-    <td width="50%"><img src="docs/screenshots/ai-comparison.png" alt="AI venue comparison" width="100%"></td>
-  </tr>
-</table>
+| Venue Recommendations | Venue Comparison |
+| :---: | :---: |
+| <img src="docs/screenshots/ai-recommendation.png" alt="AI-powered venue recommendations" width="350"> | <img src="docs/screenshots/ai-comparison.png" alt="AI-powered venue comparison" width="350"> |
 
 ### Administration Panel
 
-![Administration Panel](docs/screenshots/admin-panel.png)
+![Venue administration dashboard](docs/screenshots/admin-panel.png)
 
-<table>
-  <tr>
-    <th>Venue Management</th>
-    <th>Editor Management</th>
-  </tr>
-  <tr>
-    <td width="50%"><img src="docs/screenshots/venue-management.png" alt="Venue management" width="100%"></td>
-    <td width="50%"><img src="docs/screenshots/editor-management.png" alt="Editor management" width="100%"></td>
-  </tr>
-</table>
+| Venue Management | Editor Management |
+| :---: | :---: |
+| ![Venue creation and evaluation form](docs/screenshots/venue-management.png) | ![Editor account management](docs/screenshots/editor-management.png) |
 
 ## Key Features
 
 | Feature | Description |
 | --- | --- |
-| Venue Discovery | Search and filter venues by category, district, rating, and keywords. |
-| Structured Rating System | Evaluate taste, price, atmosphere, and location through a unified Tadimetre Score. |
-| Multi-Reviewer Architecture | Maintain independent evaluations of the same physical venue without duplicate listings. |
-| AI Recommendations | Interpret natural-language requests and recommend venues using published catalogue data. |
-| AI Comparisons | Compare venues across individual rating dimensions and overall scores. |
-| Conversational Context | Preserve relevant filters and venue selections across follow-up questions. |
-| Voice Interaction | Support Turkish speech recognition and spoken replies through the Web Speech API. |
-| Semantic Retrieval | Maintain vector embeddings for review indexing and large-catalogue evidence selection. |
-| Editorial Management | Manage venues, reviews, photographs, editors, and publication status. |
-| Access Control | Enforce admin and editor permissions through role-based access control. |
+| Venue Discovery | Search and filter venues by name, category, district, and rating criteria. |
+| Structured Evaluations | Evaluate venues across taste, price, atmosphere, and location using a visual scoring system. |
+| AI Recommendations | Discover suitable venues through natural language requests and database-grounded responses. |
+| Venue Comparison | Compare venues across individual rating dimensions and overall scores. |
+| Conversational Context | Support follow-up questions, contextual references, and multi-turn interactions. |
+| Voice Interaction | Browser-based speech recognition and text-to-speech playback. |
+| Multi-Reviewer System | Maintain independent evaluations of the same physical venue. |
 | Duplicate Detection | Identify potential duplicate venues through normalized names and addresses. |
-| SEO and Performance | Improve search discoverability and loading performance through static prerendering and asset optimization. |
+| Editorial Management | Manage venue evaluations, editor accounts, and publication workflows. |
+| Photo Management | Manage venue galleries, cover images, descriptions, and focal-point positioning. |
+| Security | Role-based access control, editor isolation, input validation, and assistant rate limiting. |
+| SEO and Analytics | Prerendered public pages, canonical URLs, dynamic sitemap, and consent-based GA4 integration. |
 
 ## Technology Stack
 
-| Layer | Technologies |
+| Area | Technologies |
 | --- | --- |
-| Frontend | React 19, TypeScript, Vite, CSS |
-| Backend | Python, FastAPI, Pydantic, REST API |
-| Database | PostgreSQL, Supabase |
-| ORM and Migrations | SQLAlchemy, Alembic |
-| Vector Database | pgvector |
-| Artificial Intelligence | Cloudflare Workers AI, LLM, Structured Outputs, BGE-M3 Embeddings |
-| AI Techniques | Few-shot Prompting, RAG, Semantic Search, Database Grounding |
-| Rate Limiting | Redis, Valkey |
-| Media Storage | Supabase Storage |
-| Voice Interaction | Web Speech API, Speech Recognition, Speech Synthesis |
-| Testing | Pytest, Node.js Test Runner, API Contract Testing |
-| DevOps | Docker, Docker Compose, GitHub Actions |
-| Deployment | Render, Supabase, Cloudflare Workers AI |
-| SEO and Analytics | Google Search Console, Google Analytics 4, Lighthouse |
+| Frontend | React 19, TypeScript, Vite |
+| Backend | Python, FastAPI, Pydantic |
+| Database | PostgreSQL |
+| Data Access | SQLAlchemy |
+| Database Migrations | Alembic |
+| Vector Storage | pgvector |
+| AI and LLM | Cloudflare Workers AI, Qwen, Structured Outputs |
+| Embeddings | BGE-M3 |
+| Rate Limiting | Redis / Valkey |
+| API Documentation | OpenAPI, Swagger UI |
+| Image Storage | Supabase Storage |
+| Software Testing | pytest, Node.js Test Runner, API Contract Testing |
+| Web Performance | Lighthouse, PageSpeed Insights, WebP, WOFF2 |
+| SEO and Analytics | Google Search Console, Google Analytics 4, JSON-LD |
+| Containerization | Docker, Docker Compose |
+| CI/CD | GitHub Actions |
+| Cloud Deployment | Render, Supabase, Cloudflare Workers AI |
 
 ## System Architecture
 
 ```mermaid
 flowchart TD
-    U[Public Users]
-    E[Admins and Editors]
-
-    U --> FE[React Frontend]
-    E --> FE
+    U[Public Users] --> FE[React and TypeScript Frontend]
+    A[Admins and Editors] --> FE
 
     FE --> API[FastAPI REST API]
 
-    API --> VEN[Venue and Review Services]
-    API --> AUTH[Authentication and Editorial Services]
-    API --> AI[AI Assistant]
+    API --> VS[Venue and Review Services]
+    API --> AUTH[Authentication and Authorization]
+    API --> AI[AI Assistant Service]
 
-    VEN --> DB[(PostgreSQL)]
-    AUTH --> DB
-    VEN --> STORAGE[Supabase Storage]
+    VS --> ORM[SQLAlchemy]
+    AUTH --> ORM
+    AI --> ORM
 
-    AI --> CACHE[(Redis / Valkey)]
-    AI --> DB
+    ORM --> DB[(PostgreSQL)]
+    DB --- VECTOR[pgvector]
+
+    VS --> STORAGE[Supabase Storage]
+    AI --> CACHE[Redis / Valkey]
     AI --> LLM[Cloudflare Workers AI]
 
     INDEX[Hosted Embedding Indexer] --> EMB[BGE-M3 Embeddings]
-    EMB --> VECTOR[(pgvector Index)]
-    VECTOR -. Conditional Retrieval .-> AI
+    EMB --> VECTOR
 ```
 
-The application separates frontend presentation, backend business logic, persistence, editorial operations, and AI processing.
+The frontend communicates with the backend through REST APIs. FastAPI handles business logic, authentication, authorization, venue management, and AI assistant requests.
 
-The production frontend is deployed as a Render Static Site, while FastAPI handles dynamic catalogue data, authentication, administration, and AI requests. PostgreSQL stores application data and vector embeddings, and Supabase Storage manages venue photographs.
+PostgreSQL stores venue information, independent evaluations, user accounts, and publication metadata. SQLAlchemy manages database access, while Alembic maintains schema migrations.
 
-## AI Recommendation Architecture
+The hosted embedding index supports semantic retrieval when required. Redis-compatible storage manages assistant request limits.
 
-The AI assistant, **Taksi Durağı**, uses single-call structured planning rather than a multi-step agent or tool-calling loop.
+## Venue Evaluation and Data Model
 
-The hosted LLM interprets the user's request and produces a structured JSON plan containing the requested action, filters, venue identifiers, and supporting review sentence references.
-
-FastAPI validates this plan, applies business rules, retrieves the corresponding database records, and constructs the final response. User-facing answers are generated by the backend rather than directly by the language model.
-
-```mermaid
-flowchart TD
-    Q[User Message] --> C[Conversation Context and Published Catalogue]
-    C --> B{Review Text Exceeds Prompt Budget?}
-
-    B -->|No| P[Full Published Review Context]
-    B -->|Yes| V[pgvector Semantic Retrieval]
-
-    P --> L[Hosted LLM]
-    V --> L
-
-    L --> J[Structured JSON Plan]
-    J --> S[Pydantic Schema Validation]
-
-    S --> F[Deterministic Filtering]
-    F --> E[Sentence-Level Evidence Resolution]
-    E --> R[Publication and Data Verification]
-    R --> O[Backend-Generated Response]
-
-    S -->|Invalid Plan| X[Controlled Retry or Error]
-    E -->|Insufficient Evidence| Y[Insufficient-Evidence Response]
-```
-
-### Grounding and Reliability
-
-- Structured JSON outputs validated through Pydantic.
-- Deterministic category, district, exclusion, and rating filters.
-- Sentence-level evidence resolved against published review content.
-- Publication status verified before returning recommendations.
-- Multi-turn context for follow-up questions and comparisons.
-- Bounded retry handling for invalid plans and transient provider failures.
-- Controlled HTTP 503 responses when the hosted model is unavailable.
-
-### Semantic Search and RAG
-
-Review embeddings are generated using BGE-M3 and stored in PostgreSQL with pgvector.
-
-For the current small catalogue, the assistant receives the complete published review context. Vector retrieval is activated when review content exceeds the configured prompt budget, allowing relevant evidence to be selected as the catalogue grows.
-
-This architecture preserves database grounding without introducing unnecessary retrieval steps for small catalogues.
-
-### Voice Interaction
-
-The assistant supports Turkish voice input and spoken responses using browser-native speech recognition and synthesis.
-
-Voice transcripts remain editable before submission. Audio processing depends on browser support and its speech provider; Tadimetre does not record or store microphone audio on its backend.
-
-**Assistant endpoint:** `POST /api/v1/assistant/chat`
-
-## Venue Rating and Data Model
-
-Each venue evaluation contains four rating dimensions:
+Each venue evaluation consists of four rating dimensions:
 
 | Dimension | Description |
 | --- | --- |
-| Taste | Food and beverage quality |
-| Price | Perceived value for money |
-| Atmosphere | Comfort and overall experience |
-| Location | Accessibility and location quality |
+| Taste | Food and beverage quality. |
+| Price | Perceived value for money. |
+| Atmosphere | Comfort, environment, and overall experience. |
+| Location | Accessibility and location quality. |
 
-These dimensions contribute to the overall **Tadimetre Score**, presented through a custom taxi-meter-inspired visual design.
+The overall Tadimetre Score is calculated from these dimensions and displayed through a taxi-meter-inspired visual interface.
 
-The data model separates physical venues from individual reviewer evaluations. Multiple reviewers can evaluate the same venue independently while the public catalogue maintains a single venue listing.
+The data model separates physical venues from individual evaluations. Multiple reviewers can evaluate the same venue without creating duplicate public venue cards.
 
-The backend enforces one evaluation per reviewer per venue and uses normalized name and address matching to identify potential duplicates.
+```mermaid
+flowchart TD
+    V[Physical Venue] --> R1[Reviewer A Evaluation]
+    V --> R2[Reviewer B Evaluation]
 
-## Security and Editorial Workflow
+    R1 --> S1[Independent Ratings and Review]
+    R2 --> S2[Independent Ratings and Review]
+
+    S1 --> P[Public Venue Page]
+    S2 --> P
+
+    P --> RS[Reviewer Selection]
+```
+
+The backend enforces one evaluation per reviewer per venue. Duplicate detection normalizes names, Turkish characters, punctuation, whitespace, and address variations before presenting potential matches for confirmation.
+
+## AI Recommendation Assistant
+
+The conversational assistant, **Taksi Duragi**, supports Turkish natural language requests for venue discovery, recommendations, rankings, comparisons, and review-based questions.
+
+The current architecture uses single-call structured planning rather than a multi-step tool-calling agent.
+
+The hosted LLM interprets the user's request and returns a structured JSON plan. The backend validates the plan, applies deterministic filters, resolves evidence references, and constructs the final response using published database records.
+
+```mermaid
+flowchart TD
+    U[User Message] --> RL[Rate Limit Validation]
+    RL --> C[Conversation Context]
+    C --> D[Published Venue and Review Context]
+
+    D --> LLM[Hosted LLM - Structured JSON Plan]
+    LLM --> V[Pydantic Schema Validation]
+
+    V -->|Valid Plan| F[Deterministic Filtering and Ranking]
+    V -->|Invalid Plan| E[Bounded Retry or Error Response]
+
+    F --> EV[Evidence ID Resolution]
+    EV --> P[Publication and Data Verification]
+    P --> R[Backend Response Rendering]
+    R --> UI[Recommendations, Comparisons and Review Evidence]
+```
+
+### AI Engineering
+
+| Method | Implementation |
+| --- | --- |
+| Single-Call Planning | Interprets the complete user request through one hosted LLM call under normal operation. |
+| Structured Outputs | Uses JSON mode and backend schema validation to enforce the expected response structure. |
+| Few-Shot Prompting | Provides examples to improve Turkish intent interpretation and structured planning. |
+| Deterministic Execution | Applies filtering, ranking, and comparison logic in the backend. |
+| Evidence Grounding | Resolves venue identifiers and sentence-level evidence references against stored reviews. |
+| Multi-Turn Context | Supports follow-up questions and contextual venue references. |
+| Conditional Semantic Retrieval | Uses BGE-M3 embeddings and pgvector when review content exceeds the configured context threshold. |
+| Failure Handling | Applies bounded retries, request deadlines, rate limits, and controlled error responses. |
+
+The current catalogue is small enough to provide published review content directly to the model. Vector retrieval remains available for larger review collections rather than being executed for every request.
+
+The backend constructs final factual responses from database records instead of relying on unrestricted model-generated descriptions.
+
+### AI Evaluation
+
+The assistant was evaluated using a frozen holdout dataset, repeated hosted-model tests, deterministic regression cases, and production smoke tests.
+
+Evaluation scenarios include:
+
+- Natural language intent interpretation
+- Positive and negative filtering conditions
+- Venue ranking and comparison
+- Review evidence selection
+- Follow-up questions and contextual references
+- Unsupported requests and controlled failures
+
+The selected configuration passed **48 out of 48 evaluations** across two runs of a fixed 24-question holdout dataset using a real hosted model in an isolated evaluation environment.
+
+This result represents the defined evaluation dataset, not a guarantee of accuracy across all production requests.
+
+## Authentication and Editorial Workflow
+
+Tadimetre implements role-based access control with two primary administrative roles.
 
 | Role | Permissions |
 | --- | --- |
-| Admin | Manage venues and editors, review submissions, approve and publish evaluations. |
-| Editor | Create and edit personal evaluations and submit them for approval. |
+| Admin | Manage venues, evaluations, editor accounts, moderation, approval, and publication. |
+| Editor | Create and edit permitted evaluations and submit them for review. |
 
 ```mermaid
 flowchart LR
-    D[Draft] --> R[Pending Review]
-    R -->|Approved| P[Published]
-    R -->|Returned| D
+    D[Draft] --> S[Submitted for Review]
+    S --> A[Admin Review]
+    A -->|Approved| P[Published]
+    A -->|Returned| D
 ```
 
-The system enforces ownership and role-based permissions on the backend. Creator, updater, submitter, and approver metadata provide traceability throughout the editorial workflow.
+Security and data integrity controls include:
 
-The AI assistant uses Redis-compatible distributed rate limiting to control provider usage.
+- Password hashing and authenticated administrative access
+- Role-based authorization and editor data isolation
+- Server-side input validation
+- Publication status enforcement
+- Duplicate venue detection
+- Creator, updater, submitter, and approver attribution
+- Assistant rate limiting through Redis / Valkey
+- Controlled handling of infrastructure and model failures
 
-- Per-client and global request limits.
-- HTTP 429 responses with Retry-After when limits are exceeded.
-- Fail-closed behavior when the rate-limiting service is unavailable.
-- Isolation of assistant failures from the remaining application.
+Only published evaluations are exposed through public venue discovery and assistant responses.
 
-## SEO and Web Performance
+## Technical SEO and Web Performance
 
-The public frontend uses static prerendering and React hydration to improve initial rendering while retaining dynamic catalogue functionality.
+The production frontend uses Vite and React prerendering for the homepage, privacy page, and 404 page. React hydrates the initial markup and handles subsequent navigation, while live venue information is retrieved through FastAPI.
 
-Implemented optimizations include:
+An optional Node.js server supports request-time rendering and has been evaluated locally. Production currently uses Render Static Site hosting.
 
-- Prerendered homepage, privacy, and 404 pages.
-- XML sitemap generation and canonical URLs.
-- Responsive WebP images and explicit image dimensions.
-- WOFF2 fonts, code splitting, and deferred assistant assets.
-- Early catalogue requests and image preloading.
-- Combined venue and reviewer API responses.
-- HTTP caching and ETag support.
-- Consent-based Google Analytics 4 integration.
-- Google Search Console integration.
+### SEO Implementation
 
-An optional Node.js server-rendering implementation was also evaluated locally. The active production frontend remains a Render Static Site.
+- Prerendered public page content
+- Dynamic XML sitemap based on published evaluations
+- Robots.txt and indexing directives
+- Canonical URLs
+- Structured metadata and JSON-LD
+- Search engine discovery through Google Search Console
+- Consent-based Google Analytics 4 integration
+- Administrative page indexing restrictions
 
-Search Console has accepted the sitemap. Indexing of every discovered venue URL has not yet been independently confirmed.
+Google Search Console accepted the sitemap and discovered eight URLs. Indexing of all discovered venue pages has not yet been verified.
 
-## Testing and Performance
+Invalid venue URLs may return HTTP 200 under the static routing configuration, leaving a potential soft-404 risk.
 
-Automated quality assurance covers business logic, API contracts, authentication, authorization, database migrations, editorial workflows, AI plan validation, evidence retrieval, rate limiting, and infrastructure failure scenarios.
+### Performance Optimization
+
+| Technique | Purpose |
+| --- | --- |
+| Responsive WebP Images | Reduce image sizes across different screen resolutions. |
+| Resource Preloading | Prioritize critical visual assets. |
+| WOFF2 Font Optimization | Reduce font transfer sizes. |
+| Code Splitting | Defer assistant-related JavaScript and CSS. |
+| Parallel API Fetching | Start catalogue requests earlier in the loading process. |
+| API Consolidation | Retrieve venue details and reviewer information through a combined response. |
+| Layout Stability | Reserve image dimensions to reduce layout shifts. |
+| HTTP Caching | Use ETag-based validation and conditional requests. |
+
+## Testing and Quality Assurance
+
+The project includes automated tests covering backend services, frontend behavior, API contracts, database integrity, security, and AI assistant logic.
+
+| Testing Area | Coverage |
+| --- | --- |
+| Unit Testing | Business logic, validation, filtering, and response construction. |
+| Integration Testing | PostgreSQL, pgvector, Redis, and backend service interactions. |
+| API Contract Testing | Request and response compatibility between frontend and backend. |
+| Security Testing | Authentication, authorization, editor isolation, and rate limiting. |
+| AI Regression Testing | Structured planning, evidence grounding, comparisons, and error handling. |
+| Database Testing | Migration validation, transaction rollback, and test isolation. |
+| Fault Injection | Controlled infrastructure failures and recovery behavior. |
+| Frontend Testing | Production builds, HTTP behavior, and GA4 consent management. |
+| Randomized Testing | Test order independence and shared-state detection. |
+
+The latest full regression suite includes **293 backend tests, 30 frontend tests, and 3 API contract tests**.
+
+Database isolation improvements ensure that full regression runs do not leave newly created venue records in the test database.
+
+## Testing and Performance Results
 
 | Metric | Verified Result |
 | --- | --- |
 | Automated Regression Tests | 326/326 passed |
-| Backend Code Coverage | 93.97% line / 83.85% branch |
-| Test Data Isolation | Residual venue records reduced from 3 to 0 |
-| Mobile Lighthouse Performance | Homepage: 88 → 97; Venue detail: 77 → 99 |
-| Mobile Largest Contentful Paint | Homepage: 39.6% reduction; Venue detail: 52.6% reduction |
+| Python Code Coverage | 93.97% line / 83.85% branch |
+| Hosted AI Holdout Evaluation | 48/48 passed across two runs |
+| Mobile Lighthouse Performance | Homepage: 88 → 97 / Venue detail: 77 → 99 |
+| Mobile Largest Contentful Paint (LCP) | Homepage: 3.978s → 2.403s (-39.6%) / Venue detail: 4.278s → 2.026s (-52.6%) |
 
-The current regression suite consists of 293 backend tests, 30 frontend tests, and 3 API contract tests.
+Performance results compare a single baseline with the median of three post-release mobile Lighthouse runs.
 
-### Quality Assurance Practices
+These are controlled lab measurements, not real-user Core Web Vitals or measured organic traffic growth. Detailed measurement conditions, additional results, and observed regressions are available in the performance verification report.
 
-- Unit, integration, regression, and API contract testing.
-- Authentication, authorization, and negative testing.
-- Randomized test execution and database state verification.
-- Fault injection and transaction rollback validation.
-- Isolated PostgreSQL, pgvector, and Redis test environments.
-- Frozen holdout evaluation for hosted AI model assessment.
-- Automated migration and production build validation.
+The automated regression suite and hosted AI evaluation are separate test activities. Passing the regression suite does not independently establish live model accuracy.
 
-Automated AI regression tests use controlled fixtures. Hosted model evaluations are conducted separately and are not represented by the regression pass rate.
+## CI/CD and Production Deployment
 
-Performance improvements are based on controlled mobile Lighthouse measurements. They do not represent real-user Core Web Vitals or measured organic traffic growth.
+GitHub Actions provides automated quality gates for backend tests, frontend builds, database migrations, API contracts, and production container validation.
 
-## Continuous Integration and Deployment
-
-GitHub Actions provides automated quality checks for backend tests, frontend builds and tests, API contracts, PostgreSQL integration, and Alembic migrations.
+The application is deployed through Render, with Supabase providing PostgreSQL and image storage, and Cloudflare Workers AI providing hosted model inference.
 
 ```mermaid
-flowchart LR
+flowchart TD
     G[GitHub Repository] --> CI[GitHub Actions]
-    CI --> T[Automated Quality Checks]
-    T --> M[Main Branch]
+    CI --> T[Automated Tests and Quality Gates]
 
-    M --> FE[Render Static Site]
-    M --> BE[Render FastAPI Service]
+    T --> R[Render Deployment]
 
-    BE --> DB[(Supabase PostgreSQL)]
-    BE --> ST[Supabase Storage]
+    R --> FE[Render Static Site]
+    R --> BE[FastAPI Backend]
+
+    BE --> DB[(Supabase PostgreSQL and pgvector)]
+    BE --> S[Supabase Storage]
+    BE --> KV[Render Key Value / Valkey]
     BE --> AI[Cloudflare Workers AI]
-    BE --> R[(Render Key Value / Valkey)]
 ```
 
-Production startup applies Alembic migrations before starting Uvicorn. Deployment configuration includes database connectivity checks and startup deadlines to handle infrastructure failures.
+Production startup applies Alembic migrations before starting the FastAPI application. Deployment configuration separates development services from hosted production infrastructure.
 
 ## Getting Started
 
 ### Prerequisites
 
 - Git
-- Docker
+- Docker Engine or Docker Desktop
 - Docker Compose v2
 
 ### Clone the Repository
@@ -297,19 +337,23 @@ cd venue-review-platform
 
 ### Configure the Environment
 
+Copy the example environment file.
+
+Windows PowerShell:
+
 ```powershell
 Copy-Item .env.example .env
 ```
 
-For Linux or macOS:
+Linux / macOS:
 
 ```bash
 cp .env.example .env
 ```
 
-Configure the required development environment variables in `.env`.
+Configure the required development credentials and environment variables in `.env`.
 
-Hosted AI credentials are required for live AI functionality. The remaining application can run without AI credentials.
+Hosted AI inference and embedding functionality require valid provider configuration.
 
 ### Start the Application
 
@@ -318,13 +362,13 @@ docker compose up -d --build
 docker compose ps -a
 ```
 
-| Service | URL |
+| Service | Address |
 | --- | --- |
 | Frontend | http://localhost:5173 |
 | Backend Health | http://localhost:8000/health |
-| Swagger / OpenAPI | http://localhost:8000/docs |
+| Swagger UI | http://localhost:8000/docs |
 
-To enable hosted embedding indexing:
+To enable hosted embedding indexing after configuring the provider credentials:
 
 ```bash
 docker compose --profile hosted-indexing up -d indexer
@@ -332,22 +376,16 @@ docker compose --profile hosted-indexing up -d indexer
 
 ### Running Tests
 
-With the Docker environment running:
+Backend tests and migration consistency checks:
 
 ```bash
 docker compose exec backend python -m pytest
 docker compose exec backend python -m alembic check
 ```
 
-The default pytest command runs the fast development suite. For the full PostgreSQL integration suite:
+The default pytest command runs the default test selection. Full PostgreSQL integration and regression testing requires the corresponding isolated test configuration.
 
-```bash
-docker compose --env-file .env.example -p venue-mvp-check up -d --wait db
-docker compose --env-file .env.example -p venue-mvp-check run --rm --no-deps --build -e RUN_POSTGRES_TESTS=1 migrate sh -ec 'python -m alembic upgrade head && python -m pytest && python -m alembic check'
-docker compose --env-file .env.example -p venue-mvp-check down
-```
-
-For frontend tests, using Node.js 24 or newer:
+Frontend tests require Node.js 24 or newer:
 
 ```bash
 cd frontend
@@ -358,24 +396,46 @@ npm test
 ### Stop the Application
 
 ```bash
-docker compose down
+docker compose stop
 ```
 
-## Technical Documentation
+## Repository Structure
+
+```text
+venue-review-platform/
+├── backend/
+│   ├── app/
+│   ├── evaluation/
+│   └── tests/
+├── frontend/
+│   └── src/
+├── docs/
+│   ├── screenshots/
+│   └── qa-audit/
+├── .github/
+│   └── workflows/
+├── .env.example
+├── compose.yaml
+├── compose.dev.yaml
+├── compose.production.yaml
+└── README.md
+```
+
+## Documentation
 
 | Document | Description |
 | --- | --- |
-| [Architecture](docs/architecture.md) | Application architecture and component responsibilities |
-| [Data Model](docs/data-model.md) | Database structure and entity relationships |
-| [API Contract](docs/api-contract.md) | REST API specifications |
-| [Assistant API Contract](docs/assistant-api-contract.md) | AI assistant request and response contracts |
-| [Assistant Quality Audit](docs/assistant-quality-audit.md) | Assistant quality evaluation and findings |
-| [Retrieval Evaluation](docs/rag-retrieval-evaluation.md) | Semantic retrieval evaluation |
-| [RAG Indexing Lifecycle](docs/rag-indexing-lifecycle.md) | Embedding generation and indexing |
-| [Performance Verification](docs/performance-verification.md) | Performance benchmarks and regression checks |
-| [SEO Implementation](docs/seo-implementation.md) | Technical SEO implementation |
-| [Static Release Verification](docs/static-release-verification.md) | Production release and rollback procedures |
-| [QA Audit](docs/qa-audit/rapor.md) | Automated testing and quality assurance findings |
+| [System Architecture](docs/architecture.md) | Application architecture and component responsibilities. |
+| [Data Model](docs/data-model.md) | Database entities and relationships. |
+| [API Contract](docs/api-contract.md) | REST API structure and behavior. |
+| [Assistant API Contract](docs/assistant-api-contract.md) | Conversational assistant request and response contracts. |
+| [AI Evaluation](backend/evaluation/v2/README.md) | Hosted-model evaluation and selection methodology. |
+| [RAG Indexing Lifecycle](docs/rag-indexing-lifecycle.md) | Embedding generation and indexing lifecycle. |
+| [SEO Implementation](docs/seo-implementation.md) | Technical SEO implementation and rendering evaluation. |
+| [Performance Verification](docs/performance-verification.md) | Lighthouse benchmarks and web performance measurements. |
+| [Production Release Verification](docs/static-release-verification.md) | Static hosting configuration and release validation. |
+| [QA and CI Verification](docs/qa-audit/ci-dogrulama.md) | Automated testing and continuous integration evidence. |
+| [Test Isolation](docs/qa-audit/rag-izolasyonu.md) | Database isolation and regression reliability verification. |
 
 ## Author
 
