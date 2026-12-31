@@ -17,6 +17,8 @@ export interface InitialPage {
   catalogue?: PlacePage
   venue?: VenuePage
   missing?: boolean
+  revalidate?: boolean
+  snapshotAt?: string
 }
 
 function ClientAssistant({ isHome }: { isHome: boolean }) {
@@ -38,7 +40,7 @@ export function App({ initial }: { initial?: InitialPage }) {
   const isPrivacy = page === 'privacy'
   const isVenue = page === 'venue' && !seed?.missing
   const { resultsUrl } = catalogueRoute(search)
-  const home = useCatalogue(search, isHome, seed?.catalogue)
+  const home = useCatalogue(search, isHome, seed?.catalogue, Boolean(seed?.revalidate), seed?.snapshotAt)
   const { banner, footer } = useCookiePreferences()
   useLayoutEffect(() => analytics.sync(location, page), [location, page])
   const main = useRef<HTMLElement>(null)

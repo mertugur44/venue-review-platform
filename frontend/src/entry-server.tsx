@@ -1,40 +1,79 @@
 import { StrictMode } from 'react'
 import { renderToStaticMarkup, renderToString } from 'react-dom/server'
 import { App, type InitialPage } from './app'
-import { ApiError, getPlace, getPlaceReviews, getPlaces } from './api'
+import { ApiError, getPlace, getPlaceReviews, getPlaces, type PlacePage } from './api'
+import { resolvePhotoSources } from './photo-layout'
 import { catalogueRoute, pageSize, routeFor } from './routes'
 import { adminSeo, homeSeo, missingSeo, privacySeo, reviewAuthor, serialize, venueSeo, type Seo } from './seo'
 
 export { routeFor }
 export { photoLayout } from './photo-layout'
 
-function head(seo: Seo) {
+interface CoverPreload {
+  href?: string
+  imageSrcSet?: string
+  imageSizes?: string
+}
+
+function coverPreloadFor(initial: InitialPage): CoverPreload | undefined {
+  const firstPlace = initial.venue?.place ?? initial.catalogue?.items?.[0]
+  const cover = firstPlace?.photos?.find(photo => photo.url || photo.thumbnail_urls)
+  if (!cover) return undefined
+  const frame = initial.venue ? 'gallery' : 'card'
+  const sources = resolvePhotoSources(cover, frame, true)
+  if (!sources) return undefined
+  if (sources.srcSet && sources.sizes) {
+    return { imageSrcSet: sources.srcSet, imageSizes: sources.sizes }
+  }
+  return { href: sources.src }
+}
+
+function head(seo: Seo, preload?: CoverPreload) {
   return renderToStaticMarkup(<>
     <title>{seo.title}</title>
     <meta name="description" content={seo.description} />
     {seo.canonical && <link rel="canonical" href={seo.canonical} />}
-    {seo.noindex && <meta name="robots" content={seo.nofollow ? "noindex,nofollow" : "noindex,follow"} />}
+    {seo.noindex && <meta name="robots" content={seo.nofollow ? 'noindex,nofollow' : 'noindex,follow'} />}
+    {preload && (
+      <link
+        rel="preload"
+        as="image"
+        data-cover-preload="1"
+        fetchPriority="high"
+        href={preload.href}
+        imageSrcSet={preload.imageSrcSet}
+        imageSizes={preload.imageSizes}
+      />
+    )}
     {seo.structured && <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: serialize(seo.structured) }} />}
   </>)
 }
 
-function withHead(template: string, seo: Seo) {
+function withHead(template: string, seo: Seo, preload?: CoverPreload) {
   return template
     .replace(/<meta name="description"[^>]*>/, '')
     .replace(/<title>.*?<\/title>/, '')
-    .replace('<!--page-head-->', () => head(seo))
+    .replace('<!--page-head-->', () => head(seo, preload))
 }
 
 function renderDocument(template: string, initial: InitialPage, seo: Seo) {
   const body = renderToString(<StrictMode><App initial={initial} /></StrictMode>)
-  return withHead(template, seo)
+  return withHead(template, seo, coverPreloadFor(initial))
     .replace('<div id="root"></div>', () =>
       '<div id="root">' + body + '</div><script type="application/json" id="initial-page">' + serialize(initial) + '</script>')
 }
 
-export function renderStaticPages(template: string) {
+export function renderStaticPages(template: string, options?: { catalogue?: PlacePage; snapshotAt?: string }) {
+  const homeInitial: InitialPage = options?.catalogue
+    ? {
+      location: '/',
+      catalogue: options.catalogue,
+      revalidate: true,
+      snapshotAt: options.snapshotAt ?? new Date().toISOString(),
+    }
+    : { location: '/' }
   return {
-    'index.html': renderDocument(template, { location: '/' }, homeSeo('')),
+    'index.html': renderDocument(template, homeInitial, homeSeo('', options?.catalogue)),
     'gizlilik.html': renderDocument(template, { location: '/gizlilik' }, privacySeo),
     '404.html': renderDocument(template, { location: '/404', missing: true }, missingSeo),
     'app.html': template,

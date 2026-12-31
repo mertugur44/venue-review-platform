@@ -58,6 +58,49 @@ test('aborting a request propagates cancellation without retrying', async t => {
   assert.equal(fetch.mock.callCount(), 1)
 })
 
+test('aborting cancels a never-resolving public-data preload immediately', async t => {
+  const controller = new AbortController()
+  const url = '/api/v1/places/2/page'
+  let preloadAborted = false
+  globalThis.window = {
+    tadimetreInitialRequest: {
+      url,
+      response: new Promise(() => {}),
+      abort: () => { preloadAborted = true },
+    },
+  }
+  t.after(() => { delete globalThis.window })
+  const fetch = t.mock.method(globalThis, 'fetch', async () => {
+    throw new Error('fetch should not be called after abort')
+  })
+  const pending = getVenuePage(2, controller.signal)
+  setTimeout(() => controller.abort(), 10)
+  await assert.rejects(pending, { name: 'AbortError' })
+  assert.equal(preloadAborted, true)
+  assert.equal(fetch.mock.callCount(), 0)
+  assert.equal(window.tadimetreInitialRequest, undefined)
+})
+
+test('aborting cancels requestJson while reading a stalled response body stream', async t => {
+  const controller = new AbortController()
+  const stalledBody = new ReadableStream({ start() {} })
+  const response = new Response(stalledBody, { status: 200, headers: { 'Content-Type': 'application/json' } })
+  let preloadAborted = false
+  const url = '/api/v1/places/2/page'
+  globalThis.window = {
+    tadimetreInitialRequest: {
+      url,
+      response: Promise.resolve(response),
+      abort: () => { preloadAborted = true },
+    },
+  }
+  t.after(() => { delete globalThis.window })
+  const pending = getVenuePage(2, controller.signal)
+  setTimeout(() => controller.abort(), 10)
+  await assert.rejects(pending, { name: 'AbortError' })
+  assert.equal(preloadAborted, true)
+})
+
 test('an expired admin session notifies the UI only for protected operations', async t => {
   globalThis.window = new EventTarget()
   t.after(() => { delete globalThis.window })

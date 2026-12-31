@@ -5,6 +5,7 @@ export interface Photo {
   url: string | null
   caption: string | null
   focal_point?: FocalPoint | null
+  thumbnail_urls?: Record<string, string> | null
 }
 
 export const scoreDimensions = ['taste_score', 'price_score', 'atmosphere_score', 'location_score'] as const
@@ -59,6 +60,13 @@ export interface PlacePage {
 export const maxApiInteger = 2_147_483_647
 const placesUrl = '/api/v1/places'
 
+export class RequestTimeoutError extends Error {
+  constructor(message = 'Request timed out') {
+    super(message)
+    this.name = 'RequestTimeoutError'
+  }
+}
+
 export class ApiError extends Error {
   readonly status: number
   readonly data?: unknown
@@ -74,8 +82,49 @@ export class ApiError extends Error {
 
 declare global {
   interface Window {
-    tadimetreInitialRequest?: { url: string; response: Promise<Response | undefined> }
+    tadimetreInitialRequest?: {
+      url: string
+      response: Promise<Response | undefined>
+      abort?: () => void
+    }
   }
+}
+
+function abortError(signal?: AbortSignal | null) {
+  if (signal?.reason instanceof Error) return signal.reason
+  if (typeof DOMException === 'function') return new DOMException('The operation was aborted.', 'AbortError')
+  const error = new Error('The operation was aborted.')
+  error.name = 'AbortError'
+  return error
+}
+
+function awaitWithSignal<T>(
+  promise: Promise<T>,
+  signal?: AbortSignal | null,
+  onAbort?: () => void,
+): Promise<T> {
+  if (!signal) return promise
+  if (signal.aborted) {
+    onAbort?.()
+    return Promise.reject(abortError(signal))
+  }
+  return new Promise<T>((resolve, reject) => {
+    const handleAbort = () => {
+      onAbort?.()
+      reject(abortError(signal))
+    }
+    signal.addEventListener('abort', handleAbort, { once: true })
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', handleAbort)
+        resolve(value)
+      },
+      (error) => {
+        signal.removeEventListener('abort', handleAbort)
+        reject(error)
+      },
+    )
+  })
 }
 
 export async function requestJson<T>(url: string, { headers, ...options }: RequestInit): Promise<T> {
@@ -83,13 +132,16 @@ export async function requestJson<T>(url: string, { headers, ...options }: Reque
   requestHeaders.set('Accept', 'application/json')
   const initial = typeof window !== 'undefined' ? window.tadimetreInitialRequest : undefined
   if (initial?.url === url) delete window.tadimetreInitialRequest
-  const response = (initial?.url === url && await initial.response) ||
-    await fetch(url, { ...options, headers: requestHeaders })
+  const preloaded = initial?.url === url
+    ? await awaitWithSignal(initial.response, options.signal, initial.abort)
+    : undefined
+  const abortBody = preloaded ? initial?.abort : undefined
+  const response = preloaded || await fetch(url, { ...options, headers: requestHeaders })
   if (!response.ok) {
-    const data: unknown = await response.json().catch(() => undefined)
+    const data: unknown = await awaitWithSignal(response.json().catch(() => undefined), options.signal, abortBody)
     throw new ApiError(response.status, data, response.headers.get('Retry-After'))
   }
-  return response.json()
+  return awaitWithSignal(response.json(), options.signal, abortBody)
 }
 
 export function getPlaces(filters: Filters, limit: number, offset: number, signal: AbortSignal, origin = '') {

@@ -163,15 +163,27 @@ class SupabasePhotoStorage:
         return _photo_response(response.content)
 
 
-def _thumbnail(key: str, width: int) -> bytes:
-    content = get_photo_storage().response(key).body
-    with Image.open(BytesIO(content)) as image:
-        if image.width <= width:
-            return content
-        image.thumbnail((width, image.height), Image.Resampling.LANCZOS)
+THUMBNAIL_MAX_HEIGHT_MULTIPLIER = 2
+
+
+def _render_thumbnail_bytes(content: bytes, width: int) -> bytes:
+    """Always decode, strip metadata, bound width/height, and re-encode a derivative WebP."""
+    max_height = width * THUMBNAIL_MAX_HEIGHT_MULTIPLIER
+    with Image.open(BytesIO(content)) as original:
+        mode = "RGBA" if original.has_transparency_data else "RGB"
+        image = ImageOps.exif_transpose(original).convert(mode)
+    with image:
+        image.info.clear()
+        if image.width > width or image.height > max_height:
+            image.thumbnail((width, max_height), Image.Resampling.LANCZOS)
         output = BytesIO()
         image.save(output, format="WEBP", quality=82)
         return output.getvalue()
+
+
+def _thumbnail(key: str, width: int) -> bytes:
+    content = get_photo_storage().response(key).body
+    return _render_thumbnail_bytes(content, width)
 
 
 # Each managed upload gets a new immutable key. Keep only small variants in memory.

@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode, type RefObject } from 'react'
 import { analytics } from './analytics'
-import { ApiError, filterLimits, filterValueKey, filterOptions, getVenuePage, getPlaces, maxApiInteger, minimumScoreOptions, scoreDimensions, scoreFilterKey, type Filters, type Place, type PlacePage, type VenuePage, type ScoreDimension } from './api'
-import { displayLabel, PhotoGallery, PlaceCard, StatusPanel, TadimetreScore, VisitDate } from './components'
+import { ApiError, RequestTimeoutError, filterLimits, filterValueKey, filterOptions, getVenuePage, getPlaces, maxApiInteger, minimumScoreOptions, scoreDimensions, scoreFilterKey, type Filters, type Place, type PlacePage, type VenuePage, type ScoreDimension } from './api'
+import { displayLabel, PhotoGallery, PlaceCard, PlaceCardSkeletonGrid, StatusPanel, TadimetreScore, VisitDate } from './components'
 import { PublicPhotoGallery } from './public-photo-gallery'
 import { Link, navigate } from './navigation'
 import { catalogueRoute, listUrl, pageSize, readFilters } from './routes'
@@ -14,39 +14,129 @@ type RequestState<T> =
   | { status: 'success'; data: T }
   | { status: 'error'; error: unknown }
 
-export function useRequest<T>(load: (signal: AbortSignal) => Promise<T>, enabled = true, initial?: T) {
+const defaultRequestTimeoutMs = 60_000
+export const maxUnverifiedSnapshotAgeMs = 6 * 60 * 60 * 1000
+
+export function isSnapshotExpired(snapshotAt: string | undefined, maxAgeMs = maxUnverifiedSnapshotAgeMs, nowMs = Date.now()) {
+  if (!snapshotAt) return true
+  const parsed = Date.parse(snapshotAt)
+  if (!Number.isFinite(parsed)) return true
+  return nowMs - parsed > maxAgeMs
+}
+
+export function snapshotRemainingMs(snapshotAt: string | undefined, maxAgeMs = maxUnverifiedSnapshotAgeMs, nowMs = Date.now()) {
+  if (!snapshotAt) return 0
+  const parsed = Date.parse(snapshotAt)
+  if (!Number.isFinite(parsed)) return 0
+  return Math.max(0, parsed + maxAgeMs - nowMs)
+}
+
+export function useRequest<T>(
+  load: (signal: AbortSignal) => Promise<T>,
+  enabled = true,
+  initial?: T,
+  revalidate = false,
+  timeoutMs = defaultRequestTimeoutMs,
+  snapshotAt?: string,
+) {
   const [state, setState] = useState<RequestState<T>>(() => initial === undefined
     ? { status: 'loading' }
     : { status: 'success', data: initial })
+  const [revalidationFailed, setRevalidationFailed] = useState(false)
+  const [verifiedLive, setVerifiedLive] = useState(() => initial !== undefined && !revalidate)
   const seeded = useRef(initial !== undefined ? load : null)
+  const loadedFor = useRef<((signal: AbortSignal) => Promise<T>) | null>(initial !== undefined ? load : null)
+  const verifiedLiveRef = useRef(initial !== undefined && !revalidate)
   const [attempt, setAttempt] = useState(0)
 
   useEffect(() => {
     if (!enabled) {
       seeded.current = null
+      loadedFor.current = null
+      verifiedLiveRef.current = false
+      setVerifiedLive(false)
+      setRevalidationFailed(false)
       return
     }
-    if (seeded.current === load && attempt === 0) return
+    const isSeededInitial = seeded.current === load && attempt === 0
+    if (isSeededInitial && !revalidate) return
     seeded.current = null
-    setState({ status: 'loading' })
+
+    const background = revalidate && loadedFor.current === load
+    if (!background) {
+      loadedFor.current = null
+      verifiedLiveRef.current = false
+      setVerifiedLive(false)
+      setState({ status: 'loading' })
+      setRevalidationFailed(false)
+    }
+
     const controller = new AbortController()
+    let timedOut = false
+    const timer = timeoutMs > 0 ? setTimeout(() => {
+      timedOut = true
+      controller.abort()
+    }, timeoutMs) : undefined
+
     load(controller.signal).then(
       (data) => {
-        if (!controller.signal.aborted) setState({ status: 'success', data })
+        if (timer !== undefined) clearTimeout(timer)
+        if (!controller.signal.aborted) {
+          loadedFor.current = load
+          verifiedLiveRef.current = true
+          setVerifiedLive(true)
+          setState({ status: 'success', data })
+          setRevalidationFailed(false)
+        }
       },
       (error: unknown) => {
-        if (!controller.signal.aborted) setState({ status: 'error', error })
+        if (timer !== undefined) clearTimeout(timer)
+        const resolvedError = timedOut ? new RequestTimeoutError() : error
+        if (controller.signal.aborted && !timedOut) return
+        if (background && (verifiedLiveRef.current || !isSnapshotExpired(snapshotAt))) {
+          setRevalidationFailed(true)
+        } else {
+          loadedFor.current = null
+          setRevalidationFailed(false)
+          setState({ status: 'error', error: resolvedError })
+        }
       },
     )
-    return () => controller.abort()
-  }, [load, attempt, enabled])
+    return () => {
+      if (timer !== undefined) clearTimeout(timer)
+      controller.abort()
+    }
+  }, [load, attempt, enabled, revalidate, timeoutMs, snapshotAt])
+
+  // Re-evaluate unverified static snapshots while the tab remains open after a failed refresh.
+  useEffect(() => {
+    if (!enabled || !revalidate || verifiedLive || !revalidationFailed || state.status !== 'success') return
+    const remaining = snapshotRemainingMs(snapshotAt)
+    const expire = () => {
+      loadedFor.current = null
+      setRevalidationFailed(false)
+      setState({ status: 'error', error: new RequestTimeoutError('Snapshot expired') })
+    }
+    if (remaining === 0) {
+      expire()
+      return
+    }
+    const timer = setTimeout(expire, remaining)
+    return () => clearTimeout(timer)
+  }, [enabled, revalidate, verifiedLive, revalidationFailed, state.status, snapshotAt])
 
   function retry() {
-    setState({ status: 'loading' })
+    setRevalidationFailed(false)
+    setState((current) => current.status === 'success' ? current : { status: 'loading' })
     setAttempt((previous) => previous + 1)
   }
 
-  return { state, retry }
+  return {
+    state,
+    retry,
+    revalidationFailed,
+    snapshotPending: revalidate && !verifiedLive && state.status === 'success',
+  }
 }
 
 function filterValues(values: string[], selected?: string) {
@@ -160,16 +250,17 @@ function FilterForm({ filters, catalogue }: { filters: Filters; catalogue: Catal
 function PlaceResults({ filters, offset, results }: {
   filters: Filters; offset: number; results: ReturnType<typeof useRequest<PlacePage>>
 }) {
-  const { state, retry } = results
+  const { state, retry, revalidationFailed, snapshotPending } = results
 
   if (state.status === 'loading') {
-    return <div className="results-loading"><StatusPanel>Mekanlar yükleniyor…</StatusPanel></div>
+    return <PlaceCardSkeletonGrid />
   }
   if (state.status === 'error') {
+    const timedOut = state.error instanceof RequestTimeoutError
     return (
       <StatusPanel error>
-        <p>Mekanlar yüklenemedi.</p>
-        <button className="text-link" onClick={retry}>Tekrar dene</button>
+        <p>{timedOut ? 'Sunucu yanıt vermedi. Bağlantı zaman aşımına uğradı.' : 'Mekanlar yüklenemedi.'}</p>
+        <button type="button" className="text-link" onClick={retry}>Tekrar dene</button>
       </StatusPanel>
     )
   }
@@ -180,9 +271,17 @@ function PlaceResults({ filters, offset, results }: {
 
   return (
     <>
+      {revalidationFailed && (
+        <p className="revalidation-notice" role="status">
+          Güncel liste şu an doğrulanamadı; son yayınlanan mekanlar gösteriliyor.{' '}
+          <button type="button" className="text-link" onClick={retry}>Tekrar dene</button>
+        </p>
+      )}
       {items.length ? (
         <div className="card-grid">
-          {items.map((place, index) => <PlaceCard key={place.id} place={place} from={from} first={index === 0} />)}
+          {items.map((place, index) => (
+            <PlaceCard key={place.id} place={place} from={from} first={index === 0} reviewPending={snapshotPending} />
+          ))}
         </div>
       ) : (
         <StatusPanel>
@@ -202,13 +301,19 @@ function PlaceResults({ filters, offset, results }: {
   )
 }
 
-export function useCatalogue(search: string, enabled: boolean, initial?: PlacePage) {
+export function useCatalogue(
+  search: string,
+  enabled: boolean,
+  initial?: PlacePage,
+  revalidate = false,
+  snapshotAt?: string,
+) {
   const { resultsUrl } = catalogueRoute(search)
   const load = useMemo(() => {
     const { filters, offset } = catalogueRoute(resultsUrl.slice(1))
     return (signal: AbortSignal) => getPlaces(filters, pageSize + 1, offset, signal)
   }, [resultsUrl])
-  const results = useRequest(load, enabled, initial)
+  const results = useRequest(load, enabled, initial, revalidate, defaultRequestTimeoutMs, snapshotAt)
   const { state, retry } = results
   const catalogue: Catalogue = {
     state: state.status === 'success' ? { status: 'success', data: filterOptions(state.data.options) } : state,

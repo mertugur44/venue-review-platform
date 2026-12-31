@@ -4,6 +4,7 @@ import unicodedata
 from collections.abc import AsyncIterator, Sequence
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation, localcontext
+from hashlib import sha256
 from typing import Annotated, Literal
 from xml.etree import ElementTree
 
@@ -22,6 +23,7 @@ from starlette.formparsers import MultiPartException
 from app.auth import AdminAreaAccess, require_admin, require_admin_area
 from app.categories import canonical_category, category_options
 from app.db import get_db
+from app.deploy_hook import trigger_frontend_deploy
 from app.models import Photo, Place, User, Venue
 from app.photo_storage import PhotoStorage, get_photo_storage, is_managed, managed_photo_url, thumbnail_response
 from app.place_queries import place_filter_conditions, public_fields, publication_fields
@@ -129,6 +131,52 @@ def editable_place(place_id: PlaceId, db: Database, access: PlaceAccess, version
     if access.role == "editor" and place.status != "draft":
         raise HTTPException(status_code=409, detail="Submitted venues are read-only for editors")
     return place
+
+
+def is_public_place(place: Place) -> bool:
+    return place.status == "published" and all(getattr(place, field) is not None for field in publication_fields)
+
+
+def page_one_snapshot_fingerprint(db: Session) -> str:
+    """Deterministic SHA-256 of the minimum page-1 public metadata embedded in static HTML."""
+    page = public_catalogue(db, CatalogueFilters(limit=13, offset=0))
+    normalized_items = []
+    for item in page["items"]:
+        normalized_items.append({
+            "id": item["id"],
+            "name": item["name"],
+            "city": item["city"],
+            "district": item["district"],
+            "category": item["category"],
+            "overall_rating": item["overall_rating"],
+            "last_visit_date": item["last_visit_date"],
+            "creator_label": item["creator_label"],
+            "photos": [
+                {"id": photo["id"], "url": photo["url"], "focal_point": photo["focal_point"]}
+                for photo in item["photos"][:1]
+            ],
+            "reviews": [
+                {
+                    "detail_path": review.detail_path,
+                    "reviewer_label": review.reviewer_label,
+                    "overall_rating": review.overall_rating,
+                    "last_visit_date": review.last_visit_date,
+                    "photos": [
+                        {"url": photo.url, "focal_point": photo.focal_point.model_dump() if photo.focal_point else None}
+                        for photo in review.photos[:1]
+                    ],
+                }
+                for review in item["reviews"]
+            ],
+        })
+    normalized_options = [dict(row) for row in page["options"]]
+    payload = json.dumps(
+        {"items": normalized_items, "options": normalized_options},
+        sort_keys=True,
+        ensure_ascii=False,
+        default=str,
+    )
+    return sha256(payload.encode("utf-8")).hexdigest()
 
 
 def place_view(place: Place, *, public: bool):
@@ -387,6 +435,7 @@ def save_place(
     if place.requires_review and status == "published" and place.status != "published":
         raise HTTPException(status_code=409, detail="Editor venues require approval before publishing")
 
+    was_public = place.id is not None and is_public_place(place)
     storage = get_photo_storage()
     written: list[str] = []
     removed: list[str | None] | None = None
@@ -428,6 +477,8 @@ def save_place(
         raise
     for key in removed or ():
         storage.delete(key)
+    if was_public or is_public_place(place):
+        trigger_frontend_deploy(page_one_snapshot_fingerprint(db), "place_saved")
     return place_view(place, public=False)
 
 
@@ -490,6 +541,7 @@ def transition_review(
     destination: Literal["pending_review", "published", "draft"],
 ):
     place = lock_versioned_place(db, place_id, access, version)
+    was_public = is_public_place(place)
     expected = "draft" if destination == "pending_review" else "pending_review"
     if place.status != expected:
         raise HTTPException(status_code=409, detail="Venue is not in the required review state")
@@ -504,6 +556,8 @@ def transition_review(
     place.status = destination
     mark_updated(db, place, access)
     db.commit()
+    if was_public or is_public_place(place):
+        trigger_frontend_deploy(page_one_snapshot_fingerprint(db), f"review_{destination}")
     return place_view(place, public=False)
 
 
@@ -710,10 +764,13 @@ def reject_place(place_id: PlaceId, db: Database, access: PlaceAccess, version: 
 @admin_router.delete("/{place_id}", status_code=204, dependencies=[Depends(require_admin)])
 def delete_place(place_id: PlaceId, db: Database) -> Response:
     place = find_place(db, place_id, lock=True)
+    was_public = is_public_place(place)
     keys = [photo.storage_key for photo in place.photos]
     storage = get_photo_storage()
     db.delete(place)
     db.commit()
     for key in keys:
         storage.delete(key)
+    if was_public:
+        trigger_frontend_deploy(page_one_snapshot_fingerprint(db), "place_deleted")
     return Response(status_code=204)
