@@ -1,7 +1,7 @@
-import { useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { type CatalogueItem, type FocalPoint, type Photo } from './api'
 import { Link } from './navigation'
-import { photoLayout } from './photo-layout'
+import { photoLayout, resolvePhotoSources } from './photo-layout'
 import './tadimetre.css'
 
 export function displayLabel(value: string) {
@@ -78,32 +78,49 @@ export function PhotoFrame({ photo, eager = false, fullSizeLabel, framed = false
   alt?: string
   frame?: 'card' | 'gallery'
 }) {
+  const imgRef = useRef<HTMLImageElement>(null)
+  const [failedThumbSrc, setFailedThumbSrc] = useState<string>()
   const [failedUrl, setFailedUrl] = useState<string>()
-  const url = photo?.url
-  const unavailable = Boolean(url && url === failedUrl)
+  const primary = resolvePhotoSources(photo, frame, true)
+  const useFallback = Boolean(primary?.isPublicThumbnail && failedThumbSrc === primary.src)
+  const resolved = useFallback ? resolvePhotoSources(photo, frame, false) : primary
+  const url = photo?.url ?? resolved?.src ?? null
+  const unavailable = Boolean(resolved && !resolved.isPublicThumbnail && resolved.src === failedUrl)
 
-  if (url && !unavailable) {
+  useEffect(() => {
+    const img = imgRef.current
+    if (!img || !resolved || unavailable) return
+    if (img.complete && img.naturalWidth === 0) {
+      if (resolved.isPublicThumbnail && photo?.url) setFailedThumbSrc(resolved.src)
+      else setFailedUrl(resolved.src)
+    }
+  }, [resolved?.src, resolved?.isPublicThumbnail, photo?.url, unavailable])
+
+  if (resolved && !unavailable) {
     const layout = frame && photoLayout[frame]
-    const responsive = layout && /^\/api\/v1\/places\/\d+\/photos\/\d+$/.test(url)
     const picture = (
       <div className="photo-frame">
         <img
-          src={url}
+          ref={imgRef}
+          src={resolved.src}
           alt={alt}
           width={layout?.width}
           height={layout?.height}
-          srcSet={responsive ? photoLayout.widths.map(width => url + '?width=' + width + ' ' + width + 'w').join(', ') : undefined}
-          sizes={responsive ? layout.sizes : undefined}
+          srcSet={resolved.srcSet}
+          sizes={resolved.sizes}
           fetchPriority={eager && layout ? 'high' : undefined}
           style={framed ? photoFramingStyle(photo?.focal_point) : undefined}
           loading={eager ? 'eager' : 'lazy'}
           decoding="async"
-          onError={() => setFailedUrl(url)}
+          onError={() => {
+            if (resolved.isPublicThumbnail && photo?.url) setFailedThumbSrc(resolved.src)
+            else setFailedUrl(resolved.src)
+          }}
         />
       </div>
     )
 
-    return fullSizeLabel ? (
+    return fullSizeLabel && url ? (
       <a href={url} className="gallery-image-link" target="_blank" rel="noreferrer" aria-label={fullSizeLabel}>
         {picture}
       </a>
@@ -113,7 +130,9 @@ export function PhotoFrame({ photo, eager = false, fullSizeLabel, framed = false
   return (
     <div className="photo-frame">
       <span className="photo-placeholder">
-        {unavailable ? 'Fotoğraf yüklenemedi' : 'Fotoğraf eklenmemiş'}
+        {unavailable || (primary?.isPublicThumbnail && failedThumbSrc === primary.src)
+          ? 'Fotoğraf yüklenemedi'
+          : 'Fotoğraf eklenmemiş'}
       </span>
     </div>
   )
@@ -131,7 +150,9 @@ export function VisitDate({ date, compact = false }: { date: string; compact?: b
   return <time dateTime={date}>{label}</time>
 }
 
-export function PlaceCard({ place, from, first }: { place: CatalogueItem; from: string; first: boolean }) {
+export function PlaceCard({ place, from, first, reviewPending = false }: {
+  place: CatalogueItem; from: string; first: boolean; reviewPending?: boolean
+}) {
   const { reviews } = place
   const [selectedPath, setSelectedPath] = useState<string>()
   const representativePath = `/mekanlar/${place.id}`
@@ -157,7 +178,9 @@ export function PlaceCard({ place, from, first }: { place: CatalogueItem; from: 
             {evaluation.last_visit_date && <VisitDate date={evaluation.last_visit_date} compact />}
             {creatorLabel && <span>{creatorLabel}</span>}
           </p>
-          {review && <p className="card-review">{review}</p>}
+          {review
+            ? <p className="card-review">{review}</p>
+            : reviewPending && <p className="card-review card-review--pending" aria-hidden="true" />}
         </div>
       </Link>
       {hasMultipleReviews && (
@@ -212,6 +235,36 @@ export function PhotoGallery({ photos }: { photos: Photo[] }) {
         ))}
       </div>
     </section>
+  )
+}
+
+export function PlaceCardSkeletonGrid({ count = 8 }: { count?: number }) {
+  return (
+    <div className="results-loading" role="status" aria-live="polite" aria-busy="true">
+      <span className="sr-only">Mekanlar yükleniyor…</span>
+      <div className="card-grid card-grid--skeleton" aria-hidden="true">
+        {Array.from({ length: count }, (_, index) => (
+          <article className="place-card place-card--skeleton" key={index}>
+            <div className="card-link">
+              <div className="photo-frame skeleton-block" />
+              <div className="card-content">
+                <div className="skeleton-line skeleton-line--title" />
+                <div className="skeleton-meta">
+                  <span className="skeleton-line skeleton-line--category" />
+                  <span className="skeleton-line skeleton-line--location" />
+                </div>
+                <div className="skeleton-badge" />
+                <div className="skeleton-line skeleton-line--visit" />
+                <div className="skeleton-review">
+                  <span className="skeleton-line" />
+                  <span className="skeleton-line skeleton-line--short" />
+                </div>
+              </div>
+            </div>
+          </article>
+        ))}
+      </div>
+    </div>
   )
 }
 

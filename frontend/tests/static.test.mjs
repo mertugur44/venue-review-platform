@@ -6,13 +6,15 @@ import { getVenuePage } from '../src/api.ts'
 
 const file = name => readFile(new URL('../dist/' + name, import.meta.url), 'utf8')
 
-test('the static build renders stable pages without storing live editorial data', async () => {
+test('the static build renders stable pages without storing live editorial data when snapshot origin is unset', async () => {
   const home = await file('index.html')
   assert.match(home, /<h1[^>]*>Gitmeye değer mi/)
   assert.match(home, /rel="canonical" href="https:\/\/tadimetre.com\/"/)
   assert.match(home, /<form [^>]*role="search"/)
   assert.match(home, /href="\/gizlilik"/)
-  assert.doesNotMatch(home, /"catalogue":|\/mekanlar\/\d+/)
+  if (!process.env.PRERENDER_API_ORIGIN) {
+    assert.doesNotMatch(home, /"catalogue":|\/mekanlar\/\d+/)
+  }
   const privacy = await file('gizlilik.html')
   assert.match(privacy, /<h1[^>]*>Gizlilik ve çerezler/)
   assert.match(privacy, /rel="canonical" href="https:\/\/tadimetre.com\/gizlilik"/)
