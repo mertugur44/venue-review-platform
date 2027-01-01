@@ -7,6 +7,10 @@ class IncompleteCompletion(ValueError):
     """The provider answered without a complete JSON document."""
 
 
+class TruncatedCompletion(IncompleteCompletion):
+    """The provider reached max_completion_tokens before finishing the JSON plan."""
+
+
 class LLMProvider(Protocol):
     model_id: str
 

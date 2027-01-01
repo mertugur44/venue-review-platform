@@ -16,7 +16,7 @@ from app.rag.providers import http
 from app.rag.providers.embeddings.hosted import HostedEmbeddingProvider
 from app.rag.providers.http import JsonEndpoint
 from app.rag.providers.llm.hosted import HostedLLMProvider
-from app.rag.providers.llm.interface import IncompleteCompletion
+from app.rag.providers.llm.interface import IncompleteCompletion, TruncatedCompletion
 from test_semantic_search import add_place
 
 
@@ -270,7 +270,109 @@ def test_hosted_llm_logs_latency_and_tokens_without_prompt_text(monkeypatch, cap
     assert "finish=stop" in caplog.text
     assert "ms=" in caplog.text
     assert "prompt_tokens=1200 completion_tokens=85 cached_tokens=900 reasoning_tokens=40" in caplog.text
+    assert "content_chars=22 reasoning_chars=None" in caplog.text
     assert "gizli-prompt-metni" not in caplog.text
+
+
+def test_hosted_llm_distinguishes_truncation_without_thinking_and_char_counts(monkeypatch, hosted_env, caplog):
+    # Default production reasoning configuration remains preserved ("low", 1024).
+    default_settings = factory.get_generation_loader()()
+    assert default_settings.provider.reasoning_effort == "low"
+    assert default_settings.provider.max_completion_tokens == 1024
+    assert default_settings.provider.thinking_enabled is True
+
+    # without_thinking() preserves provider settings while switching to enable_thinking=False.
+    seen_bodies = []
+
+    def post_ok(self, path, body, **kwargs):
+        seen_bodies.append(body)
+        return {
+            "choices": [{
+                "finish_reason": "stop",
+                "message": {"content": '{"action":"recommend"}', "reasoning_content": ""},
+            }],
+            "usage": {"prompt_tokens": 900, "completion_tokens": 20},
+        }
+
+    monkeypatch.setattr(JsonEndpoint, "post", post_ok)
+    fallback_provider = default_settings.provider.without_thinking()
+    assert fallback_provider.thinking_enabled is False
+    with caplog.at_level("INFO", logger="app.rag.providers.llm"):
+        assert fallback_provider.complete([{"role": "user", "content": "x"}], schema={}, timeout=5) == '{"action":"recommend"}'
+    assert seen_bodies == [{
+        "model": "test-chat",
+        "messages": [{"role": "user", "content": "x"}],
+        "temperature": 0,
+        "stream": False,
+        "chat_template_kwargs": {"enable_thinking": False},
+        "max_completion_tokens": 1024,
+        "response_format": {"type": "json_object"},
+    }]
+    # Empty string reasoning_content is logged as 0 (distinct from None/unavailable).
+    assert "content_chars=22 reasoning_chars=0" in caplog.text
+
+    # finish_reason="length" raises TruncatedCompletion across absent, null, empty, and partial content.
+    for message_payload, expected_content_chars in [
+        ({"role": "assistant", "reasoning_content": "gizli-ic-dusunce"}, None),
+        ({"content": None, "reasoning_content": "gizli-ic-dusunce"}, None),
+        ({"content": "", "reasoning_content": "gizli-ic-dusunce"}, 0),
+        ({"content": '{"action":', "reasoning_content": "gizli-ic-dusunce"}, 10),
+    ]:
+        caplog.clear()
+        monkeypatch.setattr(JsonEndpoint, "post", lambda *args, msg=message_payload, **kwargs: {
+            "choices": [{"finish_reason": "length", "message": msg}],
+            "usage": {"prompt_tokens": 2100, "completion_tokens": 1024},
+        })
+        with caplog.at_level("INFO", logger="app.rag.providers.llm"), pytest.raises(TruncatedCompletion):
+            default_settings.provider.complete([], schema={}, timeout=5)
+        assert "finish=length" in caplog.text
+        assert "prompt_tokens=2100 completion_tokens=1024" in caplog.text
+        assert f"content_chars={expected_content_chars} reasoning_chars=16" in caplog.text
+        assert "gizli-ic-dusunce" not in caplog.text
+
+    # End-to-end request_plan fallback triggers thinking-off when finish=length omits "content".
+    from app.assistant.planner import request_plan
+    from app.rag.providers.llm.interface import GenerationSettings
+
+    posted_bodies = []
+
+    def post_truncate_then_ok(self, path, body, **kwargs):
+        posted_bodies.append(body)
+        if len(posted_bodies) == 1:
+            return {
+                "choices": [{"finish_reason": "length", "message": {"role": "assistant", "reasoning_content": "thinking"}}],
+                "usage": {"prompt_tokens": 2100, "completion_tokens": 1024},
+            }
+        return {
+            "choices": [{"finish_reason": "stop", "message": {"content": '{"action":"recommend"}'}}],
+            "usage": {"prompt_tokens": 2100, "completion_tokens": 12},
+        }
+
+    monkeypatch.setattr(JsonEndpoint, "post", post_truncate_then_ok)
+    plan = request_plan(GenerationSettings(default_settings.provider, timeout=20), [{"role": "user", "content": "x"}])
+    assert plan.action == "recommend"
+    assert len(posted_bodies) == 2
+    assert posted_bodies[0].get("reasoning_effort") == "low"
+    assert posted_bodies[1].get("chat_template_kwargs") == {"enable_thinking": False}
+    assert "reasoning_effort" not in posted_bodies[1]
+
+    # Alternate "reasoning" field works and non-string / missing values map to None (unavailable).
+    caplog.clear()
+    monkeypatch.setattr(JsonEndpoint, "post", lambda *args, **kwargs: {
+        "choices": [{"finish_reason": "stop", "message": {"content": "{}", "reasoning": "abc"}}],
+    })
+    with caplog.at_level("INFO", logger="app.rag.providers.llm"):
+        default_settings.provider.complete([], schema={}, timeout=5)
+    assert "content_chars=2 reasoning_chars=3" in caplog.text and "abc" not in caplog.text
+
+    caplog.clear()
+    monkeypatch.setattr(JsonEndpoint, "post", lambda *args, **kwargs: {
+        "choices": [{"finish_reason": "content_filter", "message": {"content": None, "reasoning_content": 123}}],
+    })
+    with caplog.at_level("INFO", logger="app.rag.providers.llm"), pytest.raises(IncompleteCompletion) as exc_info:
+        default_settings.provider.complete([], schema={}, timeout=5)
+    assert not isinstance(exc_info.value, TruncatedCompletion)
+    assert "content_chars=None reasoning_chars=None" in caplog.text
 
 
 def test_hosted_llm_sanitizes_untrusted_finish_reason_and_token_counters(monkeypatch, caplog):

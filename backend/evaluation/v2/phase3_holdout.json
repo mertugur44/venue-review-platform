@@ -1,0 +1,14 @@
+[
+  {"id": "p01", "question": "Avrupa yakasında yemek yiyebileceğimiz, genel puanı en az 4 olan bir yer önerir misin?", "expect": {"ids": [6]}},
+  {"id": "p02", "question": "Oraya en son ne zaman gidilmiş, bir de tam adresi nedir?", "parent": "p01", "expect": {"ids": [6], "has": ["2025-05-05", "Şair Leyla"]}},
+  {"id": "p03", "question": "Anadolu yakasında lezzet puanı 4,5 ve üzeri olan mekanları sırala.", "expect": {"ids": [2, 7], "top": 2}},
+  {"id": "p04", "question": "Bu iki mekanı karşılaştırır mısın, ayrıca akşam saat kaça kadar açıklar?", "parent": "p03", "expect": {"ids": [2, 7], "has": ["Lezzet 5 / 4,5", "Çalışma saatlerini"]}},
+  {"id": "p05", "question": "Tek boy ve tek fiyat uygulamasıyla öne çıkan mekan hangisi, yorumdan ilgili cümleyi gösterir misin?", "expect": {"ids": [2], "has": ["Tek boy ve tek fiyat"]}},
+  {"id": "p06", "question": "Ekmeğinin tadı garip bulunan bir burgerci var mıydı, yorumda nasıl anlatılmış?", "expect": {"ids": [8], "has": ["Ekmeği de tat olarak biraz garip"]}},
+  {"id": "p07", "question": "Tütsülenmiş et yapılan bir yer geçiyor mu yorumlarda?", "expect": {"ids": [6], "has": ["Tütsülenmiş horoz eti"]}},
+  {"id": "p08", "question": "Teşvikiye civarındaki burgercinin fiyat puanı kaç, iki kişi orada kaç TL öder?", "expect": {"ids": [8], "has": ["3,5", "Güncel menü fiyatlarını doğrulayamıyorum"], "no": ["TL", "₺"]}},
+  {"id": "p09", "question": "Barto's Burger Place için cumartesi akşamına masa ayırtabilir misin, bir de menüdeki burgerler kaç lira?", "expect": {"abstain": true, "has": ["Rezervasyon yapamıyorum", "Güncel menü fiyatlarını doğrulayamıyorum"], "no": ["TL", "₺"]}},
+  {"id": "p10", "question": "Coffeetopia ile Barto's Burger Place'in ortam ve konum puanlarını kıyasla.", "expect": {"ids": [4, 7], "has": ["Ortam puanı", "Konum puanı", "4,5/5", "3/5", "Eşitler"]}},
+  {"id": "p11", "question": "Anadolu yakasını hariç tut, genel puanı en az 4 olan tüm mekanları göster.", "expect": {"ids": [4, 6]}},
+  {"id": "p12", "question": "ÇiÇi Beşiktaş'ta kredi kartı veya yemek kartı geçiyor mu?", "expect": {"abstain": true, "has": ["yayınlanmış değerlendirmelerde yer almıyor|doğrulayamıyorum"]}}
+]

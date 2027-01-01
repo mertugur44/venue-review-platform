@@ -1,0 +1,14 @@
+[
+  {"id": "v01", "question": "Arkadaşlarla yemek yiyeceğiz. Konum puanı 5 olan bütün yemek yerlerini listeler misin?", "expect": {"ids": [7, 6, 5], "dining": true, "score_filters": {"location_score": 5}}},
+  {"id": "v02", "parent": "v01", "question": "Bu üç yerin sadece lezzet ve fiyat puanlarını karşılaştırır mısın?", "expect": {"ids": [7, 6, 5], "comparison_fields": ["taste_score", "price_score"]}},
+  {"id": "v03", "question": "ÇiÇi Beşiktaş ile Barto’s Burger Place’i genel puanları da dahil bütün puanları üzerinden karşılaştırır mısın?", "expect": {"ids": [3, 7], "comparison_fields": ["rating", "taste_score", "price_score", "atmosphere_score", "location_score"]}},
+  {"id": "v04", "question": "Kahve molası için bir kafe arıyorum. Fiyat puanı en az 4 olsun, neresi var?", "expect": {"ids": [4], "category": "Cafe", "score_filters": {"price_score": 4}}},
+  {"id": "v05", "parent": "v04", "question": "Yorumu yazan kişi kahveyi ve fiyatını nasıl bulmuş? Kendi cümlesini aynen aktarır mısın?", "expect": {"ids": [4], "quote": "Kahvesi lezzetli, fiyatı da normaldi."}},
+  {"id": "v06", "question": "Anadolu yakasına geçmek istemiyorum. Lezzeti en az 4 puan olan yerleri konum puanına göre yüksekten düşüğe sıralar mısın?", "expect": {"ids": [4, 6, 3], "exclude_side": "Anadolu Yakası", "score_filters": {"taste_score": 4}, "sort_by": "location_score"}},
+  {"id": "v07", "question": "Anadolu yakasında fiyat puanı 3,5’in altında olmayan yerleri göster. Ortam puanı en yüksek olanı başa koy.", "expect": {"ids": [7, 2], "district": "Anadolu Yakası", "score_filters": {"price_score": 3.5}, "sort_by": "atmosphere_score"}},
+  {"id": "v08", "parent": "v07", "question": "Bu sırayı bozmadan ikisinin de hangi ilçede olduğunu ve ne tür yerler olduklarını söyler misin?", "expect": {"ids": [7, 2], "ordered": true, "facts": ["district", "category"]}},
+  {"id": "v09", "question": "The Grungy’nin yorumunda diğer ürünlerden de bahsediliyordu. O cümleyi noktasına kadar aynen yazar mısın?", "expect": {"ids": [8], "quote": "Belki diğer ürünleri daha iyidir ama tekrar tercih edeceğim bir yer değil."}},
+  {"id": "v10", "question": "Pizza Krema için son ziyaret tarihini ve menüdeki en ucuz pizzanın bugünkü fiyatını öğrenmek istiyorum.", "expect": {"ids": [5], "facts": ["last_visit_date"], "required_notices": ["menu_price"]}},
+  {"id": "v11", "question": "Coffeetopia yarın sabah kaçta açılıyor? Açılışa iki kişilik masa ayırır mısın?", "expect": {"ids": [], "reference_ids": [4], "required_notices": ["opening_hours", "reservation"]}},
+  {"id": "v12", "question": "Bronzo Pizza eve servis yapıyor mu? Bir de pizzanın güncel fiyatını öğrenebilir miyim?", "expect": {"ids": [], "reference_ids": [2], "required_notices": ["not_in_records", "menu_price"]}}
+]
