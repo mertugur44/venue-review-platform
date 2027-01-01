@@ -156,3 +156,79 @@ def test_trusted_proxy_and_malformed_forwarded_values(limiter_settings, service_
     assert chat(forwarded="unknown-a", **options).status_code == 200
     assert chat(forwarded="unknown-b", **options).status_code == 429
     assert len(service_calls) == 3
+
+
+def test_redis_client_uses_bounded_timeouts_and_disables_mutating_retries():
+    rate_limit.redis_client.cache_clear()
+    client = rate_limit.redis_client("redis://127.0.0.1:6379/0")
+    try:
+        kwargs = client.connection_pool.connection_kwargs
+        assert kwargs["socket_connect_timeout"] == rate_limit.REDIS_CONNECT_TIMEOUT_SECONDS == 1.5
+        assert kwargs["socket_timeout"] == rate_limit.REDIS_SOCKET_TIMEOUT_SECONDS == 1.5
+        assert kwargs["health_check_interval"] == rate_limit.REDIS_HEALTH_CHECK_INTERVAL == 30
+        assert kwargs["retry"]._retries == 0
+        assert not kwargs.get("retry_on_error")
+    finally:
+        rate_limit.redis_client.cache_clear()
+
+
+def test_redis_lost_response_after_mutation_is_not_replayed_and_fails_closed(redis_store, service_calls, monkeypatch):
+    from redis.exceptions import TimeoutError as RedisTimeoutError
+
+    real_client, prefix = redis_store
+
+    class LostResponseRedis:
+        def __init__(self):
+            self.calls = 0
+
+        def eval(self, *args, **kwargs):
+            self.calls += 1
+            # Execute the real atomic Lua mutation on Redis, then simulate losing the response.
+            real_client.eval(*args, **kwargs)
+            raise RedisTimeoutError("response lost after write")
+
+    proxy = LostResponseRedis()
+    monkeypatch.setattr(rate_limit, "redis_client", lambda _url: proxy)
+    monkeypatch.setattr(rate_limit, "next_redis_warning", 0)
+    response = chat()
+    assert response.status_code == 503
+    assert response.headers["Retry-After"] == "5"
+    assert service_calls == []
+    assert proxy.calls == 1
+    assert int(real_client.get(f"{prefix}:global")) == 1
+
+
+def test_redis_failure_never_falls_back_to_process_local_limiter(limiter_settings, service_calls, monkeypatch):
+    from redis.exceptions import ConnectionError as RedisConnectionError
+
+    class FailingRedis:
+        def __init__(self):
+            self.calls = 0
+
+        def eval(self, *args, **kwargs):
+            self.calls += 1
+            raise RedisConnectionError("transient drop")
+
+    failing = FailingRedis()
+    monkeypatch.setenv("REDIS_URL", "redis://127.0.0.1:6379/0")
+    monkeypatch.setattr(rate_limit, "redis_client", lambda _url: failing)
+    monkeypatch.setattr(rate_limit, "next_redis_warning", 0)
+    response = chat()
+    assert response.status_code == 503
+    assert response.headers["Retry-After"] == "5"
+    assert service_calls == []
+    assert failing.calls == 1
+
+
+def test_rate_limit_rejects_already_exhausted_deadline(limiter_settings, service_calls, monkeypatch):
+    from starlette.requests import Request
+
+    class NeverCalledRedis:
+        def eval(self, *args, **kwargs):
+            raise AssertionError("Redis must not be called after deadline")
+
+    monkeypatch.setenv("REDIS_URL", "redis://127.0.0.1:6379/0")
+    monkeypatch.setattr(rate_limit, "redis_client", lambda _url: NeverCalledRedis())
+    request = Request({"type": "http", "method": "POST", "path": CHAT, "headers": [], "client": ("198.51.100.9", 1234)})
+    with pytest.raises(TimeoutError):
+        rate_limit.enforce_rate_limit(request, deadline=10.0, clock=lambda: 10.5)

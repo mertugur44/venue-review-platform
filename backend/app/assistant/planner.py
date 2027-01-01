@@ -1,20 +1,34 @@
 """Ask the hosted model what the user wants. The plan names filters, venues and sentences, never facts."""
 import json
 import logging
+import ssl
 from collections.abc import Sequence
-from time import perf_counter
+from http.client import HTTPException
+from threading import Event
+from time import perf_counter, sleep
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from app.assistant.catalogue import Entry
 from app.assistant.schemas import ConversationState, Filters, ScoreField
-from app.rag.providers.http import ProviderError
+from app.rag.providers.http import OUT_OF_CAPACITY, ProviderError
 from app.rag.providers.llm.interface import GenerationSettings, IncompleteCompletion
 
 
 logger = logging.getLogger(__name__)
 MIN_RETRY_SECONDS = 3
+RETRY_BACKOFF_SECONDS = 0.5
+TRANSIENT_ERRORS = (ConnectionError, HTTPException, ssl.SSLError)
+PARSE_ERRORS = (ValidationError, IncompleteCompletion, json.JSONDecodeError)
+
+
+class ClientDisconnected(RuntimeError):
+    """Raised when the HTTP client disconnects before a subsequent backend step begins."""
+
+    def __init__(self, stage: str):
+        super().__init__(stage)
+        self.stage = stage
 Attribute = ScoreField | Literal["address", "district", "category", "visit_date"]
 Topic = Literal[
     "reservation", "menu_price", "opening_hours", "not_in_records", "out_of_scope", "greeting", "capabilities",
@@ -167,26 +181,121 @@ def parse_plan(raw: str) -> Plan:
     return Plan.model_validate_json(raw[start:end + 1])
 
 
-def request_plan(settings: GenerationSettings, messages: list[dict]) -> Plan:
-    """Retry one malformed or failed completion within the same deadline.
+def _failure_reason(exc: Exception) -> str:
+    if isinstance(exc, TimeoutError):
+        return "timeout"
+    if isinstance(exc, ProviderError):
+        if exc.daily_quota_exhausted:
+            return "provider_daily_quota_exhausted"
+        if exc.code == OUT_OF_CAPACITY:
+            return "provider_capacity"
+        if exc.rate_limited:
+            return "provider_rate_limited"
+        return "provider_5xx" if exc.status >= 500 else "provider_rejected"
+    if isinstance(exc, IncompleteCompletion):
+        return "incomplete_completion"
+    if isinstance(exc, (ValidationError, json.JSONDecodeError)):
+        return "invalid_plan"
+    if isinstance(exc, TRANSIENT_ERRORS):
+        return "transport_error"
+    return "unexpected_error"
 
-    Timeouts are not retried, and neither are refusals that a second call cannot change, such as a spent allowance.
+
+def _is_retryable(exc: Exception) -> bool:
+    if isinstance(exc, TimeoutError):
+        return False
+    if isinstance(exc, ProviderError):
+        return exc.retryable
+    return isinstance(exc, (*TRANSIENT_ERRORS, *PARSE_ERRORS))
+
+
+def _retry_delay(exc: Exception, remaining: float) -> float | None:
+    """Return the required backoff delay in seconds, or None if a retry cannot fit in the deadline."""
+    if remaining < MIN_RETRY_SECONDS:
+        return None
+    if isinstance(exc, ProviderError) and exc.retry_after_directive is not None:
+        directive = exc.retry_after_directive
+        if directive.exceeds_cap or directive.seconds is None:
+            return None
+        if directive.seconds > remaining:
+            return None
+        required = float(directive.seconds)
+        return required if required + MIN_RETRY_SECONDS <= remaining else None
+    if not isinstance(exc, (ProviderError, *TRANSIENT_ERRORS)):
+        return 0.0
+    available = remaining - MIN_RETRY_SECONDS
+    return min(RETRY_BACKOFF_SECONDS, available) if available > 0 else 0.0
+
+
+def wait_backoff(delay: float, disconnected: Event | None = None) -> None:
+    if disconnected is not None:
+        if disconnected.wait(delay):
+            raise ClientDisconnected("retry_backoff")
+        return
+    sleep(delay)
+
+
+def request_plan(
+    settings: GenerationSettings,
+    messages: list[dict],
+    *,
+    deadline: float | None = None,
+    disconnected: Event | None = None,
+) -> Plan:
+    """Retry at most one genuinely transient or malformed completion within the shared deadline.
+
+    Timeouts, confirmed daily quota exhaustion, and unknown 429 refusals are never retried.
+    Enforcing the deadline rejects late responses on the backend; it does not cancel an
+    in-flight upstream inference that Cloudflare has already accepted.
     """
     started = perf_counter()
-    deadline = started + settings.timeout
+    effective_deadline = min(deadline, started + settings.timeout) if deadline is not None else started + settings.timeout
     attempt = 1
     while True:
+        if disconnected is not None and disconnected.is_set():
+            raise ClientDisconnected(f"plan_attempt_{attempt}")
+        remaining = effective_deadline - perf_counter()
+        if remaining <= 0:
+            raise TimeoutError("Assistant plan deadline exhausted")
+        attempt_started = perf_counter()
         try:
-            plan = parse_plan(settings.provider.complete(
-                messages, schema=SCHEMA, timeout=deadline - perf_counter(),
-            ))
-            logger.info("Assistant plan action=%s attempt=%d ms=%.1f",
-                        plan.action, attempt, (perf_counter() - started) * 1000)
+            raw = settings.provider.complete(messages, schema=SCHEMA, timeout=remaining)
+            if perf_counter() >= effective_deadline:
+                raise TimeoutError("Assistant plan completed after deadline")
+            plan = parse_plan(raw)
+            if perf_counter() >= effective_deadline:
+                raise TimeoutError("Assistant plan completed after deadline")
+            logger.info(
+                "Assistant plan action=%s attempt=%d attempt_ms=%.1f total_ms=%.1f",
+                plan.action, attempt, (perf_counter() - attempt_started) * 1000, (perf_counter() - started) * 1000,
+            )
             return plan
-        except (ValidationError, IncompleteCompletion, RuntimeError, ConnectionError) as exc:
-            logger.warning("Assistant plan rejected kind=%s attempt=%d ms=%.1f",
-                           type(exc).__name__, attempt, (perf_counter() - started) * 1000)
-            refused = isinstance(exc, ProviderError) and not exc.retryable
-            if refused or attempt == 2 or deadline - perf_counter() < MIN_RETRY_SECONDS:
+        except Exception as exc:
+            now = perf_counter()
+            attempt_ms = (now - attempt_started) * 1000
+            total_ms = (now - started) * 1000
+            remaining = max(0.0, effective_deadline - now)
+            reason = _failure_reason(exc)
+            if disconnected is not None and disconnected.is_set():
+                raise ClientDisconnected(f"plan_after_attempt_{attempt}") from exc
+            delay = _retry_delay(exc, remaining) if (attempt == 1 and _is_retryable(exc)) else None
+            will_retry = delay is not None
+            provider_meta = (
+                f" status={exc.status} code={exc.code} retry_after={exc.retry_after}"
+                if isinstance(exc, ProviderError) else ""
+            )
+            logger.warning(
+                "Assistant plan failed reason=%s kind=%s attempt=%d will_retry=%s backoff_ms=%.0f "
+                "attempt_ms=%.1f total_ms=%.1f remaining_ms=%.1f%s",
+                reason, type(exc).__name__, attempt, will_retry, (delay or 0.0) * 1000,
+                attempt_ms, total_ms, remaining * 1000, provider_meta,
+            )
+            if not will_retry:
                 raise
+            if delay > 0:
+                wait_backoff(delay, disconnected)
+            if disconnected is not None and disconnected.is_set():
+                raise ClientDisconnected("plan_before_retry") from exc
+            if effective_deadline - perf_counter() <= 0:
+                raise TimeoutError("Assistant plan deadline exhausted") from exc
             attempt += 1

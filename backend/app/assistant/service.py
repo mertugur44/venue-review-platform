@@ -1,15 +1,19 @@
 """Answer one chat turn: the model plans, the server filters, verifies and writes every fact."""
 import logging
+import ssl
 from collections.abc import Sequence
+from contextvars import ContextVar
 from decimal import Decimal
-from threading import BoundedSemaphore
+from http.client import HTTPException
+from threading import BoundedSemaphore, Event
 
 from pydantic import TypeAdapter, ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.assistant.catalogue import Entry, load_catalogue, matches, reviews_in_scope
-from app.assistant.planner import Plan, build_messages, request_plan
+from app.assistant import planner as assistant_planner
+from app.assistant.catalogue import Entry, load_catalogue, matches, normalize_category, reviews_in_scope
+from app.assistant.planner import ClientDisconnected, Plan, build_messages, request_plan
 from app.assistant.schemas import (
     MAX_ANSWER_LENGTH, MAX_SEEN_VENUES, MAX_SNIPPET_LENGTH, MAX_SOURCES, MAX_TURN_TEXT, MAX_TURNS, AppliedFilter,
     ChatRequest, ChatResult, ConversationState, ConversationTurn, Filters, HistoryTurn, NoEvidence, Retrieved,
@@ -21,6 +25,7 @@ from app.photo_storage import is_managed, managed_photo_url
 from app.place_queries import public_fields
 from app.places import public_router
 from app.rag.embeddings import EmbeddingLoader
+from app.rag.providers.http import OUT_OF_CAPACITY, ProviderError
 from app.rag.providers.llm.interface import GenerationLoader
 from app.schemas import PhotoUrl
 from app.venue_scores import SCORE_DIMENSIONS, VALID_SCORES
@@ -29,6 +34,8 @@ from app.venue_scores import SCORE_DIMENSIONS, VALID_SCORES
 logger = logging.getLogger(__name__)
 # Each request waits on the provider in its own worker thread. Leave threads for the rest of the site.
 model_slots = BoundedSemaphore(8)
+current_deadline: ContextVar[float | None] = ContextVar("assistant_deadline", default=None)
+current_disconnected: ContextVar[Event | None] = ContextVar("assistant_disconnected", default=None)
 photo_url = TypeAdapter(PhotoUrl)
 LABELS: dict[ScoreField, str] = {
     "rating": "Genel", "taste_score": "Lezzet", "price_score": "Fiyat", "atmosphere_score": "Ortam",
@@ -48,8 +55,43 @@ UNAVAILABLE = {
 }
 
 
+TRANSIENT_RETRY_AFTER = 5
+QUOTA_EXHAUSTED_MESSAGE = "Mekan Asistanı'nın günlük kullanım kotası doldu. Yarın tekrar deneyebilirsin."
+RATE_LIMITED_MESSAGE = "Mekan Asistanı şu anda yoğun. Biraz sonra tekrar deneyebilirsin."
+TIMEOUT_MESSAGE = "Mekan Asistanı yanıt vermekte gecikti. Biraz sonra tekrar deneyebilirsin."
+
+
 class AssistantUnavailable(RuntimeError):
-    pass
+    def __init__(self, reason: str, *, message: str | None = None, retry_after: int | None = None):
+        super().__init__(reason)
+        self.reason = reason
+        self.message = message
+        self.retry_after = retry_after
+
+
+def _unavailable_for(exc: Exception) -> AssistantUnavailable:
+    if isinstance(exc, TimeoutError):
+        return AssistantUnavailable("provider_timeout", message=TIMEOUT_MESSAGE, retry_after=TRANSIENT_RETRY_AFTER)
+    if isinstance(exc, ProviderError):
+        retry_after = (
+            exc.retry_after if exc.retry_after_directive is not None else TRANSIENT_RETRY_AFTER
+        )
+        if exc.daily_quota_exhausted:
+            return AssistantUnavailable(
+                "provider_daily_quota_exhausted", message=QUOTA_EXHAUSTED_MESSAGE, retry_after=exc.retry_after,
+            )
+        if exc.code == OUT_OF_CAPACITY:
+            return AssistantUnavailable("provider_capacity", retry_after=retry_after)
+        if exc.rate_limited:
+            return AssistantUnavailable(
+                "provider_rate_limited", message=RATE_LIMITED_MESSAGE, retry_after=retry_after,
+            )
+        if exc.retryable:
+            return AssistantUnavailable("provider_5xx", retry_after=retry_after)
+        return AssistantUnavailable("provider_rejected")
+    if isinstance(exc, (ConnectionError, HTTPException, ssl.SSLError)):
+        return AssistantUnavailable("transport_error", retry_after=TRANSIENT_RETRY_AFTER)
+    return AssistantUnavailable("plan", retry_after=TRANSIENT_RETRY_AFTER)
 
 
 def number(value: Decimal | float) -> str:
@@ -163,8 +205,9 @@ def _reply_filters(filters: Filters, catalogue: Sequence[Entry]) -> dict:
         ("district", "İlçe", filters.districts), ("category", "Kategori", filters.categories),
     ):
         if len(values) == 1:
-            published = {category_key(getattr(entry, kind)): getattr(entry, kind) for entry in catalogue}
-            applied.append(AppliedFilter(type=kind, label=label, value=published.get(category_key(values[0]), values[0])))
+            normalize = normalize_category if kind == "category" else category_key
+            published = {normalize(getattr(entry, kind)): getattr(entry, kind) for entry in catalogue}
+            applied.append(AppliedFilter(type=kind, label=label, value=published.get(normalize(values[0]), values[0])))
     scores = {
         item.field: item.value for item in filters.scores
         if item.field != "rating" and item.op in (">=", "=") and item.value in VALID_SCORES
@@ -373,9 +416,26 @@ def _next_state(
     )
 
 
+def _check_budget(deadline: float, stage: str, disconnected: Event | None) -> None:
+    if disconnected is not None and disconnected.is_set():
+        raise ClientDisconnected(stage)
+    if assistant_planner.perf_counter() >= deadline:
+        raise TimeoutError(f"Assistant deadline exhausted at {stage}")
+
+
 def respond(
-    db: Session, request: ChatRequest, loader: EmbeddingLoader, generation_loader: GenerationLoader,
+    db: Session,
+    request: ChatRequest,
+    loader: EmbeddingLoader,
+    generation_loader: GenerationLoader,
+    *,
+    deadline: float | None = None,
+    disconnected: Event | None = None,
 ) -> ChatResult:
+    clock = assistant_planner.perf_counter
+    started = clock()
+    active_deadline = deadline if deadline is not None else current_deadline.get()
+    active_disconnected = disconnected if disconnected is not None else current_disconnected.get()
     state = _legacy_state(request.conversation, request.history)
     try:
         settings = generation_loader()
@@ -383,24 +443,64 @@ def respond(
         raise AssistantUnavailable("generation_setup") from exc
     if settings is None:
         raise AssistantUnavailable("generation_not_configured")
-    planned = load_catalogue(db)
-    reviews = reviews_in_scope(db, planned, request.message, set(state.reference_ids), loader)
-    # Do not hold a transaction open while waiting for the provider.
-    db.rollback()
-    if not model_slots.acquire(blocking=False):
-        raise AssistantUnavailable("model_busy")
+    effective_deadline = (
+        min(active_deadline, started + settings.timeout)
+        if active_deadline is not None else started + settings.timeout
+    )
+    def _cancel_guard(stage: str) -> None:
+        if active_disconnected is not None and active_disconnected.is_set():
+            raise ClientDisconnected(stage)
+
     try:
-        plan = request_plan(settings, build_messages(planned, reviews, state, request.message))
+        _check_budget(effective_deadline, "before_catalogue", active_disconnected)
+        planned = load_catalogue(db, deadline=effective_deadline, clock=clock)
+        _check_budget(effective_deadline, "before_reviews", active_disconnected)
+        reviews = reviews_in_scope(
+            db, planned, request.message, set(state.reference_ids), loader,
+            deadline=effective_deadline, clock=clock, disconnected=active_disconnected,
+            check_cancelled=_cancel_guard,
+        )
+        # Do not hold a transaction open while waiting for the provider.
+        db.rollback()
+        _check_budget(effective_deadline, "before_plan", active_disconnected)
+    except ClientDisconnected:
+        raise
+    except TimeoutError as exc:
+        raise _unavailable_for(exc) from exc
+
+    if not model_slots.acquire(blocking=False):
+        raise AssistantUnavailable("model_busy", retry_after=TRANSIENT_RETRY_AFTER)
+    try:
+        plan = request_plan(
+            settings,
+            build_messages(planned, reviews, state, request.message),
+            deadline=effective_deadline,
+            disconnected=active_disconnected,
+        )
+    except ClientDisconnected:
+        raise
     except Exception as exc:
-        raise AssistantUnavailable("plan") from exc
+        raise _unavailable_for(exc) from exc
     finally:
         model_slots.release()
 
     # Publication, scores and review text may have changed in the meantime.
-    catalogue = load_catalogue(db)
-    keys = {entry.id: entry.venue_key for entry in catalogue}
-    seen = {*state.seen_venue_keys, *(keys[i] for turn in state.turns for i in turn.venue_ids if i in keys)}
-    reply = _reply(db, plan, state, planned, catalogue, seen)
+    try:
+        _check_budget(effective_deadline, "before_reload", active_disconnected)
+        catalogue = load_catalogue(db, deadline=effective_deadline, clock=clock)
+        keys = {entry.id: entry.venue_key for entry in catalogue}
+        seen = {*state.seen_venue_keys, *(keys[i] for turn in state.turns for i in turn.venue_ids if i in keys)}
+        reply = _reply(db, plan, state, planned, catalogue, seen)
+        _check_budget(effective_deadline, "after_reply", active_disconnected)
+    except ClientDisconnected:
+        raise
+    except TimeoutError as exc:
+        raise _unavailable_for(exc) from exc
+
+    logger.info(
+        "Assistant reply action=%s status=%s sources=%d catalogue=%d ms=%.1f",
+        plan.action, reply.status, len(reply.sources), len(catalogue), (clock() - started) * 1000,
+    )
     if request.conversation is None:
         return reply
     return reply.model_copy(update={"conversation": _next_state(state, request, plan, reply, catalogue)})

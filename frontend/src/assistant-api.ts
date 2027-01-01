@@ -1,6 +1,33 @@
-import { ApiError, requestJson } from './api'
+import { ApiError, RequestTimeoutError, requestJson } from './api'
 
 export const assistantName = 'Taksi Durağı'
+export const assistantRequestTimeoutMs = 60_000
+export const waitStageSlowMs = 8_000
+export const waitStageProlongedMs = 20_000
+export const maxCountdownDisplaySeconds = 300
+export const maxCooldownSeconds = 24 * 60 * 60
+
+// Endpoint-level provider cooldown in the current browser tab, independent of conversation state.
+let activeCooldownUntil = 0
+
+export function getActiveRetryUntil(now = Date.now()) {
+  if (activeCooldownUntil <= now) {
+    activeCooldownUntil = 0
+    return 0
+  }
+  return activeCooldownUntil
+}
+
+export function recordRetryUntil(until: number, now = Date.now()) {
+  const current = getActiveRetryUntil(now)
+  const candidate = Number.isFinite(until) && until > now ? until : 0
+  activeCooldownUntil = Math.max(current, candidate)
+  return activeCooldownUntil
+}
+
+export function resetActiveRetryUntil() {
+  activeCooldownUntil = 0
+}
 
 type FilterType = 'district' | 'category'
 type ScoreDimension = 'taste_score' | 'price_score' | 'atmosphere_score' | 'location_score'
@@ -62,7 +89,12 @@ export interface AssistantTurn {
   reply: AssistantReply
 }
 
-export async function sendAssistantChat(message: string, turns: AssistantTurn[], signal: AbortSignal) {
+export async function sendAssistantChat(
+  message: string,
+  turns: AssistantTurn[],
+  signal: AbortSignal,
+  timeoutMs = assistantRequestTimeoutMs,
+) {
   const conversation = turns.at(-1)?.reply.conversation
   const history = conversation ? [] : turns.slice(-3).map(({ message: user_message, reply }) => ({
     user_message,
@@ -71,12 +103,37 @@ export async function sendAssistantChat(message: string, turns: AssistantTurn[],
     ...(reply.exact_scores ? { exact_scores: reply.exact_scores } : {}),
     venue_ids: [...new Set(reply.sources.map(({ venue_id }) => venue_id))].slice(0, 3),
   }))
-  const reply = await requestJson<AssistantReply>('/api/v1/assistant/chat', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ message, history, conversation: conversation ?? {} }),
-    signal,
-  })
+
+  const controller = new AbortController()
+  let timedOut = false
+  const abortFromCaller = () => controller.abort(signal.reason)
+  if (signal.aborted) {
+    abortFromCaller()
+  } else {
+    signal.addEventListener('abort', abortFromCaller, { once: true })
+  }
+  const timer = timeoutMs > 0
+    ? globalThis.setTimeout(() => {
+      timedOut = true
+      controller.abort(new RequestTimeoutError())
+    }, timeoutMs)
+    : undefined
+
+  let reply: AssistantReply
+  try {
+    reply = await requestJson<AssistantReply>('/api/v1/assistant/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message, history, conversation: conversation ?? {} }),
+      signal: controller.signal,
+    })
+  } catch (error) {
+    if (timedOut && !signal.aborted) throw new RequestTimeoutError()
+    throw error
+  } finally {
+    if (timer !== undefined) globalThis.clearTimeout(timer)
+    signal.removeEventListener('abort', abortFromCaller)
+  }
 
   switch (reply.status) {
     case 'success':
@@ -90,6 +147,7 @@ export async function sendAssistantChat(message: string, turns: AssistantTurn[],
 }
 
 const fallbackError = 'Mesaj gönderilemedi. Biraz sonra tekrar deneyebilirsin.'
+const timeoutError = 'Yanıt beklenenden uzun sürdü. İstersen tekrar deneyebilirsin.'
 
 function readErrorMessage(data: unknown) {
   if (typeof data !== 'object' || data === null || !('status' in data) || data.status !== 'error' || !('error' in data)) return
@@ -99,16 +157,58 @@ function readErrorMessage(data: unknown) {
   }
 }
 
-export function describeAssistantError(error: unknown) {
-  if (!(error instanceof ApiError)) return { message: fallbackError, retryUntil: 0 }
+export function loadingMessageForElapsed(elapsedMs: number) {
+  if (elapsedMs >= waitStageProlongedMs) return 'Hâlâ yanıt bekleniyor; istersen vazgeçip tekrar deneyebilirsin.'
+  if (elapsedMs >= waitStageSlowMs) return 'Yanıt hazırlanması normalden biraz uzun sürüyor…'
+  return 'Değerlendirmelerimde arıyorum…'
+}
 
-  const retry = error.status === 429 || error.status === 503 ? error.retryAfter?.trim() : undefined
-  const now = Date.now()
-  const retryTime = retry ? (/^\d+$/.test(retry) ? now + Number(retry) * 1000 : Date.parse(retry)) : 0
-  const retryUntil = Number.isFinite(retryTime) && retryTime > now ? retryTime : 0
+export function retryRemainingSeconds(retryUntil: number, now = Date.now()) {
+  return retryUntil > now ? Math.ceil((retryUntil - now) / 1000) : 0
+}
+
+export function parseRetryAfterSeconds(header: string | null | undefined, now = Date.now()) {
+  const trimmed = header?.trim()
+  if (!trimmed) return 0
+  if (/^\d+$/.test(trimmed)) {
+    const digits = trimmed.replace(/^0+/, '')
+    if (!digits) return 0
+    // Any valid positive integer beyond maxCooldownSeconds is clamped rather than dropped to 0.
+    if (digits.length > 9) return maxCooldownSeconds
+    const seconds = Number(digits)
+    return Math.min(seconds, maxCooldownSeconds)
+  }
+  const parsed = Date.parse(trimmed)
+  if (!Number.isFinite(parsed) || parsed <= now) return 0
+  return Math.min(Math.ceil((parsed - now) / 1000), maxCooldownSeconds)
+}
+
+export function formatRetryWait(remainingSec: number) {
+  if (remainingSec <= 0) return ''
+  if (remainingSec <= maxCountdownDisplaySeconds) return `Yeniden göndermek için ${remainingSec} sn bekle.`
+  if (remainingSec < 3600) return `Yaklaşık ${Math.ceil(remainingSec / 60)} dakika sonra tekrar deneyebilirsin.`
+  if (remainingSec < maxCooldownSeconds) return `Yaklaşık ${Math.round(remainingSec / 3600)} saat sonra tekrar deneyebilirsin.`
+  return 'Daha sonra tekrar deneyebilirsin.'
+}
+
+export function describeAssistantError(error: unknown, now = Date.now()) {
+  if (error instanceof RequestTimeoutError) {
+    return { message: timeoutError, retryUntil: 0, retryable: true }
+  }
+  if (!(error instanceof ApiError)) {
+    return { message: fallbackError, retryUntil: 0, retryable: true }
+  }
+
+  const retrySeconds = error.status === 429 || error.status === 503
+    ? parseRetryAfterSeconds(error.retryAfter, now)
+    : 0
+  const retryUntil = retrySeconds > 0 ? now + retrySeconds * 1000 : 0
   const message = readErrorMessage(error.data) || (error.status === 413 || error.status === 422
     ? 'Mesajın 1–500 karakter arasında olmalı.'
     : fallbackError)
+  const quotaExhausted = error.status === 503 && message.includes('günlük kullanım kotası doldu')
+  const longRetryWait = retrySeconds > maxCountdownDisplaySeconds
+  const retryable = error.status !== 413 && error.status !== 415 && error.status !== 422 && !quotaExhausted && !longRetryWait
 
-  return { message, retryUntil }
+  return { message, retryUntil, retryable }
 }
