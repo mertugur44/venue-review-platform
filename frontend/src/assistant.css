@@ -21,6 +21,30 @@
   background: var(--color-primary-hover);
 }
 
+.assistant-launcher-status {
+  position: absolute;
+  inset: .35rem .35rem auto auto;
+  width: .5625rem;
+  height: .5625rem;
+  border: 2px solid var(--color-primary);
+  border-radius: 50%;
+  background: var(--color-on-primary);
+}
+
+.assistant-launcher-status[data-status="completed"] {
+  background: var(--tadimetre-yellow, #f2c94c);
+}
+
+.assistant-launcher-status[data-status="failed"] {
+  background: var(--color-danger);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .assistant-launcher-status[data-status="pending"] {
+    animation: assistant-dot-pulse 1.2s ease-in-out infinite;
+  }
+}
+
 .assistant-taxi {
   position: relative;
   display: block;
@@ -253,18 +277,58 @@
   font-weight: 600;
 }
 
+.assistant-message--failed {
+  border: 1px dashed var(--color-danger);
+  opacity: .9;
+}
+
 .assistant-loading,
-.assistant-error {
+.assistant-error-box {
   margin-block-start: var(--space-3);
 }
 
 .assistant-loading {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
   color: var(--color-muted);
   font-size: var(--text-label);
   line-height: var(--leading-label);
+}
+
+.assistant-loading-text {
+  flex: 1 1 12rem;
+  min-width: 0;
+}
+
+.assistant-cancel.ui-button,
+.assistant-retry.ui-button {
+  min-height: 2.75rem;
+  padding-inline: var(--space-3);
+  border: 1px solid var(--color-control-border);
+  border-radius: var(--radius-control);
+  background: var(--color-secondary);
+  color: var(--color-text);
+  font-size: var(--text-caption);
+  font-weight: 600;
+}
+
+.assistant-cancel.ui-button:is(:hover, :active),
+.assistant-retry.ui-button:not(:disabled):is(:hover, :active) {
+  background: var(--color-secondary-hover);
+}
+
+.assistant-error-box {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid color-mix(in srgb, var(--color-danger) 35%, var(--color-divider));
+  border-radius: var(--space-2);
+  background: color-mix(in srgb, var(--color-danger) 6%, var(--color-surface));
 }
 
 .assistant-loading-indicator {
@@ -292,6 +356,8 @@
 }
 
 .assistant-error {
+  flex: 1 1 14rem;
+  margin: 0;
   color: var(--color-danger);
   font-size: var(--text-label);
   overflow-wrap: anywhere;

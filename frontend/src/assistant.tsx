@@ -1,5 +1,9 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type MouseEvent } from 'react'
-import { assistantName, describeAssistantError, sendAssistantChat, type AssistantReply, type AssistantSource, type AssistantTurn } from './assistant-api'
+import {
+  assistantName, describeAssistantError, formatRetryWait, getActiveRetryUntil, loadingMessageForElapsed,
+  maxCountdownDisplaySeconds, recordRetryUntil, retryRemainingSeconds, sendAssistantChat, waitStageProlongedMs,
+  waitStageSlowMs, type AssistantReply, type AssistantSource, type AssistantTurn,
+} from './assistant-api'
 import { getPlaceReviews } from './api'
 import { displayLabel, TadimetreScore } from './components'
 import { analytics } from './analytics'
@@ -11,6 +15,9 @@ import './assistant.css'
 const welcomeSessionKey = 'tadimetre.assistant.welcome-seen'
 const smallScreen = '(width <= 40rem)'
 type DisplayTurn = AssistantTurn & { shownVenueIds: number[] }
+type FailedAttempt = { message: string; wasDictated: boolean; error: string; retryable: boolean }
+type ClosedNotice = 'none' | 'completed' | 'failed'
+type ActiveRequest = { id: number; controller: AbortController; message: string; wasDictated: boolean }
 
 function isRecommendationExplanation(message: string, reply: AssistantReply) {
   // The API has no intent field. It renders successful explanations with a fixed lead-in.
@@ -290,9 +297,17 @@ export function Assistant({ isHome }: { isHome: boolean }) {
   const microphone = useRef<HTMLButtonElement>(null)
   const [turns, setTurns] = useState<DisplayTurn[]>([])
   const [pending, setPending] = useState<string | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  const [retryUntil, setRetryUntil] = useState(0)
-  const request = useRef<AbortController | null>(null)
+  const [failedAttempt, setFailedAttempt] = useState<FailedAttempt | null>(null)
+  const [retryUntil, setRetryUntil] = useState(() => getActiveRetryUntil())
+  const [retryRemainingSec, setRetryRemainingSec] = useState(() => retryRemainingSeconds(getActiveRetryUntil()))
+  const [waitElapsedMs, setWaitElapsedMs] = useState(0)
+  const [closedNotice, setClosedNotice] = useState<ClosedNotice>('none')
+  const openRef = useRef(open)
+  openRef.current = open
+  const turnsRef = useRef(turns)
+  turnsRef.current = turns
+  const requestSeq = useRef(0)
+  const request = useRef<ActiveRequest | null>(null)
   const launcher = useRef<HTMLButtonElement>(null)
   const panel = useRef<HTMLDialogElement>(null)
   const input = useRef<HTMLTextAreaElement>(null)
@@ -300,10 +315,40 @@ export function Assistant({ isHome }: { isHome: boolean }) {
   const closeButton = useRef<HTMLButtonElement>(null)
   const restoreLauncherFocus = useRef(false)
   const sending = pending !== null
-  const intro = welcome && !sending && turns.length === 0 && !error
-  const canSend = !sending && !retryUntil && !voiceActive && draft.trim().length > 0
+  const cooldownActive = retryRemainingSec > 0 || retryUntil > Date.now()
+  const intro = welcome && !sending && turns.length === 0 && !failedAttempt && !cooldownActive
+  const canSend = !sending && !cooldownActive && !voiceActive && draft.trim().length > 0
+  const launcherStatus = sending ? 'pending' : closedNotice !== 'none' ? closedNotice : undefined
+  const launcherLabel = launcherStatus === 'pending'
+    ? `${assistantName} — Yanıt bekleniyor`
+    : launcherStatus === 'completed'
+      ? `${assistantName} — Yeni yanıt hazır`
+      : launcherStatus === 'failed'
+        ? `${assistantName} — Yanıt alınamadı, tekrar denemek için aç`
+        : undefined
+  const loadingMessage = loadingMessageForElapsed(waitElapsedMs)
 
-  useEffect(() => () => request.current?.abort(), [])
+  useEffect(() => () => {
+    request.current?.controller.abort()
+    request.current = null
+  }, [])
+
+  useEffect(() => {
+    if (open) setClosedNotice('none')
+  }, [open])
+
+  useEffect(() => {
+    if (!sending) {
+      setWaitElapsedMs(0)
+      return
+    }
+    const slowTimer = window.setTimeout(() => setWaitElapsedMs(waitStageSlowMs), waitStageSlowMs)
+    const prolongedTimer = window.setTimeout(() => setWaitElapsedMs(waitStageProlongedMs), waitStageProlongedMs)
+    return () => {
+      window.clearTimeout(slowTimer)
+      window.clearTimeout(prolongedTimer)
+    }
+  }, [sending])
 
   useEffect(() => {
     if (!open) readNext.current = false
@@ -369,17 +414,30 @@ export function Assistant({ isHome }: { isHome: boolean }) {
 
   useEffect(() => {
     if (log.current) log.current.scrollTop = log.current.scrollHeight
-  }, [open, turns, pending, error])
+  }, [open, turns, pending, failedAttempt, waitElapsedMs])
 
   useEffect(() => {
-    if (!retryUntil) return
-    const release = () => {
-      const remaining = retryUntil - Date.now()
-      if (remaining <= 0) setRetryUntil(0)
-      else timer = window.setTimeout(release, Math.min(remaining, 2_147_483_647))
+    if (!retryUntil) {
+      setRetryRemainingSec(0)
+      return
     }
     let timer: number | undefined
-    release()
+    const tick = () => {
+      const now = Date.now()
+      const remaining = retryUntil - now
+      if (remaining <= 0) {
+        setRetryRemainingSec(0)
+        setRetryUntil(0)
+        return
+      }
+      const seconds = retryRemainingSeconds(retryUntil, now)
+      setRetryRemainingSec(seconds)
+      const nextStep = seconds > maxCountdownDisplaySeconds
+        ? Math.min(60_000, remaining - maxCountdownDisplaySeconds * 1000)
+        : (remaining % 1000 || 1000)
+      timer = window.setTimeout(tick, Math.min(Math.max(1, nextStep), 2_147_483_647))
+    }
+    tick()
     return () => window.clearTimeout(timer)
   }, [retryUntil])
 
@@ -391,39 +449,58 @@ export function Assistant({ isHome }: { isHome: boolean }) {
     setView('closed')
   }
 
+  function cancelPending() {
+    const active = request.current
+    if (!active) return
+    request.current = null
+    readNext.current = false
+    active.controller.abort()
+    setPending(null)
+    setClosedNotice('none')
+    dictated.current = active.wasDictated
+    setDraft((current) => current.trim() ? current : active.message)
+    input.current?.focus()
+  }
+
   function reset() {
     readNext.current = false
     dictated.current = false
     output.stop()
     voice.cancel()
-    request.current?.abort()
+    request.current?.controller.abort()
     request.current = null
     setTurns([])
     setPending(null)
+    setFailedAttempt(null)
+    // Provider cooldown is independent of conversation state and must survive "Yeni sohbet".
+    const activeCooldown = getActiveRetryUntil()
+    setRetryUntil(activeCooldown)
+    setRetryRemainingSec(retryRemainingSeconds(activeCooldown))
+    setClosedNotice('none')
     setDraft('')
-    setError(null)
     input.current?.focus()
   }
 
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    const message = draft.trim()
-    if (!message || request.current || voiceActive || retryUntil > Date.now()) return
+  async function sendMessage(rawMessage: string, wasDictated: boolean) {
+    const message = rawMessage.trim()
+    const now = Date.now()
+    if (!message || request.current || voiceActive || retryUntil > now || getActiveRetryUntil(now) > now) return
 
-    const wasDictated = dictated.current
+    const id = ++requestSeq.current
+    const controller = new AbortController()
+    request.current = { id, controller, message, wasDictated }
     readNext.current = wasDictated && output.autoRead && output.supported
     dictated.current = false
     output.stop()
     voice.cancel()
     analytics.track('assistant_question')
-    const controller = new AbortController()
-    request.current = controller
     setPending(message)
-    setDraft('')
-    setError(null)
+    setFailedAttempt(null)
+    setClosedNotice('none')
+    setDraft((current) => current.trim() === message ? '' : current)
     try {
-      const reply = await sendAssistantChat(message, turns, controller.signal)
-      if (controller.signal.aborted) return
+      const reply = await sendAssistantChat(message, turnsRef.current, controller.signal)
+      if (request.current?.id !== id || controller.signal.aborted) return
       if (comparisonRows(reply)) analytics.track('venue_compare')
       setTurns((current) => {
         const previousSources = current.at(-1)?.reply.sources ?? []
@@ -431,23 +508,38 @@ export function Assistant({ isHome }: { isHome: boolean }) {
           ? new Set(previousSources.map(({ venue_id }) => venue_id))
           : undefined
         const shownVenueIds = reply.sources.map(({ venue_id }) => venue_id)
-          .filter((id) => !explainedIds?.has(id))
+          .filter((venueId) => !explainedIds?.has(venueId))
         return [...current, { message, reply, shownVenueIds }]
       })
+      if (!openRef.current) setClosedNotice('completed')
     } catch (failure) {
-      if (controller.signal.aborted) return
+      if (request.current?.id !== id || controller.signal.aborted) return
       readNext.current = false
       dictated.current = wasDictated
-      setDraft(draft)
+      setDraft((current) => current.trim() ? current : message)
       const problem = describeAssistantError(failure)
-      setError(problem.message)
-      setRetryUntil(problem.retryUntil)
+      const nextCooldown = recordRetryUntil(problem.retryUntil)
+      setFailedAttempt({ message, wasDictated, error: problem.message, retryable: problem.retryable })
+      setRetryUntil(nextCooldown)
+      setRetryRemainingSec(retryRemainingSeconds(nextCooldown))
+      if (!openRef.current) setClosedNotice('failed')
     } finally {
-      if (request.current === controller) {
+      if (request.current?.id === id) {
         request.current = null
         setPending(null)
       }
     }
+  }
+
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    void sendMessage(draft, dictated.current)
+  }
+
+  function retryFailed() {
+    const now = Date.now()
+    if (!failedAttempt || !failedAttempt.retryable || sending || voiceActive || retryUntil > now || getActiveRetryUntil(now) > now) return
+    void sendMessage(failedAttempt.message, failedAttempt.wasDictated)
   }
 
   return (
@@ -459,10 +551,15 @@ export function Assistant({ isHome }: { isHome: boolean }) {
           type="button"
           aria-haspopup="dialog"
           aria-expanded={false}
+          aria-label={launcherLabel}
+          data-status={launcherStatus}
           onClick={() => setView('chat')}
         >
           <TaxiIcon />
           {assistantName}
+          {launcherStatus && (
+            <span className="assistant-launcher-status" data-status={launcherStatus} aria-hidden="true" />
+          )}
         </button>
       )}
       {open && (
@@ -493,7 +590,9 @@ export function Assistant({ isHome }: { isHome: boolean }) {
               </span>
             </h2>
             <div className="assistant-actions">
-              {(turns.length > 0 || sending) && <button className="ui-button" type="button" onClick={reset}>Yeni sohbet</button>}
+              {(turns.length > 0 || sending || failedAttempt !== null) && (
+                <button className="ui-button" type="button" onClick={reset}>Yeni sohbet</button>
+              )}
               <button ref={closeButton} className="ui-button assistant-close" type="button" aria-label="Sohbeti kapat" onClick={() => dismiss()}>×</button>
             </div>
           </div>
@@ -506,7 +605,7 @@ export function Assistant({ isHome }: { isHome: boolean }) {
               </>
             ) : (
               <div className="assistant-thread" role="log" aria-label="Sohbet geçmişi">
-                {turns.length === 0 && !sending && !error && (
+                {turns.length === 0 && !sending && !failedAttempt && (
                   <p className="assistant-message">
                     <strong className="assistant-greeting">Selam, ben Mert 👋</strong>
                     <span className="assistant-question">Nasıl bir yer arıyorsun?</span>
@@ -539,17 +638,47 @@ export function Assistant({ isHome }: { isHome: boolean }) {
                   </Fragment>
                 ))}
                 {pending && <p className="assistant-message assistant-message--user">{pending}</p>}
+                {!pending && failedAttempt && (
+                  <p className="assistant-message assistant-message--user assistant-message--failed">
+                    {failedAttempt.message}
+                  </p>
+                )}
               </div>
             )}
             <div role="status">
               {sending && (
-                <p className="assistant-loading">
+                <div className="assistant-loading">
                   <span className="assistant-loading-indicator" aria-hidden="true"><span /><span /><span /></span>
-                  Değerlendirmelerimde arıyorum…
-                </p>
+                  <span className="assistant-loading-text">{loadingMessage}</span>
+                  <button className="ui-button assistant-cancel" type="button" onClick={cancelPending}>Vazgeç</button>
+                </div>
               )}
             </div>
-            {error && <p className="assistant-error" role="alert">{error}{retryUntil > 0 && ' Yeniden göndermek için biraz bekle.'}</p>}
+            {failedAttempt && (
+              <div className="assistant-error-box" role="alert">
+                <p className="assistant-error">
+                  {failedAttempt.error}
+                  {retryRemainingSec > 0 && ` ${formatRetryWait(retryRemainingSec)}`}
+                </p>
+                {failedAttempt.retryable && (
+                  <button
+                    className="ui-button assistant-retry"
+                    type="button"
+                    disabled={sending || voiceActive || retryRemainingSec > 0}
+                    onClick={retryFailed}
+                  >
+                    {retryRemainingSec > 0 && retryRemainingSec <= maxCountdownDisplaySeconds
+                      ? `Tekrar dene (${retryRemainingSec} sn)`
+                      : 'Tekrar dene'}
+                  </button>
+                )}
+              </div>
+            )}
+            {!failedAttempt && retryRemainingSec > 0 && (
+              <div className="assistant-error-box" role="status">
+                <p className="assistant-error">{formatRetryWait(retryRemainingSec)}</p>
+              </div>
+            )}
           </div>
           <form className="assistant-compose ui-fields" onSubmit={submit}>
             <textarea

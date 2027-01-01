@@ -1,6 +1,7 @@
 import logging
 import os
 from collections import deque
+from collections.abc import Callable
 from functools import lru_cache
 from hashlib import sha256
 from ipaddress import IPv6Address, ip_address, ip_network
@@ -23,7 +24,9 @@ DEFAULT_CLIENT_WINDOW = 60
 DEFAULT_GLOBAL_REQUESTS = 1_000
 DEFAULT_GLOBAL_WINDOW = 24 * 60 * 60
 REDIS_KEY_PREFIX = "tadimetre:{assistant-chat}:v1"
-REDIS_TIMEOUT_SECONDS = 0.5
+REDIS_CONNECT_TIMEOUT_SECONDS = 1.5
+REDIS_SOCKET_TIMEOUT_SECONDS = 1.5
+REDIS_HEALTH_CHECK_INTERVAL = 30
 REDIS_RETRY_AFTER = 5
 rate_lock = Lock()
 client_requests: dict[str, deque[float]] = {}
@@ -51,11 +54,25 @@ return 0
 """
 
 
+def _build_redis_client(url: str, *, connect_timeout: float, socket_timeout: float) -> Redis:
+    # Automatic retries are intentionally disabled because CONSUME is a mutating Lua EVAL;
+    # replaying after a lost response would double-charge client and global rate counters.
+    return Redis.from_url(
+        url,
+        socket_connect_timeout=connect_timeout,
+        socket_timeout=socket_timeout,
+        retry=Retry(NoBackoff(), 0),
+        health_check_interval=REDIS_HEALTH_CHECK_INTERVAL,
+        max_connections=32,
+    )
+
+
 @lru_cache(maxsize=1)
 def redis_client(url: str) -> Redis:
-    return Redis.from_url(
-        url, socket_connect_timeout=REDIS_TIMEOUT_SECONDS, socket_timeout=REDIS_TIMEOUT_SECONDS,
-        retry=Retry(NoBackoff(), 0), max_connections=32,
+    return _build_redis_client(
+        url,
+        connect_timeout=REDIS_CONNECT_TIMEOUT_SECONDS,
+        socket_timeout=REDIS_SOCKET_TIMEOUT_SECONDS,
     )
 
 
@@ -119,17 +136,24 @@ def _memory_retry_after(
     return 0
 
 
-def _redis_warning(error: Exception) -> None:
+def _redis_warning(error: Exception, elapsed_ms: float) -> None:
     global next_redis_warning
     with rate_lock:
         now = monotonic()
         if now < next_redis_warning:
             return
         next_redis_warning = now + 60
-    logger.warning("Assistant Redis rate limiter unavailable kind=%s", type(error).__name__)
+    logger.warning("Assistant Redis rate limiter unavailable kind=%s ms=%.1f", type(error).__name__, elapsed_ms)
 
 
-def enforce_rate_limit(request: Request) -> None:
+def enforce_rate_limit(
+    request: Request,
+    *,
+    deadline: float | None = None,
+    clock: Callable[[], float] = monotonic,
+) -> None:
+    if deadline is not None and deadline - clock() <= 0:
+        raise TimeoutError("Assistant deadline exhausted before rate limit")
     url = os.getenv("REDIS_URL", "").strip()
     if not url and not production_mode():
         return
@@ -142,16 +166,33 @@ def enforce_rate_limit(request: Request) -> None:
 
     if url:
         client_hash = sha256(key.encode()).hexdigest()
+        started = monotonic()
+        ephemeral: Redis | None = None
         try:
-            retry_after = redis_client(url).eval(
+            remaining = (deadline - clock()) if deadline is not None else None
+            if remaining is not None and remaining <= 0:
+                raise TimeoutError("Assistant deadline exhausted before rate limit")
+            if remaining is not None and remaining < REDIS_SOCKET_TIMEOUT_SECONDS:
+                ephemeral = _build_redis_client(url, connect_timeout=remaining, socket_timeout=remaining)
+                client = ephemeral
+            else:
+                client = redis_client(url)
+            retry_after = client.eval(
                 CONSUME, 2, f"{REDIS_KEY_PREFIX}:client:{client_hash}", f"{REDIS_KEY_PREFIX}:global",
                 client_limit, global_limit, client_window, global_window,
             )
+        except TimeoutError:
+            raise
         except (RedisError, ValueError, TypeError) as exc:
-            _redis_warning(exc)
+            _redis_warning(exc, (monotonic() - started) * 1000)
             raise HTTPException(status_code=503, headers={"Retry-After": str(REDIS_RETRY_AFTER)}) from None
+        finally:
+            if ephemeral is not None:
+                ephemeral.close()
     else:
         retry_after = _memory_retry_after(key, client_limit, client_window, global_limit, global_window)
+    if deadline is not None and deadline - clock() <= 0:
+        raise TimeoutError("Assistant deadline exhausted during rate limit")
     if retry_after:
         logger.info("Assistant request limited backend=%s retry_after=%d", "redis" if url else "memory", retry_after)
         raise HTTPException(

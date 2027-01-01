@@ -482,3 +482,322 @@ def test_plan_parsing_tolerates_nulls_and_fences_and_schema_is_strict():
     plan = parse_plan('```json\n{"action":"recommend","filters":{"districts":null,"address":null},"limit":null}\n```')
     assert plan.filters.districts == [] and plan.limit is None
     assert set(SCHEMA["required"]) == set(SCHEMA["properties"]) and SCHEMA["additionalProperties"] is False
+
+
+@pytest.mark.parametrize("alias", ["Burger", "burger", "Burgerci", "burgerci", "Hamburgerci"])
+def test_burger_and_burgerci_aliases_match_hamburger_category(data, chat, alias):
+    from app.categories import canonical_category
+
+    burger = add_place(data, name="Barto's", category="Hamburger", district="Üsküdar")
+    add_place(data, name="Bronzo", category="Pizza", district="Kadıköy")
+    data.commit()
+    # Global custom category management must stay untouched for "Burger" / "Burgerci".
+    assert canonical_category(data, "Burger") == "Burger"
+    assert canonical_category(data, "Burgerci") == "Burgerci"
+    reply = chat("burger öner", {"action": "recommend", "filters": {"categories": [alias]}})
+    assert reply["status"] == "success"
+    assert ids(reply) == [burger.id]
+    assert reply["applied_filters"] == [{"type": "category", "label": "Kategori", "value": "Hamburger"}]
+
+
+@pytest.mark.parametrize("transient_error", [
+    ConnectionResetError("peer reset"),
+    ProviderError(503, None),
+    ProviderError(429, 3040),
+])
+def test_transient_failures_retry_once_with_bounded_backoff_and_privacy_safe_logs(
+    data, chat, model, monkeypatch, caplog, transient_error,
+):
+    import ssl
+    from http.client import RemoteDisconnected
+
+    add_place(data)
+    data.commit()
+    now = 0.0
+    sleeps = []
+    monkeypatch.setattr(planner, "perf_counter", lambda: now)
+    monkeypatch.setattr(planner, "wait_backoff", lambda seconds, _disc=None: sleeps.append(seconds))
+
+    def fail_once():
+        nonlocal now
+        now = 2.0
+        return transient_error
+
+    model.plans = [fail_once, {"action": "recommend"}]
+    with caplog.at_level("INFO", logger="app.assistant"):
+        reply = chat("gizli-mesaj-buraya-sızmamalı", {"action": "recommend"})
+    assert reply["status"] == "success"
+    assert sleeps == [planner.RETRY_BACKOFF_SECONDS]
+    assert len(model.calls) == 2
+    assert "Assistant plan failed" in caplog.text
+    assert "will_retry=True" in caplog.text
+    assert "backoff_ms=500" in caplog.text
+    assert "gizli-mesaj-buraya-sızmamalı" not in caplog.text
+
+    # Also verify ssl.SSLError and http.client.HTTPException retry once cleanly.
+    for extra in (ssl.SSLError("tls eof"), RemoteDisconnected("closed")):
+        now = 0.0
+        sleeps.clear()
+        model.plans = [extra, {"action": "recommend"}]
+        assert chat("kafe", {"action": "recommend"})["status"] == "success"
+        assert sleeps == [planner.RETRY_BACKOFF_SECONDS]
+
+
+@pytest.mark.parametrize("quota_error,expected_retry_after", [
+    (ProviderError(429, 3036), None),
+    (ProviderError(429, 3036, retry_after=120), "120"),
+])
+def test_confirmed_daily_quota_exhaustion_is_not_retried_and_returns_distinct_message(
+    db_api, data, model, caplog, quota_error, expected_retry_after,
+):
+    add_place(data)
+    data.commit()
+    model.plans = [quota_error, {"action": "recommend"}]
+    with caplog.at_level("WARNING", logger="app.assistant"):
+        response = db_api("POST", CHAT, json={"message": "gizli-sorgu-kota", "conversation": {}})
+    assert response.status_code == 503
+    body = response.json()
+    assert body["error"]["code"] == "assistant_unavailable"
+    assert "günlük kullanım kotası doldu" in body["error"]["message"]
+    assert response.headers.get("Retry-After") == expected_retry_after
+    assert len(model.calls) == 1
+    assert "reason=provider_daily_quota_exhausted" in caplog.text
+    assert "will_retry=False" in caplog.text
+    assert "gizli-sorgu-kota" not in caplog.text
+
+
+@pytest.mark.parametrize("rate_error,expected_retry_after", [
+    (ProviderError(429, None), "5"),
+    (ProviderError(429, 9999, retry_after=12), "12"),
+])
+def test_unknown_429_is_not_classified_as_daily_quota_exhaustion(
+    db_api, data, model, caplog, rate_error, expected_retry_after,
+):
+    add_place(data)
+    data.commit()
+    model.plans = [rate_error, {"action": "recommend"}]
+    with caplog.at_level("WARNING", logger="app.assistant"):
+        response = db_api("POST", CHAT, json={"message": "kafe öner", "conversation": {}})
+    assert response.status_code == 503
+    body = response.json()
+    assert body["error"]["code"] == "assistant_unavailable"
+    assert "günlük kullanım kotası doldu" not in body["error"]["message"]
+    assert "yoğun" in body["error"]["message"]
+    assert response.headers.get("Retry-After") == expected_retry_after
+    assert len(model.calls) == 1
+    assert "reason=provider_rate_limited" in caplog.text
+
+
+def test_retry_respects_provider_retry_after_and_skips_when_deadline_cannot_fit(db_api, data, model, monkeypatch):
+    add_place(data)
+    data.commit()
+    now = 0.0
+    sleeps = []
+    monkeypatch.setattr(planner, "perf_counter", lambda: now)
+
+    def fake_wait(seconds, _disc=None):
+        nonlocal now
+        sleeps.append(seconds)
+        now += seconds
+
+    monkeypatch.setattr(planner, "wait_backoff", fake_wait)
+
+    # Retry-After=18 + MIN_RETRY_SECONDS=3 > 20s budget -> must skip retry and return Retry-After: 18.
+    model.plans = [ProviderError(429, 3040, retry_after=18), {"action": "recommend"}]
+    response = db_api("POST", CHAT, json={"message": "kafe öner", "conversation": {}})
+    assert response.status_code == 503
+    assert response.headers.get("Retry-After") == "18"
+    assert len(model.calls) == 1
+    assert sleeps == []
+
+    # Long and overflowing Retry-After directives must never become a short automatic retry or 5s header.
+    from app.rag.providers.http import MAX_CLIENT_RETRY_AFTER, RetryAfter
+
+    for directive, expected_header in [
+        (45, "45"),
+        (7200, "7200"),
+        (10**9, str(MAX_CLIENT_RETRY_AFTER)),
+        (RetryAfter(seconds=None, exceeds_cap=True), str(MAX_CLIENT_RETRY_AFTER)),
+    ]:
+        now = 0.0
+        model.calls.clear()
+        sleeps.clear()
+        model.plans = [ProviderError(429, 3040, retry_after=directive), {"action": "recommend"}]
+        response = db_api("POST", CHAT, json={"message": "kafe öner", "conversation": {}})
+        assert response.status_code == 503
+        assert response.headers.get("Retry-After") == expected_header
+        assert len(model.calls) == 1
+        assert sleeps == []
+
+    # Retry-After=2 + MIN_RETRY_SECONDS=3 <= 20s budget -> sleeps 2s and succeeds on retry.
+    now = 0.0
+    model.calls.clear()
+    model.timeouts.clear()
+    model.plans = [ProviderError(429, 3040, retry_after=2), {"action": "recommend"}]
+    response = db_api("POST", CHAT, json={"message": "kafe öner", "conversation": {}})
+    assert response.status_code == 200
+    assert sleeps == [2.0]
+    assert model.timeouts == [20.0, 18.0]
+
+
+def test_timeout_is_not_retried_logs_structured_cause_and_sets_retry_after(db_api, data, model, caplog):
+    add_place(data)
+    data.commit()
+    model.plans = [TimeoutError("socket timed out"), {"action": "recommend"}]
+    with caplog.at_level("WARNING", logger="app.assistant"):
+        response = db_api("POST", CHAT, json={"message": "gizli-sorgu-zamanasimi", "conversation": {}})
+    assert response.status_code == 503
+    body = response.json()
+    assert body["error"]["code"] == "assistant_unavailable"
+    assert "gecikti" in body["error"]["message"]
+    assert response.headers.get("Retry-After") == "5"
+    assert len(model.calls) == 1
+    assert "Assistant plan failed reason=timeout" in caplog.text
+    assert "Assistant unavailable reason=provider_timeout" in caplog.text
+    assert "gizli-sorgu-zamanasimi" not in caplog.text
+
+
+def test_end_to_end_deadline_propagates_to_embedding_and_rejects_late_completions(db_api, data, model, monkeypatch):
+    add_place(data, name="Uzak", short_review="a" * 60, overall_rating=5)
+    add_place(data, name="Yakın", short_review="b" * 60, overall_rating=3)
+    data.commit()
+    now = 0.0
+    monkeypatch.setattr(planner, "perf_counter", lambda: now)
+    monkeypatch.setattr(assistant_catalogue, "MAX_REVIEW_CHARACTERS", 100)
+    monkeypatch.setitem(app.dependency_overrides, factory.get_embedding_loader, lambda: lambda: None)
+
+    seen_embed_timeouts = []
+
+    def slow_semantic_search(*args, timeout=None, **kwargs):
+        nonlocal now
+        seen_embed_timeouts.append(timeout)
+        now += 12.0
+        return []
+
+    monkeypatch.setattr(assistant_catalogue, "semantic_search", slow_semantic_search)
+    model.plans = [{"action": "recommend"}]
+    response = db_api("POST", CHAT, json={"message": "sessiz yer", "conversation": {}})
+    assert response.status_code == 200
+    assert seen_embed_timeouts == [20.0]
+    assert model.timeouts == [8.0]
+
+    # A completion returning after the absolute deadline must be rejected as 503 timeout.
+    now = 0.0
+    model.calls.clear()
+
+    def late_plan():
+        nonlocal now
+        now = 21.0
+        return {"action": "recommend"}
+
+    monkeypatch.setattr(assistant_catalogue, "MAX_REVIEW_CHARACTERS", 60_000)
+    model.plans = [late_plan]
+    late_response = db_api("POST", CHAT, json={"message": "kafe öner", "conversation": {}})
+    assert late_response.status_code == 503
+    assert late_response.headers.get("Retry-After") == "5"
+    assert "gecikti" in late_response.json()["error"]["message"]
+
+
+def test_client_disconnect_prevents_subsequent_retry(data, model):
+    from app.assistant.planner import ClientDisconnected
+    from app.assistant.schemas import ChatRequest
+    from app.assistant.service import respond
+
+    add_place(data)
+    data.commit()
+    disconnected = Event()
+
+    def fail_then_disconnect():
+        disconnected.set()
+        return ProviderError(500, None)
+
+    model.plans = [fail_then_disconnect, {"action": "recommend"}]
+    with pytest.raises(ClientDisconnected):
+        respond(
+            data,
+            ChatRequest(message="kafe öner", conversation={}),
+            _no_embeddings,
+            lambda: GenerationSettings(model, timeout=20),
+            disconnected=disconnected,
+        )
+    assert len(model.calls) == 1
+
+
+def test_embedding_loader_and_post_embedding_recheck_deadline_and_disconnect(data, model, monkeypatch):
+    from app.assistant.planner import ClientDisconnected
+    from app.assistant.schemas import ChatRequest
+    from app.assistant.service import AssistantUnavailable, respond
+    from app.rag import service as rag_service
+
+    add_place(data, name="Uzak", short_review="a" * 60, overall_rating=5)
+    add_place(data, name="Yakın", short_review="b" * 60, overall_rating=3)
+    data.commit()
+    monkeypatch.setattr(assistant_catalogue, "MAX_REVIEW_CHARACTERS", 100)
+
+    # 1. Disconnect during loader() prevents embed_query from ever running.
+    disconnected = Event()
+    embed_calls = []
+
+    class RecordingProvider:
+        dimensions = 3
+        model_id = "test:rec"
+
+        def embed_query(self, text: str, *, timeout: float | None = None):
+            embed_calls.append(timeout)
+            return [1.0, 0.0, 0.0]
+
+    def disconnecting_loader():
+        disconnected.set()
+        return RecordingProvider()
+
+    with pytest.raises(ClientDisconnected):
+        respond(
+            data, ChatRequest(message="sakin", conversation={}),
+            disconnecting_loader, lambda: GenerationSettings(model, timeout=20),
+            disconnected=disconnected,
+        )
+    assert embed_calls == []
+
+    # 2. Deadline exhaustion during embed_query prevents search_chunks DB retrieval.
+    now = 0.0
+    monkeypatch.setattr(planner, "perf_counter", lambda: now)
+    search_chunks_called = []
+    monkeypatch.setattr(rag_service, "search_chunks", lambda *args, **kwargs: search_chunks_called.append(True) or [])
+
+    class SlowEmbeddingProvider:
+        dimensions = 3
+        model_id = "test:slow"
+
+        def embed_query(self, text: str, *, timeout: float | None = None):
+            nonlocal now
+            embed_calls.append(timeout)
+            now += 25.0
+            return [1.0, 0.0, 0.0]
+
+    with pytest.raises(AssistantUnavailable) as exc_info:
+        respond(
+            data, ChatRequest(message="sakin", conversation={}),
+            lambda: SlowEmbeddingProvider(), lambda: GenerationSettings(model, timeout=20),
+        )
+    assert exc_info.value.reason == "provider_timeout"
+    assert embed_calls == [20.0]
+    assert search_chunks_called == []
+    assert model.calls == []
+
+
+def test_retry_stops_if_backoff_exhausts_deadline(db_api, data, model, monkeypatch):
+    add_place(data)
+    data.commit()
+    now = 0.0
+    monkeypatch.setattr(planner, "perf_counter", lambda: now)
+
+    def advance_during_sleep(_seconds, _disc=None):
+        nonlocal now
+        now = 25.0
+
+    monkeypatch.setattr(planner, "wait_backoff", advance_during_sleep)
+    model.plans = [ProviderError(500, None), {"action": "recommend"}]
+    response = db_api("POST", CHAT, json={"message": "kafe öner", "conversation": {}})
+    assert response.status_code == 503
+    assert response.headers.get("Retry-After") == "5"
+    assert len(model.calls) == 1

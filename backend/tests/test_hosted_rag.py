@@ -248,3 +248,301 @@ def test_production_indexing_and_chat(db_api, postgres_connection, monkeypatch, 
         # A small catalogue needs one call, with the configured deadline and no embedding.
         (path, timeout), = requests
         assert path == "/chat/completions" and 29 < timeout <= 30
+
+
+def test_hosted_llm_logs_latency_and_tokens_without_prompt_text(monkeypatch, caplog):
+    def post(self, path, body, **kwargs):
+        return {
+            "choices": [{"finish_reason": "stop", "message": {"content": '{"action":"recommend"}'}}],
+            "usage": {
+                "prompt_tokens": 1200,
+                "completion_tokens": 85,
+                "prompt_tokens_details": {"cached_tokens": 900},
+                "completion_tokens_details": {"reasoning_tokens": 40},
+            },
+        }
+
+    monkeypatch.setattr(JsonEndpoint, "post", post)
+    provider = HostedLLMProvider(JsonEndpoint("https://example.test", 5), "@cf/qwen/test-model")
+    with caplog.at_level("INFO", logger="app.rag.providers.llm"):
+        assert provider.complete([{"role": "user", "content": "gizli-prompt-metni"}], schema={}, timeout=5)
+    assert "model=@cf/qwen/test-model" in caplog.text
+    assert "finish=stop" in caplog.text
+    assert "ms=" in caplog.text
+    assert "prompt_tokens=1200 completion_tokens=85 cached_tokens=900 reasoning_tokens=40" in caplog.text
+    assert "gizli-prompt-metni" not in caplog.text
+
+
+def test_hosted_llm_sanitizes_untrusted_finish_reason_and_token_counters(monkeypatch, caplog):
+    def post(self, path, body, **kwargs):
+        return {
+            "choices": [{"finish_reason": "stop\nFORGED secret", "message": {"content": "{}"}}],
+            "usage": {
+                "prompt_tokens": "leaked-prompt-text",
+                "completion_tokens": -12,
+                "prompt_tokens_details": {"cached_tokens": True},
+                "completion_tokens_details": {"reasoning_tokens": 4.5},
+            },
+        }
+
+    monkeypatch.setattr(JsonEndpoint, "post", post)
+    provider = HostedLLMProvider(JsonEndpoint("https://example.test", 5), "@cf/qwen/test\nmodel")
+    with caplog.at_level("INFO", logger="app.rag.providers.llm"), pytest.raises(IncompleteCompletion):
+        provider.complete([{"role": "user", "content": "secret"}], schema={}, timeout=5)
+    assert "finish=other" in caplog.text
+    assert "prompt_tokens=None completion_tokens=None cached_tokens=None reasoning_tokens=None" in caplog.text
+    assert "FORGED" not in caplog.text
+    assert "leaked-prompt-text" not in caplog.text
+
+
+def test_hosted_http_rejects_slow_fragmented_response_exceeding_deadline(monkeypatch):
+    now = 0.0
+    monkeypatch.setattr(http, "perf_counter", lambda: now)
+    timeouts = []
+
+    class FragmentedResponse:
+        status = 200
+        length = None
+
+        def __init__(self):
+            self.parts = [b'{"choices":', b'[]}']
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def isclosed(self):
+            return not self.parts
+
+        def read(self, _size):
+            nonlocal now
+            now += 1.2
+            return self.parts.pop(0) if self.parts else b""
+
+    class FakeSocket:
+        def settimeout(self, value):
+            timeouts.append(value)
+
+    class Connection:
+        def __init__(self, *args, **kwargs):
+            self.sock = FakeSocket()
+
+        def request(self, *args, **kwargs):
+            pass
+
+        def getresponse(self):
+            return FragmentedResponse()
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(http, "HTTPSConnection", Connection)
+    endpoint = JsonEndpoint.hosted("https://llm.example/v1", 2.0, "test-token")
+    with pytest.raises(TimeoutError, match="deadline"):
+        endpoint.post("/chat/completions", {}, max_bytes=128)
+    assert timeouts and timeouts[0] == 2.0
+
+
+def test_provider_error_classifies_daily_quota_capacity_unknown_429_and_http_date_retry_after(monkeypatch):
+    from datetime import datetime, timezone
+
+    wire = (
+        b"HTTP/1.1 429 Too Many Requests\r\n"
+        b"Retry-After: 45\r\n"
+        b"Content-Length: 48\r\n\r\n"
+        b'{"errors":[{"code":3036,"message":"quota out"}]}'
+    )
+
+    def getresponse():
+        response = HTTPResponse(SimpleNamespace(makefile=lambda *args: BytesIO(wire)))
+        response.begin()
+        return response
+
+    monkeypatch.setattr(http, "HTTPSConnection", lambda *args, **kwargs: SimpleNamespace(
+        request=lambda *args, **kwargs: None, getresponse=getresponse, close=lambda: None,
+    ))
+    with pytest.raises(http.ProviderError) as exc_info:
+        JsonEndpoint.hosted("https://llm.example/v1", 2, "test-token").post("/chat/completions", {}, max_bytes=128)
+    error = exc_info.value
+    assert error.status == 429 and error.code == 3036
+    assert error.daily_quota_exhausted is True and error.rate_limited is False
+    assert error.retryable is False and error.retry_after == 45
+
+    busy = http.ProviderError(429, http.OUT_OF_CAPACITY, retry_after=10)
+    assert busy.daily_quota_exhausted is False and busy.rate_limited is False
+    assert busy.retryable is True and busy.retry_after == 10
+
+    unknown_429 = http.ProviderError(429, None)
+    assert unknown_429.daily_quota_exhausted is False and unknown_429.rate_limited is True
+    assert unknown_429.retryable is False
+
+    fake_response = SimpleNamespace(getheader=lambda _name: "Fri, 01 Jan 2027 00:01:30 GMT")
+    assert http._retry_after(fake_response, now=datetime(2027, 1, 1, 0, 1, 0, tzinfo=timezone.utc)).seconds == 30
+    long_date = SimpleNamespace(getheader=lambda _name: "Fri, 01 Jan 2027 02:01:00 GMT")
+    assert http._retry_after(long_date, now=datetime(2027, 1, 1, 0, 1, 0, tzinfo=timezone.utc)).seconds == 7200
+    far_future = SimpleNamespace(getheader=lambda _name: "Fri, 31 Dec 9999 23:59:59 GMT")
+    far_parsed = http._retry_after(far_future, now=datetime(2027, 1, 1, 0, 1, 0, tzinfo=timezone.utc))
+    assert far_parsed is not None and far_parsed.header_seconds == http.MAX_CLIENT_RETRY_AFTER
+    past_response = SimpleNamespace(getheader=lambda _name: "Thu, 31 Dec 2026 23:59:00 GMT")
+    assert http._retry_after(past_response, now=datetime(2027, 1, 1, 0, 1, 0, tzinfo=timezone.utc)) is None
+
+    for raw, expected_seconds, expected_cap in [
+        ("2", 2, False),
+        ("45", 45, False),
+        ("7200", 7200, False),
+        ("86400", 86400, False),
+        ("100000000", 100_000_000, False),
+        ("9" * 25, None, True),
+        ("9" * 5000, None, True),
+    ]:
+        resp = SimpleNamespace(getheader=lambda _name, value=raw: value)
+        parsed = http._retry_after(resp)
+        assert parsed is not None
+        assert parsed.seconds == expected_seconds and parsed.exceeds_cap is expected_cap
+        assert 1 <= parsed.header_seconds <= http.MAX_CLIENT_RETRY_AFTER
+
+    for invalid in ("0", "0000", "-5", "+5", "12.5", "not-a-date", ""):
+        resp = SimpleNamespace(getheader=lambda _name, value=invalid: value)
+        assert http._retry_after(resp) is None
+
+
+def test_embed_search_query_does_not_retry_without_timeout_on_internal_type_error():
+    from app.rag.service import embed_search_query
+
+    observed_timeouts = []
+
+    class BrokenEmbeddingProvider:
+        dimensions = 3
+        model_id = "test:broken"
+
+        def embed_query(self, text: str, *, timeout: float | None = None):
+            observed_timeouts.append(10.0 if timeout is None else timeout)
+            raise TypeError("unexpected provider payload type")
+
+    with pytest.raises(TypeError, match="unexpected provider payload type"):
+        embed_search_query(BrokenEmbeddingProvider(), "sakin kafe", timeout=1.0)
+    # Must never fall back to a second un-bounded 10s invocation.
+    assert observed_timeouts == [1.0]
+
+
+@pytest.mark.parametrize("mode", ["fragmented_headers", "fragmented_body"])
+def test_hosted_http_enforces_120ms_deadline_for_fragmented_headers_and_body_on_real_socket(monkeypatch, mode):
+    import socket
+    import threading
+    import time
+    from http.client import HTTPConnection
+
+    server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    server.bind(("127.0.0.1", 0))
+    server.listen(1)
+    port = server.getsockname()[1]
+
+    def serve():
+        conn, _ = server.accept()
+        try:
+            conn.recv(4096)
+            if mode == "fragmented_headers":
+                parts = [
+                    b"HTTP/1.1 200 OK\r\n",
+                    b"X-Part-1: alpha\r\n",
+                    b"X-Part-2: beta\r\n",
+                    b"X-Part-3: gamma\r\n",
+                    b"Content-Length: 2\r\n\r\n",
+                    b"{}",
+                ]
+                for part in parts:
+                    time.sleep(0.045)
+                    conn.sendall(part)
+            else:
+                conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 14\r\n\r\n")
+                for part in [b'{"a":', b' 1, ', b'"b": ', b'2}']:
+                    time.sleep(0.045)
+                    conn.sendall(part)
+        except OSError:
+            pass
+        finally:
+            conn.close()
+            server.close()
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+
+    monkeypatch.setattr(http, "HTTPSConnection", HTTPConnection)
+    endpoint = JsonEndpoint.hosted(f"https://127.0.0.1:{port}/v1", 0.12, "test-token")
+    started = time.perf_counter()
+    with pytest.raises(TimeoutError):
+        endpoint.post("/chat/completions", {}, max_bytes=1024)
+    elapsed = time.perf_counter() - started
+    assert elapsed < 0.35
+    thread.join(timeout=1.0)
+
+
+def test_hosted_https_applies_remaining_deadline_to_stalled_tls_after_delayed_tcp(monkeypatch):
+    import socket
+    import ssl
+    import threading
+    import time
+    from http.client import HTTPConnection, HTTPSConnection
+
+    server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    server.bind(("127.0.0.1", 0))
+    server.listen(1)
+    port = server.getsockname()[1]
+
+    def stall_tls():
+        conn, _ = server.accept()
+        try:
+            time.sleep(0.5)
+        finally:
+            conn.close()
+            server.close()
+
+    thread = threading.Thread(target=stall_tls, daemon=True)
+    thread.start()
+
+    created_sockets = []
+    real_http_connect = HTTPConnection.connect
+
+    def delayed_tcp_connect(self):
+        real_http_connect(self)
+        created_sockets.append(self.sock)
+        time.sleep(0.07)
+
+    monkeypatch.setattr(HTTPConnection, "connect", delayed_tcp_connect)
+    endpoint = JsonEndpoint.hosted(f"https://127.0.0.1:{port}/v1", 0.12, "test-token")
+    started = time.perf_counter()
+    with pytest.raises(TimeoutError, match="TLS"):
+        endpoint.post("/chat/completions", {}, max_bytes=1024)
+    elapsed = time.perf_counter() - started
+    # Remaining budget after 70ms TCP is 50ms -> total must stay near 120ms, not 70 + 120ms.
+    assert 0.10 <= elapsed < 0.18
+    assert created_sockets and created_sockets[0]._closed is True
+    thread.join(timeout=1.0)
+
+    # Non-TLS peer must fail stdlib TLS verification and close its socket cleanly.
+    bad_server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    bad_server.bind(("127.0.0.1", 0))
+    bad_server.listen(1)
+    bad_port = bad_server.getsockname()[1]
+
+    def send_plain():
+        conn, _ = bad_server.accept()
+        try:
+            conn.recv(1024)
+            conn.sendall(b"HTTP/1.1 400 Bad Request\r\n\r\n")
+        except OSError:
+            pass
+        finally:
+            conn.close()
+            bad_server.close()
+
+    bad_thread = threading.Thread(target=send_plain, daemon=True)
+    bad_thread.start()
+    created_sockets.clear()
+    monkeypatch.setattr(HTTPConnection, "connect", real_http_connect)
+    bad_endpoint = JsonEndpoint.hosted(f"https://127.0.0.1:{bad_port}/v1", 1.0, "test-token")
+    with pytest.raises(ssl.SSLError):
+        bad_endpoint.post("/chat/completions", {}, max_bytes=1024)
+    bad_thread.join(timeout=1.0)

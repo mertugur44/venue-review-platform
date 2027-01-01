@@ -1,5 +1,6 @@
 import json
 from collections.abc import Sequence
+from dataclasses import replace
 from hashlib import sha256
 
 from app.rag.embeddings import normalize_embedding, validate_dimensions
@@ -30,24 +31,31 @@ class HostedEmbeddingProvider:
     def document_fits(self, text: str) -> bool:
         return self._fits(self._document_prefix + text)
 
-    def embed_query(self, text: str) -> list[float]:
-        vector, = self._embed([self._query_prefix + text])
+    def embed_query(self, text: str, *, timeout: float | None = None) -> list[float]:
+        vector, = self._embed([self._query_prefix + text], timeout=timeout)
         return vector
 
-    def embed_documents(self, texts: Sequence[str]) -> list[list[float]]:
+    def embed_documents(self, texts: Sequence[str], *, timeout: float | None = None) -> list[list[float]]:
         return [
             vector
             for start in range(0, len(texts), BATCH_SIZE)
-            for vector in self._embed([self._document_prefix + text for text in texts[start:start + BATCH_SIZE]])
+            for vector in self._embed(
+                [self._document_prefix + text for text in texts[start:start + BATCH_SIZE]],
+                timeout=timeout,
+            )
         ]
 
     def _fits(self, text: str) -> bool:
         return len(text.encode()) <= self._max_input_bytes
 
-    def _embed(self, texts: list[str]) -> list[list[float]]:
+    def _embed(self, texts: list[str], *, timeout: float | None = None) -> list[list[float]]:
         if not all(map(self._fits, texts)):
             raise ValueError("Hosted embedding input exceeded the byte limit")
-        result = self._endpoint.post("/embeddings", {
+        endpoint = (
+            replace(self._endpoint, timeout=min(timeout, self._endpoint.timeout))
+            if timeout is not None else self._endpoint
+        )
+        result = endpoint.post("/embeddings", {
             "model": self._model, "input": texts, "encoding_format": "float",
         }, max_bytes=MAX_RESPONSE_BYTES)
         rows = result.get("data")
