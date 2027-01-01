@@ -86,7 +86,7 @@ const comparisonLines = comparisonDimensions.map((label) =>
   new RegExp('^' + label + ' ' + comparisonScore + ' / ' + comparisonScore + ' \\([^)]*\\)$', 'u'),
 )
 
-function comparisonRows({ answer, sources }: AssistantReply) {
+export function comparisonRows({ answer, sources }: AssistantReply) {
   if (sources.length !== 2) return null
 
   // The chat contract serializes comparison dimensions as fixed lines in the answer.
@@ -179,12 +179,12 @@ function ComparisonEvidence({ source, excerpt, lookupReviewer = false }: {
   )
 }
 
-function comparisonNotes(reply: AssistantReply) {
-  const tail = reply.answer.split('\n').slice(2 + comparisonDimensions.length).join('\n')
+export function comparisonNotes(reply: AssistantReply) {
+  const tailLines = reply.answer.split('\n').slice(2 + comparisonDimensions.length)
   const notes = new Map<string, { source: AssistantSource; text: string; lookupReviewer?: boolean }>()
-  for (const record of tail.split(/\n(?=\d+\. (?:not · |mekan için ))/u)) {
-    // Only read the venue ordinal. The formatted payload has no separate author field.
-    const match = /^(\d+)\. not · ([\s\S]+)$/u.exec(record)
+  for (const rawLine of tailLines) {
+    const line = rawLine.trim()
+    const match = /^(\d+)\. not · ([\s\S]+)$/u.exec(line)
     if (!match) continue
     const [, ordinal, text] = match
     const source = reply.sources[Number(ordinal) - 1]
@@ -206,7 +206,18 @@ function comparisonNotes(reply: AssistantReply) {
   return [...notes.values()]
 }
 
-function spokenAnswer({ reply, shownVenueIds }: Pick<DisplayTurn, 'reply' | 'shownVenueIds'>) {
+export function comparisonNotices(reply: AssistantReply): string[] {
+  const tailLines = reply.answer.split('\n').slice(2 + comparisonDimensions.length)
+  const notices: string[] = []
+  for (const rawLine of tailLines) {
+    const line = rawLine.trim()
+    if (!line || /^\d+\. (?:not · |mekan için )/u.test(line)) continue
+    if (!notices.includes(line)) notices.push(line)
+  }
+  return notices
+}
+
+export function spokenAnswer({ reply, shownVenueIds }: Pick<DisplayTurn, 'reply' | 'shownVenueIds'>) {
   const comparison = comparisonRows(reply)
   const lines: string[] = []
   if (comparison) {
@@ -219,6 +230,9 @@ function spokenAnswer({ reply, shownVenueIds }: Pick<DisplayTurn, 'reply' | 'sho
     }
     for (const { source, text } of comparisonNotes(reply)) {
       lines.push(source.name + ' için değerlendirme. ' + text)
+    }
+    for (const notice of comparisonNotices(reply)) {
+      lines.push(notice)
     }
   } else {
     lines.push(reply.answer)
@@ -251,11 +265,15 @@ function Answer({ reply, shownVenueIds, dismiss }: {
     const evidence = comparisonNotes(reply).map(({ source, text, lookupReviewer }) => (
       <ComparisonEvidence key={JSON.stringify([source.venue_id, text])} source={source} excerpt={text} lookupReviewer={lookupReviewer} />
     ))
+    const notices = comparisonNotices(reply)
 
     return (
       <div className="assistant-answer">
         <ComparisonTable rows={comparison} sources={reply.sources} dismiss={dismiss} />
         {evidence.length > 0 && <ul className="assistant-comparison-notes" aria-label="Karşılaştırma notları">{evidence}</ul>}
+        {notices.length > 0 && (
+          <p className="assistant-message assistant-comparison-notice">{notices.join('\n')}</p>
+        )}
       </div>
     )
   }

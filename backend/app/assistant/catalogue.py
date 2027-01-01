@@ -27,6 +27,25 @@ SENTENCE = re.compile(r"\S.*?(?:[.!?…]+(?=\s|$)|$)", re.MULTILINE)
 ASCII = str.maketrans("çğıöşüâîû", "cgiosuaiu")
 # Assistant-only aliases avoid mutating admin/editor custom category management in app.categories.
 ASSISTANT_CATEGORY_ALIASES = {**CATEGORY_ALIASES, "burger": "Hamburger", "burgerci": "Hamburger"}
+# Official Istanbul districts by side (folded ASCII keys) for deterministic assistant geography matching.
+ISTANBUL_ASIAN_DISTRICTS = frozenset({
+    "adalar", "atasehir", "beykoz", "cekmekoy", "kadikoy", "kartal", "maltepe",
+    "pendik", "sancaktepe", "sultanbeyli", "sile", "tuzla", "umraniye", "uskudar",
+})
+ISTANBUL_EUROPEAN_DISTRICTS = frozenset({
+    "arnavutkoy", "avcilar", "bagcilar", "bahcelievler", "bakirkoy", "basaksehir", "bayrampasa",
+    "besiktas", "beylikduzu", "beyoglu", "buyukcekmece", "catalca", "esenler", "esenyurt",
+    "eyup", "eyupsultan", "fatih", "gaziosmanpasa", "gungoren", "kagithane", "kucukcekmece",
+    "sariyer", "silivri", "sultangazi", "sisli", "zeytinburnu",
+})
+ISTANBUL_SIDE_ALIASES: dict[str, tuple[str, frozenset[str]]] = {
+    "anadolu yakasi": ("Anadolu Yakası", ISTANBUL_ASIAN_DISTRICTS),
+    "asya yakasi": ("Anadolu Yakası", ISTANBUL_ASIAN_DISTRICTS),
+    "istanbul anadolu yakasi": ("Anadolu Yakası", ISTANBUL_ASIAN_DISTRICTS),
+    "istanbul asya yakasi": ("Anadolu Yakası", ISTANBUL_ASIAN_DISTRICTS),
+    "avrupa yakasi": ("Avrupa Yakası", ISTANBUL_EUROPEAN_DISTRICTS),
+    "istanbul avrupa yakasi": ("Avrupa Yakası", ISTANBUL_EUROPEAN_DISTRICTS),
+}
 
 
 def fold(text: str) -> str:
@@ -193,12 +212,24 @@ def normalize_category(value: str) -> str:
     return category_key(ASSISTANT_CATEGORY_ALIASES.get(key, key))
 
 
-def matches(entry: Entry, filters: Filters) -> bool:
+def istanbul_side_label(value: str) -> str | None:
+    side = ISTANBUL_SIDE_ALIASES.get(fold(value))
+    return side[0] if side is not None else None
+
+
+def _matches_location(entry: Entry, value: str) -> bool:
     places = {category_key(entry.district), category_key(entry.city)}
+    if category_key(value) in places:
+        return True
+    side = ISTANBUL_SIDE_ALIASES.get(fold(value))
+    return side is not None and fold(entry.city) == "istanbul" and fold(entry.district) in side[1]
+
+
+def matches(entry: Entry, filters: Filters) -> bool:
     category = normalize_category(entry.category)
     return (
-        (not filters.districts or any(category_key(value) in places for value in filters.districts))
-        and not any(category_key(value) in places for value in filters.exclude_districts)
+        (not filters.districts or any(_matches_location(entry, value) for value in filters.districts))
+        and not any(_matches_location(entry, value) for value in filters.exclude_districts)
         and (not filters.categories or category in map(normalize_category, filters.categories))
         and category not in map(normalize_category, filters.exclude_categories)
         and (not filters.address or f" {fold(filters.address)} " in f" {fold(entry.address)} ")

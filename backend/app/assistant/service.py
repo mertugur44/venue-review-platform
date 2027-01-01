@@ -12,7 +12,9 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.assistant import planner as assistant_planner
-from app.assistant.catalogue import Entry, load_catalogue, matches, normalize_category, reviews_in_scope
+from app.assistant.catalogue import (
+    Entry, istanbul_side_label, load_catalogue, matches, normalize_category, reviews_in_scope,
+)
 from app.assistant.planner import ClientDisconnected, Plan, build_messages, request_plan
 from app.assistant.schemas import (
     MAX_ANSWER_LENGTH, MAX_SEEN_VENUES, MAX_SNIPPET_LENGTH, MAX_SOURCES, MAX_TURN_TEXT, MAX_TURNS, AppliedFilter,
@@ -59,6 +61,10 @@ TRANSIENT_RETRY_AFTER = 5
 QUOTA_EXHAUSTED_MESSAGE = "Mekan Asistanı'nın günlük kullanım kotası doldu. Yarın tekrar deneyebilirsin."
 RATE_LIMITED_MESSAGE = "Mekan Asistanı şu anda yoğun. Biraz sonra tekrar deneyebilirsin."
 TIMEOUT_MESSAGE = "Mekan Asistanı yanıt vermekte gecikti. Biraz sonra tekrar deneyebilirsin."
+TRUNCATED_ATTRIBUTES_NOTICE = (
+    "Yanıt uzunluğu sınırı nedeniyle istenen tüm bilgiler metne sığmadı; "
+    "kalan ayrıntılar için mekan kartlarına bakabilirsin."
+)
 
 
 class AssistantUnavailable(RuntimeError):
@@ -136,13 +142,15 @@ def _source_cards(db: Session, entries: Sequence[Entry], quotes: dict[int, tuple
     ]
 
 
-def _quotes(plan: Plan, planned: Sequence[Entry], live: dict[int, Entry]) -> dict[int, tuple[str, str]]:
-    """Resolve sentence numbers to published text. Unknown or since-edited sentences are dropped."""
+def _resolve_quotes(plan: Plan, planned: Sequence[Entry], live: dict[int, Entry]) -> tuple[dict[int, tuple[str, str]], bool]:
+    """Resolve sentence numbers to published text and report whether any requested reference was invalid."""
     snapshot = {entry.id: entry.sentences for entry in planned}
     chosen: dict[int, list[int]] = {}
+    has_invalid = False
     for reference in plan.evidence:
         venue, _, index = reference.partition(".")
         if not (venue.isascii() and venue.isdecimal() and index.isascii() and index.isdecimal()):
+            has_invalid = True
             continue
         identifier, position = int(venue), int(index) - 1
         sentences = snapshot.get(identifier, ())
@@ -151,6 +159,8 @@ def _quotes(plan: Plan, planned: Sequence[Entry], live: dict[int, Entry]) -> dic
             positions = chosen.setdefault(identifier, [])
             if position not in positions:
                 positions.append(position)
+        else:
+            has_invalid = True
     quotes = {}
     for identifier, positions in chosen.items():
         sentences = snapshot[identifier]
@@ -161,6 +171,12 @@ def _quotes(plan: Plan, planned: Sequence[Entry], live: dict[int, Entry]) -> dic
             if sentences[position].source == first.source and len(text) <= MAX_SNIPPET_LENGTH:
                 kept.append(position)
         quotes[identifier] = first.source[0], _excerpt(sentences, sorted(kept))
+    return quotes, has_invalid
+
+
+def _quotes(plan: Plan, planned: Sequence[Entry], live: dict[int, Entry]) -> dict[int, tuple[str, str]]:
+    """Resolve sentence numbers to published text. Unknown or since-edited sentences are dropped."""
+    quotes, _ = _resolve_quotes(plan, planned, live)
     return quotes
 
 
@@ -207,7 +223,10 @@ def _reply_filters(filters: Filters, catalogue: Sequence[Entry]) -> dict:
         if len(values) == 1:
             normalize = normalize_category if kind == "category" else category_key
             published = {normalize(getattr(entry, kind)): getattr(entry, kind) for entry in catalogue}
-            applied.append(AppliedFilter(type=kind, label=label, value=published.get(normalize(values[0]), values[0])))
+            resolved = published.get(normalize(values[0]))
+            if resolved is None and kind == "district":
+                resolved = istanbul_side_label(values[0])
+            applied.append(AppliedFilter(type=kind, label=label, value=resolved or values[0]))
     scores = {
         item.field: item.value for item in filters.scores
         if item.field != "rating" and item.op in (">=", "=") and item.value in VALID_SCORES
@@ -321,7 +340,8 @@ def _recommend(
 
 def _compare(db: Session, plan: Plan, entries: Sequence[Entry], filters: dict) -> ChatResult:
     fields: list[ScoreField] = [field for field in dict.fromkeys(plan.attributes) if field in LABELS]
-    if fields:
+    use_table = not fields or (len(entries) == 2 and set(SCORE_DIMENSIONS).issubset(fields))
+    if not use_table:
         lines = []
         for field in fields:
             values = [entry.scores.get(field) for entry in entries]
@@ -350,39 +370,110 @@ def _compare(db: Session, plan: Plan, entries: Sequence[Entry], filters: dict) -
     return Retrieved(status="success", answer=_join(lines), sources=_source_cards(db, entries, {}), **filters)
 
 
+def _answer_attribute_facts(entry: Entry, attributes: Sequence[str]) -> list[str]:
+    facts = []
+    for field in dict.fromkeys(attributes):
+        if field in LABELS:
+            facts.append(score_text(entry, field))
+        else:
+            facts.append({
+                "address": entry.address, "district": entry.district, "category": entry.category,
+                "visit_date": f"Son ziyaret {entry.visited}",
+            }[field])
+    return facts
+
+
 def _answer(
     db: Session, plan: Plan, entries: Sequence[Entry], quotes: dict[int, tuple[str, str]], filters: dict,
+    *, max_length: int = MAX_ANSWER_LENGTH,
 ) -> ChatResult:
-    lines = []
+    full_lines = []
+    attr_lines = []
     for entry in entries:
-        facts = []
-        for field in dict.fromkeys(plan.attributes):
-            if field in LABELS:
-                facts.append(score_text(entry, field))
-            else:
-                facts.append({
-                    "address": entry.address, "district": entry.district, "category": entry.category,
-                    "visit_date": f"Son ziyaret {entry.visited}",
-                }[field])
-        if entry.id in quotes:
-            facts.append(f"“{quotes[entry.id][1]}”")
-        lines.append(" · ".join([entry.name, *facts]) if facts else f"Aradığın mekan {entry.name} 👇")
-    return Retrieved(status="success", answer=_join(lines), sources=_source_cards(db, entries, quotes), **filters)
+        facts = _answer_attribute_facts(entry, plan.attributes)
+        attr_line = " · ".join([entry.name, *facts]) if facts else f"Aradığın mekan {entry.name} 👇"
+        attr_lines.append(attr_line)
+        full_facts = [*facts, f"“{quotes[entry.id][1]}”"] if entry.id in quotes else facts
+        full_lines.append(" · ".join([entry.name, *full_facts]) if full_facts else f"Aradığın mekan {entry.name} 👇")
+
+    if len("\n".join(full_lines)) <= max_length:
+        answer = "\n".join(full_lines)
+    elif plan.attributes and len("\n".join(attr_lines)) <= max_length:
+        # Keep every requested attribute (including addresses) intact; attach quotes only while fitting budget.
+        fitted = list(attr_lines)
+        for index, full_line in enumerate(full_lines):
+            candidate = [*fitted[:index], full_line, *fitted[index + 1 :]]
+            if len("\n".join(candidate)) <= max_length:
+                fitted[index] = full_line
+        answer = "\n".join(fitted)
+    elif plan.attributes:
+        # Not all requested attributes fit within max_length; keep what fits and explicitly acknowledge omission.
+        inner_budget = max_length - len(TRUNCATED_ATTRIBUTES_NOTICE) - 1
+        if inner_budget <= 0:
+            answer = TRUNCATED_ATTRIBUTES_NOTICE[:max_length]
+        else:
+            kept: list[str] = []
+            for line in attr_lines:
+                candidate = "\n".join([*kept, line])
+                if len(candidate) <= inner_budget:
+                    kept.append(line)
+                else:
+                    break
+            if not kept:
+                first = attr_lines[0]
+                kept.append((first[: inner_budget - 1].rstrip() + "…") if inner_budget >= 2 else first[:inner_budget])
+            answer = "\n".join([*kept, TRUNCATED_ATTRIBUTES_NOTICE])
+    else:
+        kept = []
+        for line in full_lines:
+            if kept and len("\n".join([*kept, line])) > max_length:
+                break
+            kept.append(line)
+        answer = "\n".join(kept)
+    return Retrieved(status="success", answer=answer, sources=_source_cards(db, entries, quotes), **filters)
+
+
+def _append_notices(reply: ChatResult, notices: Sequence[str]) -> ChatResult:
+    extra = [notice for notice in dict.fromkeys(notices) if notice not in reply.answer]
+    if not extra:
+        return reply
+    notice_block = _join(extra)
+    combined = f"{reply.answer}\n{notice_block}"
+    if len(combined) <= MAX_ANSWER_LENGTH:
+        return reply.model_copy(update={"answer": combined})
+    # Reserve space for all required scope notices so long supported answers never silently drop them.
+    available = MAX_ANSWER_LENGTH - len(notice_block) - 1
+    if available <= 0:
+        return reply.model_copy(update={"answer": notice_block})
+    kept_body: list[str] = []
+    for line in reply.answer.splitlines():
+        candidate = "\n".join([*kept_body, line])
+        if len(candidate) <= available:
+            kept_body.append(line)
+        else:
+            break
+    if not kept_body:
+        first = reply.answer.splitlines()[0]
+        trimmed = (first[: available - 1].rstrip() + "…") if available >= 2 else first[:available]
+        kept_body.append(trimmed)
+    return reply.model_copy(update={"answer": "\n".join([*kept_body, notice_block])})
 
 
 def _reply(
     db: Session, plan: Plan, state: ConversationState, planned: Sequence[Entry], catalogue: Sequence[Entry],
     seen: set[int],
 ) -> ChatResult:
+    extra_topics = plan.resolved_unavailable_topics()
+    extra_notices = [UNAVAILABLE[topic] for topic in extra_topics]
     if plan.action == "recommend":
-        return _recommend(db, plan, state, planned, catalogue, seen)
+        return _append_notices(_recommend(db, plan, state, planned, catalogue, seen), extra_notices)
     filters = _reply_filters(state.filters, catalogue)
     if plan.action == "unavailable":
         return NoEvidence(
-            status="insufficient_evidence", answer=UNAVAILABLE[plan.topic or "not_in_records"], **filters,
+            status="insufficient_evidence", answer=_join(extra_notices), **filters,
         )
     live = {entry.id: entry for entry in catalogue}
-    quotes = _quotes(plan, planned, live) if plan.action == "answer" else {}
+    quotes, has_invalid_evidence = _resolve_quotes(plan, planned, live) if plan.action == "answer" else ({}, False)
     # The quoted sentence may belong to another evaluation of the venue the plan names.
     quoted = {live[identifier].venue_key: live[identifier] for identifier in quotes}
     named = [
@@ -391,13 +482,23 @@ def _reply(
     ]
     entries = _distinct(named)[:MAX_SOURCES]
     if plan.action == "compare" and len(entries) >= 2:
-        return _compare(db, plan, entries, filters)
+        return _append_notices(_compare(db, plan, entries, filters), extra_notices)
     if plan.action == "answer" and entries:
-        if plan.evidence and not quotes and not plan.attributes:
-            return NoEvidence(status="insufficient_evidence", answer=UNAVAILABLE["not_in_records"], **filters)
-        return _answer(db, plan, entries, quotes, filters)
+        missing_requested_evidence = bool(plan.evidence) and (not quotes or has_invalid_evidence)
+        answer_notices = (
+            list(dict.fromkeys([UNAVAILABLE["not_in_records"], *extra_notices]))
+            if missing_requested_evidence else extra_notices
+        )
+        if missing_requested_evidence and not quotes and not plan.attributes:
+            return NoEvidence(status="insufficient_evidence", answer=_join(answer_notices), **filters)
+        if not plan.attributes and not quotes and extra_notices:
+            return NoEvidence(status="insufficient_evidence", answer=_join(extra_notices), **filters)
+        reserved = (len(_join(answer_notices)) + 1) if answer_notices else 0
+        body_budget = max(1, MAX_ANSWER_LENGTH - reserved)
+        return _append_notices(_answer(db, plan, entries, quotes, filters, max_length=body_budget), answer_notices)
     question = "Karşılaştırmak istediğin mekanları" if plan.action == "compare" else "Hangi mekanı kastettiğini"
-    return NoEvidence(status="insufficient_evidence", answer=f"{question} yazar mısın?", **filters)
+    fallback = NoEvidence(status="insufficient_evidence", answer=f"{question} yazar mısın?", **filters)
+    return _append_notices(fallback, extra_notices) if extra_notices else fallback
 
 
 def _next_state(

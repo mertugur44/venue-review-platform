@@ -20,6 +20,12 @@ const {
   waitStageProlongedMs,
   waitStageSlowMs,
 } = await import('../src/assistant-api.ts')
+const {
+  comparisonNotes,
+  comparisonNotices,
+  comparisonRows,
+  spokenAnswer,
+} = await import('../src/assistant.tsx')
 
 test('sendAssistantChat enforces bounded timeout and cancels hung requests', async t => {
   assert.ok(assistantRequestTimeoutMs >= 45_000 && assistantRequestTimeoutMs <= 60_000)
@@ -188,4 +194,67 @@ test('provider cooldown store is monotonic and expires cleanly', t => {
   assert.equal(recordRetryUntil(now + 120_000, now + 1000), now + 120_000)
   // Once elapsed, it clears automatically.
   assert.equal(getActiveRetryUntil(now + 120_000), 0)
+})
+
+test('comparison helpers surface appended scope notices without breaking tables, notes, or speech', () => {
+  const sources = [
+    {
+      venue_id: 2,
+      name: 'Bronzo Pizza',
+      url: '/mekanlar/2',
+      rating: 4.5,
+      category: 'Pizza',
+      district: 'Kadıköy',
+      cover_photo_url: null,
+      source_type: 'venue_metadata',
+      snippet: '',
+    },
+    {
+      venue_id: 7,
+      name: "Barto's Burger Place",
+      url: '/mekanlar/7',
+      rating: 4.5,
+      category: 'Hamburger',
+      district: 'Üsküdar',
+      cover_photo_url: null,
+      source_type: 'venue_metadata',
+      snippet: '',
+    },
+  ]
+  const baseAnswer = [
+    '1. Bronzo Pizza · Tadimetre 4,5/5',
+    "2. Barto's Burger Place · Tadimetre 4,5/5",
+    'Lezzet 5 / 4,5 (1. mekan önde)',
+    'Fiyat 4 / 3,5 (1. mekan önde)',
+    'Ortam 4 / 4,5 (2. mekan önde)',
+    'Konum 4 / 5 (2. mekan önde)',
+  ].join('\n')
+
+  const plainReply = { status: 'success', answer: baseAnswer, applied_filters: [], sources }
+  assert.equal(comparisonRows(plainReply)?.length, 5)
+  assert.deepEqual(comparisonNotices(plainReply), [])
+
+  const mixedReply = {
+    ...plainReply,
+    answer: [
+      baseAnswer,
+      '1. not · “Tek boy ve tek fiyat seçeneği sunuyorlar.”',
+      'Çalışma saatlerini yayınlanmış mekan verilerinden doğrulayamıyorum.',
+      'Güncel menü fiyatlarını doğrulayamıyorum. Fiyat puanından tutar hesaplayamam.',
+      'Çalışma saatlerini yayınlanmış mekan verilerinden doğrulayamıyorum.',
+    ].join('\n'),
+  }
+  assert.equal(comparisonRows(mixedReply)?.length, 5)
+  const notes = comparisonNotes(mixedReply)
+  assert.equal(notes.length, 1)
+  assert.equal(notes[0].source.venue_id, 2)
+  assert.equal(notes[0].text, '“Tek boy ve tek fiyat seçeneği sunuyorlar.”')
+  assert.deepEqual(comparisonNotices(mixedReply), [
+    'Çalışma saatlerini yayınlanmış mekan verilerinden doğrulayamıyorum.',
+    'Güncel menü fiyatlarını doğrulayamıyorum. Fiyat puanından tutar hesaplayamam.',
+  ])
+  const speech = spokenAnswer({ reply: mixedReply, shownVenueIds: [2, 7] })
+  assert.match(speech, /Lezzet\./)
+  assert.match(speech, /Çalışma saatlerini yayınlanmış mekan verilerinden doğrulayamıyorum\./)
+  assert.match(speech, /Güncel menü fiyatlarını doğrulayamıyorum\./)
 })
